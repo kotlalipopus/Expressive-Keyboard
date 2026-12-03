@@ -15,7 +15,16 @@ runs:
 
     - name: Set up Android NDK
       shell: bash
-      run: sdkmanager "ndk;28.2.13676358"
+      run: |
+        CMDTOOLS="$ANDROID_HOME/cmdline-tools/latest/bin"
+        if [ ! -x "$CMDTOOLS/sdkmanager" ]; then
+          mkdir -p "$ANDROID_HOME/cmdline-tools"
+          curl -fsSL -o /tmp/cmdtools.zip "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip"
+          unzip -q /tmp/cmdtools.zip -d "$ANDROID_HOME/cmdline-tools"
+          mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
+        fi
+        yes | "$CMDTOOLS/sdkmanager" --licenses > /dev/null || true
+        "$CMDTOOLS/sdkmanager" "platform-tools" "ndk;28.2.13676358"
 
     - name: Make gradlew executable
       shell: bash
