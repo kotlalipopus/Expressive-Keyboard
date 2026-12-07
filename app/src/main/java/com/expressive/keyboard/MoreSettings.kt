@@ -154,6 +154,18 @@ internal fun MyanmarOrderSection(settings: KeyboardSettings) {
 }
 
 @Composable
+internal fun SinhalaOrderSection(settings: KeyboardSettings) {
+    val context = LocalContext.current
+    SettingsSection("Сингальский") {
+        ToggleItem(
+            Icons.Rounded.Language, "ෙ перед согласной",
+            "Как на машинке Wijesekara: ෙ, потом ව — получится වෙ. Выключите, если набираете согласную первой: тогда ෙ ждёт согласную только в начале слова",
+            settings.sinhalaVisual
+        ) { KeyboardPrefs.edit(context) { putBoolean("sinhala_visual", it) } }
+    }
+}
+
+@Composable
 internal fun LanguagesPage(settings: KeyboardSettings) {
     val context = LocalContext.current
     val cs = MaterialTheme.colorScheme
@@ -214,6 +226,7 @@ internal fun LanguagesPage(settings: KeyboardSettings) {
         }
     }
     if (enabled.any { it.id == "my" }) MyanmarOrderSection(settings)
+    if (enabled.any { it.id == "si" }) SinhalaOrderSection(settings)
     SettingsSection("Добавить язык") {
         GroupItem {
             OutlinedTextField(
