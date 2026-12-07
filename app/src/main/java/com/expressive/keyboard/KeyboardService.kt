@@ -2214,15 +2214,27 @@ class ComposeKeyboardService : InputMethodService(),
                                 translatorReplace(c - e.delete, c, e.insert)
                             }
                             text == "-" && c > 0 && pi[c - 1] == '-' && settings.dashMerge -> translatorReplace(c - 1, c, "—")
+                            kb.language.id == "si" -> {
+                                val e = SinhalaInput.edit(pi.substring(0, c), text, settings.sinhalaVisual, sinhalaPending)
+                                sinhalaPending = e.pending
+                                translatorReplace(c - e.delete, c, e.insert)
+                            }
                             else -> translatorInsert(text)
                         }
                     } else panelInput = if (kb.language.id == "my") {
                         val e = MyanmarInput.edit(pi, text, settings.myanmarVisual, myanmarPending)
                         myanmarPending = e.pending
                         pi.dropLast(e.delete) + e.insert
-                    } else if (text == "-" && pi.endsWith('-') && settings.dashMerge) pi.dropLast(1) + "—" else pi + text
+                    } else if (text == "-" && pi.endsWith('-') && settings.dashMerge) pi.dropLast(1) + "—"
+                    else if (kb.language.id == "si") {
+                        val e = SinhalaInput.edit(pi, text, settings.sinhalaVisual, sinhalaPending)
+                        sinhalaPending = e.pending
+                        pi.dropLast(e.delete) + e.insert
+                    } else pi + text
                 } else {
-                    if (typed.isNotEmpty() && (kb.language.id != "my" || !typeMyanmar(typed))) typeCharacter(typed, pendingTouch, typingShift)
+                    if (typed.isNotEmpty() && (kb.language.id != "my" || !typeMyanmar(typed)) && (kb.language.id != "si" || !typeSinhala(typed, pendingTouch))) {
+                        typeCharacter(typed, pendingTouch, typingShift)
+                    }
                 }
                 pendingTouch = null
                 if (kb.symbolsPage != 0 && (text == "'" || text == "’")) kb.symbolsPage = 0
@@ -2269,6 +2281,41 @@ class ComposeKeyboardService : InputMethodService(),
         icDeleteBefore(ic, e.delete)
         icCommit(ic, e.insert)
         ic.endBatchEdit()
+        schedulePredictions()
+        return true
+    }
+
+    /** Сколько знаков ෙ / ෛ ждут следующую согласную (сингальский). */
+    private var sinhalaPending = 0
+
+    /**
+     * Сингальский: අ + ැ → ඇ, ෙ + ව → වෙ (см. [SinhalaInput]). В набираемом слове правит само слово, чтобы подсказки
+     * видели его целиком; иначе — текст поля. true — уже вставлено; false — вставлять как обычно.
+     */
+    private fun typeSinhala(text: String, touch: KeyTouch?): Boolean {
+        val ic = currentInputConnection ?: return false
+        if (!ic.getSelectedText(0).isNullOrEmpty()) {
+            sinhalaPending = 0
+            return false
+        }
+        val before = if (composing.isNotEmpty()) composing else ic.getTextBeforeCursor(8, 0)?.toString().orEmpty()
+        val e = SinhalaInput.edit(before, text, settings.sinhalaVisual, sinhalaPending)
+        sinhalaPending = e.pending
+        if (e.delete == 0) return false
+        val word = composing
+        if (word.isNotEmpty() && flags.suggestions && !flags.directTyping) {
+            icSetComposing(ic, word.dropLast(e.delete) + e.insert)
+            trackTouch(word, composing, touch)
+        } else {
+            ic.beginBatchEdit()
+            finishComposing(ic)
+            icDeleteBefore(ic, e.delete)
+            icCommit(ic, e.insert)
+            ic.endBatchEdit()
+        }
+        undo = null
+        autoSpace = false
+        lastActionWasSpace = false
         schedulePredictions()
         return true
     }
