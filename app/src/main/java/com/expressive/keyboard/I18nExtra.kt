@@ -155,7 +155,19 @@ internal val EN_EXTRA: Map<String, String> = hashMapOf(
     "Старая" to "Classic",
     "Не удалось сменить иконку" to "Failed to change app icon",
     "Скруглять верхние углы" to "Round top corners",
-    "Оставлять верхние углы клавиатуры закруглёнными без верхней панели" to "Keep the top two edges rounded even when the top bar is hidden"
+    "Оставлять верхние углы клавиатуры закруглёнными без верхней панели" to "Keep the top two edges rounded even when the top bar is hidden",
+    "Обновлённые темы и автосинхронизация" to "Updated themes & auto-sync",
+    "Переработаны Liquid Glass, Nothing, Неон, Неоморфизм, Классика и Samsung One UI; добавлены шрифты Inter, Geist, Tektur и Matrix, минималистичные превью без букв и автообновление изменённых настроек темы." to "Reworked Liquid Glass, Nothing, Neon, Neumorphism, Classic and Samsung One UI; added Inter, Geist, Tektur and Matrix fonts, clean label-free theme previews and automatic theme update sync.",
+    "Новая иконка приложения" to "New app icon",
+    "Чёрно-белая адаптивная иконка, аккуратно вписанная в круг, и выбор между «Новой» и «Старой» в настройках приложения." to "Black & white adaptive icon sized cleanly for circular masks, plus a New / Classic icon switcher in App settings.",
+    "Скруглённые верхние углы без шапки" to "Rounded top edges without top bar",
+    "Верхние два края клавиатуры остаются скруглёнными даже при выключенной верхней панели (можно переключить в «Клавишах и кнопках»)." to "The top two keyboard edges stay rounded even when the top bar is turned off (configurable in Keys & Buttons).",
+    "Умный поиск сразу показывает опцию" to "Settings search highlights the option",
+    "При выборе результата поиска нужный раздел плавно прокручивается к самой опции и подсвечивает её." to "Tapping a search result scrolls directly to the option and highlights it.",
+    "Подсказки эмодзи и новые раскладки" to "Emoji suggestions & new layouts",
+    "Подсказки подходящих эмодзи по набранному слову, фонетический бенгальский (Avro), урду (Индия), исправление RTL-символов в персидском и точнее свайп-набор." to "Word-based emoji suggestions, Bangla Phonetic (Avro), Urdu (India), Persian RTL symbol fixes and more responsive glide typing.",
+    "Исправлено красное подчёркивание слов" to "Fixed red spellcheck underlines",
+    "Расширены подтипы ввода и языковые теги для системной проверки правописания, чтобы слова на выбранном языке не помечались ошибочными." to "Expanded IME language subtypes and BCP-47 tags so Android's system spellchecker matches the active keyboard language."
 )
 
 internal val ES_EXTRA: Map<String, String> = hashMapOf(
@@ -291,5 +303,17 @@ internal val ES_EXTRA: Map<String, String> = hashMapOf(
     "Старая" to "Clásico",
     "Не удалось сменить иконку" to "No se pudo cambiar el icono",
     "Скруглять верхние углы" to "Redondear esquinas superiores",
-    "Оставлять верхние углы клавиатуры закруглёнными без верхней панели" to "Mantener redondeadas las dos esquinas superiores incluso sin barra superior"
+    "Оставлять верхние углы клавиатуры закруглёнными без верхней панели" to "Mantener redondeadas las dos esquinas superiores incluso sin barra superior",
+    "Обновлённые темы и автосинхронизация" to "Temas actualizados y sincronización",
+    "Переработаны Liquid Glass, Nothing, Неон, Неоморфизм, Классика и Samsung One UI; добавлены шрифты Inter, Geist, Tektur и Matrix, минималистичные превью без букв и автообновление изменённых настроек темы." to "Rediseñados Liquid Glass, Nothing, Neón, Neumorfismo, Clásico y Samsung One UI; fuentes Inter, Geist, Tektur y Matrix, vistas previas limpias sin letras y actualización automática de ajustes de tema.",
+    "Новая иконка приложения" to "Nuevo icono de la app",
+    "Чёрно-белая адаптивная иконка, аккуратно вписанная в круг, и выбор между «Новой» и «Старой» в настройках приложения." to "Icono adaptable en blanco y negro ajustado para máscaras circulares y selector Nuevo / Clásico en Ajustes.",
+    "Скруглённые верхние углы без шапки" to "Esquinas superiores redondeadas sin barra",
+    "Верхние два края клавиатуры остаются скруглёнными даже при выключенной верхней панели (можно переключить в «Клавишах и кнопках»)." to "Las dos esquinas superiores del teclado siguen redondeadas incluso con la barra superior desactivada.",
+    "Умный поиск сразу показывает опцию" to "La búsqueda muestra y resalta la opción",
+    "При выборе результата поиска нужный раздел плавно прокручивается к самой опции и подсвечивает её." to "Al elegir un resultado de búsqueda, la página se desplaza directamente hasta la opción y la resalta.",
+    "Подсказки эмодзи и новые раскладки" to "Sugerencias de emojis y nuevos teclados",
+    "Подсказки подходящих эмодзи по набранному слову, фонетический бенгальский (Avro), урду (Индия), исправление RTL-символов в персидском и точнее свайп-набор." to "Sugerencias de emojis por palabra, bengalí fonético (Avro), urdu (India), correcciones RTL en persa y mejor escritura por deslizamiento.",
+    "Исправлено красное подчёркивание слов" to "Corregido el subrayado rojo",
+    "Расширены подтипы ввода и языковые теги для системной проверки правописания, чтобы слова на выбранном языке не помечались ошибочными." to "Subtipos de entrada y etiquetas de idioma mejorados para que el corrector del sistema coincida con el idioma activo."
 )

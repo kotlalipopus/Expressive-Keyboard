@@ -25,34 +25,40 @@ internal fun WhatsNewPage(onNavigate: (SettingsPage) -> Unit) {
     InfoCard(Icons.Rounded.NewReleases, tr("В версии {0}", BuildConfig.VERSION_NAME.substringBefore('-')))
     SettingsSection("В этом обновлении") {
         ActionItem(
-            Icons.Rounded.Palette,
-            "Обновлённый Material 3 Expressive",
-            "Плавное затухание панелей, новая нижняя навигация (можно вернуть классический список), плавающее поле проверки и 2-колоночная галерея тем.",
+            Icons.Rounded.Style,
+            "Обновлённые темы и автосинхронизация",
+            "Переработаны Liquid Glass, Nothing, Неон, Неоморфизм, Классика и Samsung One UI; добавлены шрифты Inter, Geist, Tektur и Matrix, минималистичные превью без букв и автообновление изменённых настроек темы.",
             onClick = { onNavigate(SettingsPage.THEMES) }
         )
         ActionItem(
-            Icons.Rounded.TextFields,
-            "Отдельные разделы «Шрифт» и «Форма кнопок»",
-            "Шрифт и форма кнопок вынесены в «Внешний вид», «Плагины и моды» — рядом с «Новое», а «Энергосбережение» — в «Клавиатура».",
-            onClick = { onNavigate(SettingsPage.FONT) }
+            Icons.Rounded.Apps,
+            "Новая иконка приложения",
+            "Чёрно-белая адаптивная иконка, аккуратно вписанная в круг, и выбор между «Новой» и «Старой» в настройках приложения.",
+            onClick = { onNavigate(SettingsPage.ABOUT) }
         )
         ActionItem(
-            Icons.Rounded.Spellcheck,
-            "Улучшенный Т9 и языковая модель",
-            "Персональное обучение триграммам, точнее подсказки для русского и английского и исправление слитных написаний.",
+            Icons.Rounded.RoundedCorner,
+            "Скруглённые верхние углы без шапки",
+            "Верхние два края клавиатуры остаются скруглёнными даже при выключенной верхней панели (можно переключить в «Клавишах и кнопках»).",
+            onClick = { onNavigate(SettingsPage.KEYS) }
+        )
+        ActionItem(
+            Icons.Rounded.Search,
+            "Умный поиск сразу показывает опцию",
+            "При выборе результата поиска нужный раздел плавно прокручивается к самой опции и подсвечивает её.",
+            onClick = { onNavigate(SettingsPage.HOME) }
+        )
+        ActionItem(
+            Icons.Rounded.EmojiEmotions,
+            "Подсказки эмодзи и новые раскладки",
+            "Подсказки подходящих эмодзи по набранному слову, фонетический бенгальский (Avro), урду (Индия), исправление RTL-символов в персидском и точнее свайп-набор.",
             onClick = { onNavigate(SettingsPage.TYPING) }
         )
         ActionItem(
-            Icons.Rounded.ContentPaste,
-            "Буфер обмена",
-            "Фильтр закреплённых в панели, скрытие скопированного при начале печати и надёжное удаление записей.",
-            onClick = { onNavigate(SettingsPage.CLIPBOARD) }
-        )
-        ActionItem(
-            Icons.Rounded.Swipe,
-            "Курсор по пробелу и быстрый ⌫",
-            "Исправлена скорость курсора по пробелу, добавлено ускоренное удаление по словам при долгом удержании ⌫.",
-            onClick = { onNavigate(SettingsPage.GESTURES) }
+            Icons.Rounded.Spellcheck,
+            "Исправлено красное подчёркивание слов",
+            "Расширены подтипы ввода и языковые теги для системной проверки правописания, чтобы слова на выбранном языке не помечались ошибочными.",
+            onClick = { onNavigate(SettingsPage.LANGUAGES) }
         )
     }
 }
