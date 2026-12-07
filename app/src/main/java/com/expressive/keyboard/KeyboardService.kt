@@ -1535,7 +1535,7 @@ class ComposeKeyboardService : InputMethodService(),
                     noCorrectWord = typingShift == ShiftState.CAPS_LOCK || (typingShift == ShiftState.SINGLE && !autoShift) ||
                         lastTypedChar?.let { it in "@#/_\\" } == true
                 }
-                icSetComposing(ic, before + text)
+                icSetComposing(ic, if (kb.language.id == "si") SinhalaInput.append(before, text) else before + text)
                 trackTouch(before, composing, touch)
             }
             schedulePredictions()
@@ -2207,6 +2207,7 @@ class ComposeKeyboardService : InputMethodService(),
                 if (pi != null) {
                     if (kb.panel == ActivePanel.TRANSLATE) {
                         val c = translatorCursor()
+                        val sinhala = if (kb.language.id == "si") SinhalaInput.join(pi.substring(0, c), text) else null
                         when {
                             kb.language.id == "my" -> {
                                 val e = MyanmarInput.edit(pi.substring(0, c), text, settings.myanmarVisual, myanmarPending)
@@ -2214,15 +2215,19 @@ class ComposeKeyboardService : InputMethodService(),
                                 translatorReplace(c - e.delete, c, e.insert)
                             }
                             text == "-" && c > 0 && pi[c - 1] == '-' && settings.dashMerge -> translatorReplace(c - 1, c, "—")
+                            sinhala != null -> translatorReplace(c - 1, c, sinhala.toString())
                             else -> translatorInsert(text)
                         }
                     } else panelInput = if (kb.language.id == "my") {
                         val e = MyanmarInput.edit(pi, text, settings.myanmarVisual, myanmarPending)
                         myanmarPending = e.pending
                         pi.dropLast(e.delete) + e.insert
-                    } else if (text == "-" && pi.endsWith('-') && settings.dashMerge) pi.dropLast(1) + "—" else pi + text
+                    } else if (text == "-" && pi.endsWith('-') && settings.dashMerge) pi.dropLast(1) + "—"
+                    else if (kb.language.id == "si") SinhalaInput.append(pi, text) else pi + text
                 } else {
-                    if (typed.isNotEmpty() && (kb.language.id != "my" || !typeMyanmar(typed))) typeCharacter(typed, pendingTouch, typingShift)
+                    if (typed.isNotEmpty() && (kb.language.id != "my" || !typeMyanmar(typed)) && (kb.language.id != "si" || !typeSinhala(typed))) {
+                        typeCharacter(typed, pendingTouch, typingShift)
+                    }
                 }
                 pendingTouch = null
                 if (kb.symbolsPage != 0 && (text == "'" || text == "’")) kb.symbolsPage = 0
@@ -2269,6 +2274,25 @@ class ComposeKeyboardService : InputMethodService(),
         icDeleteBefore(ic, e.delete)
         icCommit(ic, e.insert)
         ic.endBatchEdit()
+        schedulePredictions()
+        return true
+    }
+
+    /**
+     * Сингальский, когда буква перед курсором уже не в набираемом слове (курсор переставили, поле без подсказок):
+     * අ + ැ → ඇ прямо в тексте поля. В набираемом слове соединяет typeCharacterIn. true — уже вставлено.
+     */
+    private fun typeSinhala(text: String): Boolean {
+        if (composing.isNotEmpty()) return false
+        val ic = currentInputConnection ?: return false
+        if (!ic.getSelectedText(0).isNullOrEmpty()) return false
+        val joined = SinhalaInput.join(ic.getTextBeforeCursor(1, 0) ?: return false, text) ?: return false
+        ic.beginBatchEdit()
+        icDeleteBefore(ic, 1)
+        icCommit(ic, joined.toString())
+        ic.endBatchEdit()
+        undo = null
+        autoSpace = false
         schedulePredictions()
         return true
     }
