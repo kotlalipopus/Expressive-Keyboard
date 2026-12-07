@@ -6,18 +6,147 @@
 
     <subtype
         android:imeSubtypeLocale="ru_RU"
+        android:languageTag="ru-RU"
         android:imeSubtypeMode="keyboard"
         android:label="@string/subtype_ru" />
 
     <subtype
         android:imeSubtypeLocale="en_US"
+        android:languageTag="en-US"
         android:imeSubtypeMode="keyboard"
+        android:isAsciiCapable="true"
         android:label="@string/subtype_en" />
+
+    <subtype
+        android:imeSubtypeLocale="en_GB"
+        android:languageTag="en-GB"
+        android:imeSubtypeMode="keyboard"
+        android:isAsciiCapable="true"
+        android:label="@string/subtype_en_gb" />
+
+    <subtype
+        android:imeSubtypeLocale="uk_UA"
+        android:languageTag="uk-UA"
+        android:imeSubtypeMode="keyboard"
+        android:label="@string/subtype_uk" />
+
+    <subtype
+        android:imeSubtypeLocale="be_BY"
+        android:languageTag="be-BY"
+        android:imeSubtypeMode="keyboard"
+        android:label="@string/subtype_be" />
+
+    <subtype
+        android:imeSubtypeLocale="kk_KZ"
+        android:languageTag="kk-KZ"
+        android:imeSubtypeMode="keyboard"
+        android:label="@string/subtype_kk" />
+
+    <subtype
+        android:imeSubtypeLocale="de_DE"
+        android:languageTag="de-DE"
+        android:imeSubtypeMode="keyboard"
+        android:isAsciiCapable="true"
+        android:label="@string/subtype_de" />
+
+    <subtype
+        android:imeSubtypeLocale="fr_FR"
+        android:languageTag="fr-FR"
+        android:imeSubtypeMode="keyboard"
+        android:isAsciiCapable="true"
+        android:label="@string/subtype_fr" />
+
+    <subtype
+        android:imeSubtypeLocale="es_ES"
+        android:languageTag="es-ES"
+        android:imeSubtypeMode="keyboard"
+        android:isAsciiCapable="true"
+        android:label="@string/subtype_es" />
+
+    <subtype
+        android:imeSubtypeLocale="it_IT"
+        android:languageTag="it-IT"
+        android:imeSubtypeMode="keyboard"
+        android:isAsciiCapable="true"
+        android:label="@string/subtype_it" />
+
+    <subtype
+        android:imeSubtypeLocale="pt_BR"
+        android:languageTag="pt-BR"
+        android:imeSubtypeMode="keyboard"
+        android:isAsciiCapable="true"
+        android:label="@string/subtype_pt" />
+
+    <subtype
+        android:imeSubtypeLocale="pl_PL"
+        android:languageTag="pl-PL"
+        android:imeSubtypeMode="keyboard"
+        android:isAsciiCapable="true"
+        android:label="@string/subtype_pl" />
+
+    <subtype
+        android:imeSubtypeLocale="tr_TR"
+        android:languageTag="tr-TR"
+        android:imeSubtypeMode="keyboard"
+        android:isAsciiCapable="true"
+        android:label="@string/subtype_tr" />
+
+    <subtype
+        android:imeSubtypeLocale="nl_NL"
+        android:languageTag="nl-NL"
+        android:imeSubtypeMode="keyboard"
+        android:isAsciiCapable="true"
+        android:label="@string/subtype_nl" />
+
+    <subtype
+        android:imeSubtypeLocale="cs_CZ"
+        android:languageTag="cs-CZ"
+        android:imeSubtypeMode="keyboard"
+        android:isAsciiCapable="true"
+        android:label="@string/subtype_cs" />
 
     <subtype
         android:imeSubtypeLocale="ar_EG"
         android:languageTag="ar-EG"
         android:imeSubtypeMode="keyboard"
         android:label="@string/subtype_ar_eg" />
+
+    <subtype
+        android:imeSubtypeLocale="he_IL"
+        android:languageTag="he-IL"
+        android:imeSubtypeMode="keyboard"
+        android:label="@string/subtype_he" />
+
+    <subtype
+        android:imeSubtypeLocale="id_ID"
+        android:languageTag="id-ID"
+        android:imeSubtypeMode="keyboard"
+        android:isAsciiCapable="true"
+        android:label="@string/subtype_id" />
+
+    <subtype
+        android:imeSubtypeLocale="vi_VN"
+        android:languageTag="vi-VN"
+        android:imeSubtypeMode="keyboard"
+        android:isAsciiCapable="true"
+        android:label="@string/subtype_vi" />
+
+    <subtype
+        android:imeSubtypeLocale="ko_KR"
+        android:languageTag="ko-KR"
+        android:imeSubtypeMode="keyboard"
+        android:label="@string/subtype_ko" />
+
+    <subtype
+        android:imeSubtypeLocale="ja_JP"
+        android:languageTag="ja-JP"
+        android:imeSubtypeMode="keyboard"
+        android:label="@string/subtype_ja" />
+
+    <subtype
+        android:imeSubtypeLocale="zh_CN"
+        android:languageTag="zh-CN"
+        android:imeSubtypeMode="keyboard"
+        android:label="@string/subtype_zh" />
 
 </input-method>

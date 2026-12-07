@@ -15,13 +15,15 @@
       "background": "#D1D4DA",
       "key": "#FFFFFF",
       "keyText": "#1C1C1E",
-      "func": "#ACB1BB",
+      "func": "#FFFFFF",
       "funcText": "#1C1C1E",
       "accent": "#0A7AFF",
       "accentText": "#FFFFFF"
     },
     "keys": {
       "*": {
+        "background": "#FFFFFF",
+        "text": "#1C1C1E",
         "radius": 6,
         "pressedRadius": 6,
         "shadow": 0.6,
@@ -30,22 +32,18 @@
         "pressedBackground": "#E6E8EC",
         "press": "none",
         "hideHint": true,
-        "fontWeight": 400,
         "fontScale": 1.08
-      },
-      "func": {
-        "background": "#ACB1BB",
-        "pressedBackground": "#FFFFFF"
       },
       "space": {
         "background": "#FFFFFF",
         "text": "#1C1C1E"
       },
       "enter": {
-        "pressedBackground": "#3B95FF"
+        "background": "#0A7AFF",
+        "pressedBackground": "#3B95FF",
+        "text": "#FFFFFF"
       },
       "mode": {
-        "fontWeight": 500,
         "fontScale": 0.9
       }
     },
@@ -69,23 +67,26 @@
         "background": "#1C1C1E",
         "key": "#4A4A4E",
         "keyText": "#F2F2F7",
-        "func": "#2E2E31",
+        "func": "#4A4A4E",
         "funcText": "#F2F2F7",
         "accent": "#0A84FF",
         "accentText": "#FFFFFF"
       },
       "keys": {
         "*": {
+          "background": "#4A4A4E",
+          "text": "#F2F2F7",
           "shadowColor": "#99000000",
           "pressedBackground": "#636366"
-        },
-        "func": {
-          "background": "#2E2E31",
-          "pressedBackground": "#4A4A4E"
         },
         "space": {
           "background": "#4A4A4E",
           "text": "#F2F2F7"
+        },
+        "enter": {
+          "background": "#0A84FF",
+          "pressedBackground": "#3B95FF",
+          "text": "#FFFFFF"
         }
       },
       "popup": {

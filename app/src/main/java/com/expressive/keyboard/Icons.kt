@@ -233,11 +233,13 @@ object IconStore {
     }
 }
 
-/** Иконка слота: своя (картинка/текст) или встроенная default. */
+/** Иконка слота: своя (картинка/текст), иконка стиля темы (например, Lucide в Liquid Glass) или встроенная default. */
 @Composable
 fun SlotIcon(slot: String, tint: Color, size: Dp, default: @Composable () -> Unit) {
     when (val c = IconStore.get(slot)) {
-        null -> default()
+        null -> if (LocalSkin.current?.iconStyle == "lucide" && hasLucideIcon(slot)) {
+            LucideIcon(slot, tint, size)
+        } else default()
         is CustomIcon.Label -> IconLabel(c.text, tint, size)
         is CustomIcon.Picture -> Image(
             c.image, null, Modifier.size(size),

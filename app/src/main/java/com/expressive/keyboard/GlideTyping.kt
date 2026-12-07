@@ -73,8 +73,10 @@ class GlideController {
  * (п→а→п) распознавался как слово «пап». Настоящий росчерк длится дольше и проходит минимум через три буквы.
  */
 internal fun looksLikeGlide(path: List<Offset>, keys: Map<Char, Offset>, keyWidth: Float, durationMs: Long): Boolean {
-    if (durationMs < 140L) return false
-    val near = keyWidth * 0.5f
+    if (durationMs < 65L || path.size < 2) return false
+    var totalLen = 0f
+    for (i in 1 until path.size) totalLen += (path[i] - path[i - 1]).getDistance()
+    val near = keyWidth * 0.65f
     var hit = 0
     for (c in keys.values) {
         var close = false
@@ -92,7 +94,7 @@ internal fun looksLikeGlide(path: List<Offset>, keys: Map<Char, Offset>, keyWidt
         }
         if (close && ++hit >= 3) return true
     }
-    return false
+    return hit >= 2 && totalLen >= keyWidth * 1.15f && durationMs >= 75L
 }
 
 /**

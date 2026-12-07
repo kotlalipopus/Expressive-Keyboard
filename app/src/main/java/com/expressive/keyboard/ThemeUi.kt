@@ -196,6 +196,10 @@ internal fun SkinMiniPreview(
     media: ImageBitmap? = rememberBackgroundBitmap(settings.bgImageVersion, settings.hasBackgroundVideo)
 ) {
     val shown = remember(skin, settings) { skin?.applyColors(settings) ?: settings }
+    val darkPreview = keyboardIsDark(shown)
+    // оборачиваем в ExpressiveTheme(shown), чтобы превью Светлой / Тёмной / AMOLED темы
+    // точно совпадало с реальной клавиатурой (особенно у Material 3 Expressive и Google)
+    ExpressiveTheme(shown) {
     val palette = rememberKeyPalette(shown)
     val baseFont = LocalKeyFont.current
     val font = remember(skin, baseFont) { skin?.fontFamily(baseFont) ?: baseFont }
@@ -253,6 +257,17 @@ internal fun SkinMiniPreview(
     ) {
         drawRect(palette.background)
         skin?.let { if (it.hasBackground) drawSkinBackground(it, size) }
+        if (skin?.usesGlass == true && media == null) {
+            // лёгкий атмосферный свет позади стекла, чтобы в карточке была видна глубина и полупрозрачность
+            drawRect(
+                Brush.linearGradient(
+                    colors = if (darkPreview) listOf(Color(0xFF282D38), Color(0xFF17191F), Color(0xFF222733))
+                    else listOf(Color(0xFFE1E6F0), Color(0xFFCFD5E2), Color(0xFFDDE3EE)),
+                    start = Offset.Zero,
+                    end = Offset(size.width, size.height)
+                )
+            )
+        }
         if (media != null) {
             drawKeyboardPhoto(media, size, settings.photoFrame, 1f - settings.bgTransparency)
             if (settings.bgDim > 0f) drawRect(palette.background.copy(alpha = settings.bgDim))
@@ -269,17 +284,52 @@ internal fun SkinMiniPreview(
             val cy = padY + headerH / 2f
             val badgeR = headerH * 0.46f
             val badgeCx = padX + badgeR
-            val pillBg = if (skin == null) palette.func.copy(alpha = 0.72f) else palette.panel.copy(alpha = 0.72f)
-            val pillDot = (if (skin == null) palette.onFunc else palette.onLetter).copy(alpha = 0.28f)
-            if (skin == null) {
-                buildWavyPath(accentSpec, badgeCx, cy, badgeR, headerPath)
-                drawPath(headerPath, palette.accent)
-            } else {
-                drawCircle(palette.accent, badgeR, Offset(badgeCx, cy))
+            val btnStyle = skin?.buttons
+            val btnFill = btnStyle?.fill?.primary ?: palette.accent
+            val btnBorder = btnStyle?.border?.primary
+            val btnFg = btnStyle?.text ?: palette.onAccent
+            val btnNeumorph = btnStyle?.material == SkinMaterial.NEUMORPH
+            val btnRectCorner = if (btnStyle?.shape == SkinShape.ROUNDED) {
+                ((btnStyle.radius ?: 8f) * density.density * scale).coerceAtMost(badgeR)
+            } else null
+            val pillNeumorph = skin?.chips?.material == SkinMaterial.NEUMORPH
+            val pillBg = if (skin == null) palette.func.copy(alpha = 0.72f)
+                else if (pillNeumorph) (skin.chips?.fill?.primary ?: palette.func)
+                else palette.panel.copy(alpha = 0.72f)
+            val pillDot = (skin?.chips?.text ?: if (skin == null) palette.onFunc else palette.onLetter).copy(alpha = if (skin?.plainChips == true || pillNeumorph) 0.55f else 0.28f)
+            fun drawHeaderBtn(cx: Float) {
+                if (skin == null) {
+                    buildWavyPath(accentSpec, cx, cy, badgeR, headerPath)
+                    drawPath(headerPath, palette.accent)
+                } else if (btnRectCorner != null) {
+                    val tl = Offset(cx - badgeR, cy - badgeR)
+                    val sz = Size(badgeR * 2f, badgeR * 2f)
+                    val cr = CornerRadius(btnRectCorner, btnRectCorner)
+                    drawRoundRect(btnFill, tl, sz, cr)
+                    if (btnBorder != null) {
+                        drawRoundRect(btnBorder, tl, sz, cr, style = Stroke(((btnStyle?.borderWidth ?: 1f) * scale).coerceAtLeast(0.75f).dp.toPx()))
+                    }
+                } else {
+                    if (btnNeumorph) {
+                        val off = (1.6f * scale).dp.toPx()
+                        val dCol = btnStyle?.shadowColor ?: if (darkPreview) Color(0xCC15181F) else Color(0x88B2B9C5)
+                        val lCol = if (darkPreview) Color(0x784A5366) else Color(0xE0FFFFFF)
+                        drawCircle(dCol.copy(alpha = dCol.alpha * 0.65f), badgeR, Offset(cx + off, cy + off))
+                        drawCircle(lCol.copy(alpha = lCol.alpha * 0.75f), badgeR, Offset(cx - off, cy - off))
+                    }
+                    drawCircle(btnFill, badgeR, Offset(cx, cy))
+                    if (btnBorder != null) {
+                        drawCircle(btnBorder, badgeR, Offset(cx, cy), style = Stroke(((btnStyle?.borderWidth ?: 1f) * scale).coerceAtLeast(0.75f).dp.toPx()))
+                    }
+                }
             }
-            val gridS = badgeR * 0.92f
-            inset(badgeCx - gridS / 2f, cy - gridS / 2f, size.width - (badgeCx + gridS / 2f), size.height - (cy + gridS / 2f)) {
-                drawGlyph(Glyph.GRID, palette.onAccent)
+            drawHeaderBtn(badgeCx)
+            val useLucide = skin?.iconStyle == "lucide"
+            if (showLabels) {
+                val gridS = badgeR * 0.96f
+                inset(badgeCx - gridS / 2f, cy - gridS / 2f, size.width - (badgeCx + gridS / 2f), size.height - (cy + gridS / 2f)) {
+                    if (useLucide) drawLucideIcon("menu", btnFg) else drawGlyph(Glyph.GRID, btnFg)
+                }
             }
             val hasMic = settings.showMicButton
             val rightLimit = if (hasMic) size.width - padX - badgeR * 2f - gap * 2f else size.width - padX
@@ -288,45 +338,59 @@ internal fun SkinMiniPreview(
             if (pillW > 24.dp.toPx()) {
                 val pillH = headerH * 0.72f
                 val pillY = cy - pillH / 2f
-                drawRoundRect(
-                    color = pillBg,
-                    topLeft = Offset(pillLeft, pillY),
-                    size = Size(pillW, pillH),
-                    cornerRadius = CornerRadius(pillH / 2f, pillH / 2f)
-                )
-                // аккуратные минималистичные точки-инструменты вместо фальшивых слов
-                val dotR = (pillH * 0.14f).coerceAtLeast(1.5f)
-                val dotSpan = min(pillW * 0.44f, 64.dp.toPx())
-                val startX = pillLeft + (pillW - dotSpan) / 2f
-                for (d in 0 until 4) {
-                    val dx = startX + dotSpan * (d / 3f)
-                    drawCircle(pillDot, dotR, Offset(dx, cy))
+                if (skin?.plainChips != true) {
+                    val pillRect = Rect(pillLeft, pillY, pillLeft + pillW, pillY + pillH)
+                    if (pillNeumorph) {
+                        val c = caches.getOrPut(-1) { SkinKeyCache() }
+                        drawNeumorphChip(c, pillRect, pillH / 2f, skin?.chips?.fill, pillBg, skin?.chips?.shadowColor)
+                    } else {
+                        drawRoundRect(
+                            color = pillBg,
+                            topLeft = pillRect.topLeft,
+                            size = pillRect.size,
+                            cornerRadius = CornerRadius(pillH / 2f, pillH / 2f)
+                        )
+                    }
+                }
+                if (showLabels) {
+                    // аккуратные минималистичные точки-инструменты вместо фальшивых слов
+                    val dotR = (pillH * 0.14f).coerceAtLeast(1.5f)
+                    val dotSpan = min(pillW * 0.44f, 64.dp.toPx())
+                    val startX = pillLeft + (pillW - dotSpan) / 2f
+                    for (d in 0 until 4) {
+                        val dx = startX + dotSpan * (d / 3f)
+                        drawCircle(pillDot, dotR, Offset(dx, cy))
+                    }
                 }
             }
             if (hasMic) {
                 val micCx = size.width - padX - badgeR
-                if (skin == null) {
-                    buildWavyPath(accentSpec, micCx, cy, badgeR, headerPath)
-                    drawPath(headerPath, palette.accent)
-                } else {
-                    drawCircle(palette.accent, badgeR, Offset(micCx, cy))
+                drawHeaderBtn(micCx)
+                if (showLabels) {
+                    if (useLucide) {
+                        val micS = badgeR * 1.0f
+                        inset(micCx - micS / 2f, cy - micS / 2f, size.width - (micCx + micS / 2f), size.height - (cy + micS / 2f)) {
+                            drawLucideIcon("mic", btnFg)
+                        }
+                    } else {
+                        val rMic = badgeR * 0.24f
+                        drawRoundRect(
+                            btnFg,
+                            topLeft = Offset(micCx - rMic, cy - badgeR * 0.42f),
+                            size = Size(rMic * 2f, badgeR * 0.54f),
+                            cornerRadius = CornerRadius(rMic, rMic)
+                        )
+                        drawArc(
+                            btnFg,
+                            startAngle = 15f,
+                            sweepAngle = 150f,
+                            useCenter = false,
+                            topLeft = Offset(micCx - badgeR * 0.42f, cy - badgeR * 0.28f),
+                            size = Size(badgeR * 0.84f, badgeR * 0.68f),
+                            style = Stroke(width = (1.4f * scale).coerceAtLeast(1f) * density.density, cap = StrokeCap.Round)
+                        )
+                    }
                 }
-                val rMic = badgeR * 0.24f
-                drawRoundRect(
-                    palette.onAccent,
-                    topLeft = Offset(micCx - rMic, cy - badgeR * 0.42f),
-                    size = Size(rMic * 2f, badgeR * 0.54f),
-                    cornerRadius = CornerRadius(rMic, rMic)
-                )
-                drawArc(
-                    palette.onAccent,
-                    startAngle = 15f,
-                    sweepAngle = 150f,
-                    useCenter = false,
-                    topLeft = Offset(micCx - badgeR * 0.42f, cy - badgeR * 0.28f),
-                    size = Size(badgeR * 0.84f, badgeR * 0.68f),
-                    style = Stroke(width = (1.4f * scale).coerceAtLeast(1f) * density.density, cap = StrokeCap.Round)
-                )
             }
         }
         val keysTop = padY + headerH + headerGap
@@ -370,7 +434,7 @@ internal fun SkinMiniPreview(
                         if (k.type == KeyType.CHARACTER) rest = min(rest, corner)
                         val showPlate = settings.keyBackground || k.type != KeyType.CHARACTER || p > 0.01f
                         if (st != null) {
-                            drawSkinKey(st, colors, p, rest, fr.second * m, cache, backdrop) { rect.topLeft }
+                            drawSkinKey(st, colors, p, rest, fr.second * m, cache, backdrop, canvasDark = darkPreview) { rect.topLeft }
                         } else if (showPlate) {
                             val r = rest + (fr.second * m - rest) * p
                             drawRoundRect(lerp(colors.bg, colors.activeBg, p), cornerRadius = CornerRadius(r, r))
@@ -397,7 +461,19 @@ internal fun SkinMiniPreview(
                                 val gs = (min(this.size.width, this.size.height) * 0.52f).coerceAtLeast(4f)
                                 val gx = (this.size.width - gs) / 2f
                                 val gy = (this.size.height - gs) / 2f
-                                if (glyph == Glyph.EMOJI) {
+                                val lucideSlot = if (skin?.iconStyle == "lucide") when (k.type) {
+                                    KeyType.SHIFT -> "shift"
+                                    KeyType.BACKSPACE -> "backspace"
+                                    KeyType.ENTER -> "enter"
+                                    KeyType.STICKERS -> "emoji_key"
+                                    KeyType.GLOBE -> "globe"
+                                    else -> null
+                                } else null
+                                if (lucideSlot != null) {
+                                    inset(gx, gy, this.size.width - gx - gs, this.size.height - gy - gs) {
+                                        drawLucideIcon(lucideSlot, fg)
+                                    }
+                                } else if (glyph == Glyph.EMOJI) {
                                     drawIntoCanvas { c ->
                                         c.saveLayer(Rect(gx, gy, gx + gs, gy + gs), offscreenPaint)
                                         inset(gx, gy, this.size.width - gx - gs, this.size.height - gy - gs) {
@@ -435,7 +511,7 @@ internal fun SkinMiniPreview(
                                                 color = drawColor,
                                                 fontSize = with(density) { textSize.toSp() },
                                                 fontFamily = font,
-                                                fontWeight = FontWeight(st?.fontWeight ?: settings.fontWeight),
+                                                fontWeight = FontWeight(settings.fontWeight),
                                                 fontStyle = if (st?.italic == true) FontStyle.Italic else null,
                                                 shadow = shadow
                                             ),
@@ -456,10 +532,14 @@ internal fun SkinMiniPreview(
                 }
             }
         }
+        skin?.edge?.let { edge ->
+            drawTopEdge(edge, (skin.corner ?: 16f).coerceAtMost(20f).dp.toPx())
+        }
+    }
     }
 }
 
-/** Карточка темы в 2-колоночной галерее M3 Expressive: чистое превью с кольцом выбора и подписью снизу. */
+/** Карточка темы в 2-колоночной галерее M3 Expressive: живое превью с буквами, тональная карточка и подпись. */
 @Composable
 private fun ThemeCard(
     title: String,
@@ -475,67 +555,77 @@ private fun ThemeCard(
     val pressed by interaction.collectIsPressedAsState()
     val outerCorner by animateDpAsState(
         targetValue = when {
-            pressed -> 18.dp
+            pressed -> 16.dp
             selected -> 24.dp
             else -> 20.dp
         },
         animationSpec = spring(dampingRatio = 0.65f, stiffness = 500f),
         label = "themeCorner"
     )
-    val ringPad by animateDpAsState(
-        targetValue = if (selected) 3.dp else 0.dp,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 500f),
-        label = "themeRingPad"
+    val containerColor by animateColorAsState(
+        targetValue = if (selected) cs.primaryContainer.copy(alpha = 0.72f) else cs.surfaceContainerLow,
+        label = "themeCardBg"
     )
-    val safeRingPad = ringPad.coerceAtLeast(0.dp)
     val borderColor by animateColorAsState(
-        targetValue = if (selected) cs.primary else cs.outlineVariant.copy(alpha = 0.28f),
+        targetValue = if (selected) cs.primary else cs.outlineVariant.copy(alpha = 0.25f),
         label = "themeBorder"
     )
-    Column(
+    Surface(
         modifier = Modifier.fillMaxWidth()
             .clip(RoundedCornerShape(outerCorner))
             .clickable(interactionSource = interaction, indication = null, onClick = onClick),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+        shape = RoundedCornerShape(outerCorner),
+        color = containerColor,
+        border = BorderStroke(if (selected) 2.dp else 1.dp, borderColor)
     ) {
-        Box(
-            Modifier.fillMaxWidth()
-                .clip(RoundedCornerShape(outerCorner))
-                .border(if (selected) 2.5.dp else 1.dp, borderColor, RoundedCornerShape(outerCorner))
-                .padding(safeRingPad)
-        ) {
-            SkinMiniPreview(
-                skin = skin,
-                settings = settings,
-                modifier = Modifier.fillMaxWidth().height(106.dp),
-                compact = true,
-                showLabels = false,
-                clipShape = RoundedCornerShape((outerCorner - safeRingPad).coerceAtLeast(14.dp)),
-                media = media
-            )
-            androidx.compose.animation.AnimatedVisibility(
-                visible = selected,
-                modifier = Modifier.align(Alignment.TopEnd).padding(6.dp),
-                enter = scaleIn(spring(dampingRatio = 0.55f, stiffness = 500f)) + fadeIn(),
-                exit = scaleOut() + fadeOut()
-            ) {
-                Box(
-                    Modifier.size(22.dp).clip(CircleShape).background(cs.primary),
-                    contentAlignment = Alignment.Center
+        Column {
+            Box(Modifier.fillMaxWidth().padding(6.dp)) {
+                SkinMiniPreview(
+                    skin = skin,
+                    settings = settings,
+                    modifier = Modifier.fillMaxWidth().height(112.dp),
+                    compact = true,
+                    showLabels = false,
+                    clipShape = RoundedCornerShape((outerCorner - 6.dp).coerceAtLeast(12.dp)),
+                    media = media
+                )
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = selected,
+                    modifier = Modifier.align(Alignment.TopEnd).padding(6.dp),
+                    enter = scaleIn(spring(dampingRatio = 0.55f, stiffness = 500f)) + fadeIn(),
+                    exit = scaleOut() + fadeOut()
                 ) {
-                    Icon(Icons.Rounded.Check, tr("Выбрано"), tint = cs.onPrimary, modifier = Modifier.size(14.dp))
+                    Box(
+                        Modifier.size(22.dp).clip(CircleShape).background(cs.primary),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Rounded.Check, tr("Выбрано"), tint = cs.onPrimary, modifier = Modifier.size(14.dp))
+                    }
+                }
+            }
+            Column(
+                Modifier.padding(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    tr(title),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                    color = if (selected) cs.onPrimaryContainer else cs.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        tr(subtitle),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (selected) cs.onPrimaryContainer.copy(alpha = 0.78f) else cs.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         }
-        Text(
-            tr(title),
-            modifier = Modifier.padding(horizontal = 4.dp),
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
-            color = if (selected) cs.primary else cs.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
     }
 }
 
@@ -576,9 +666,17 @@ internal fun ThemesPage(settings: KeyboardSettings, onNavigate: (SettingsPage) -
                     pair.forEach { (title, subtitle, skinId) ->
                         val design = DesignStyle.entries.firstOrNull { it.skin == skinId }
                         val previewSettings = remember(settings, design, skinId) {
-                            settings.copy(skinPlugin = skinId, designStyle = design?.id ?: DesignStyle.EXPRESSIVE.id,
+                            settings.copy(
+                                skinPlugin = skinId,
+                                designStyle = design?.id ?: DesignStyle.EXPRESSIVE.id,
                                 shapePreset = design?.shape?.id ?: settings.shapePreset,
-                                cornerRadiusDp = design?.corner ?: settings.cornerRadiusDp)
+                                cornerRadiusDp = design?.corner ?: settings.cornerRadiusDp,
+                                colorBackground = 0,
+                                colorKey = 0,
+                                colorKeyText = 0,
+                                colorFunc = 0,
+                                colorFuncText = 0
+                            )
                         }
                         val plugin = plugins.firstOrNull { it.id == skinId }
                         val skin = remember(plugin, previewSettings, dark) { previewSkin(plugin, previewSettings, dark) }
@@ -597,19 +695,6 @@ internal fun ThemesPage(settings: KeyboardSettings, onNavigate: (SettingsPage) -
         ActionItem(Icons.Rounded.ColorLens, "Акцентный цвет и цвета клавиш", "Enter, Shift и подсветка в любой теме — в вашем цвете", onClick = {
             onNavigate(SettingsPage.COLORS)
         })
-    }
-
-    if (Build.VERSION.SDK_INT >= 33) SettingsSection("Жидкое стекло") {
-        ToggleItem(
-            Icons.Rounded.BlurOn, "Жидкое стекло на любой теме",
-            "Клавиши — стеклянные линзы: гнут и размазывают фон, с объёмными бликами. Размытие приложения под клавиатурой включается само",
-            settings.liquidGlass
-        ) { KeyboardPrefs.edit(context) { putBoolean("liquid_glass", it) } }
-        ToggleItem(
-            Icons.Rounded.BlurOn, "Слияние клавиш",
-            "Нажатая стеклянная клавиша сливается с соседними, как капли",
-            settings.glassMerge
-        ) { KeyboardPrefs.edit(context) { putBoolean("glass_merge", it) } }
     }
 
     // настройки выбранной темы
@@ -691,6 +776,7 @@ private fun ThemeOptionsSections(plugin: KeyboardPlugin, settings: KeyboardSetti
                     .padding(8.dp),
                 interactive = true,
                 showHeader = settings.showHeader,
+                showLabels = false,
                 clipShape = RoundedCornerShape(18.dp)
             )
         }
@@ -874,6 +960,11 @@ object ThemeEditor {
         KeyboardPrefs.edit(context) {
             putString("skin_plugin", id)
             putString("design_style", "CUSTOM")
+            remove("color_background")
+            remove("color_key")
+            remove("color_key_text")
+            remove("color_func")
+            remove("color_func_text")
         }
     }
 
@@ -967,6 +1058,7 @@ internal fun ThemeEditorPage(settings: KeyboardSettings, onNavigate: (SettingsPa
                 modifier = Modifier.fillMaxWidth().height(if (settings.showHeader) 196.dp else 168.dp),
                 interactive = true,
                 showHeader = settings.showHeader,
+                showLabels = false,
                 clipShape = RectangleShape
             )
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1005,7 +1097,7 @@ internal fun ThemeEditorPage(settings: KeyboardSettings, onNavigate: (SettingsPa
                 )
             }
         }
-        EChoice(listOf("keyboard"), "font", "Шрифт", listOf("" to "Из настроек", "sans" to "Системный", "pixel" to "Пиксели", "mono" to "Моно", "serif" to "Serif", "cursive" to "Курсив"))
+        EChoice(listOf("keyboard"), "font", "Шрифт", listOf("" to "Из настроек", "sans" to "Системный", "inter" to "Inter", "geist" to "Geist", "pixel" to "Пиксели", "tektur" to "Tektur", "nothing" to "Matrix", "nothing_sc" to "Matrix SC", "mono" to "Моно", "serif" to "Serif", "cursive" to "Курсив"))
         ESlider(listOf("keyboard"), "corner", "Скругление углов клавиатуры", 0f..48f, "dp")
         EColor(listOf("keyboard"), "trail", "След свайп-набора")
         EColor(listOf("keyboard"), "edge", "Контур по верхнему краю")
@@ -1014,7 +1106,7 @@ internal fun ThemeEditorPage(settings: KeyboardSettings, onNavigate: (SettingsPa
         EFill(listOf("keyboard"), "background", "Фон клавиатуры")
         EToggleNum(listOf("keyboard"), "windowBlur", "Размытие приложения под клавиатурой", 32.0)
         if (ThemeEditor.effective(listOf("keyboard"), "windowBlur") != null) {
-            ESlider(listOf("keyboard"), "windowBlur", "Сила размытия", 4f..100f, "dp")
+            ESlider(listOf("keyboard"), "windowBlur", "Сила размытия", 4f..140f, "dp")
             EColor(listOf("keyboard"), "blurTint", "Дымка поверх размытия")
         }
     }

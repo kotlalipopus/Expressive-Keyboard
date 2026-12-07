@@ -81,21 +81,20 @@ object ThemeOptions {
         }
         if (skin.usesGlass || skin.dark?.usesGlass == true) {
             val g = all.firstNotNullOfOrNull { it.glass } ?: GlassSpec()
-            add(SkinOption("glass.opacity", "Непрозрачность клавиш", OptionType.SLIDER, 1f, 0.1f, 1f, "glass.opacity"))
-            add(SkinOption("glass.frost", "Размытие клавиш", OptionType.SLIDER, max(g.frost, 0.35f), 0f, 1f, "glass.frost"))
-            add(SkinOption("glass.grain", "Зернистость стекла", OptionType.SLIDER, g.grain, 0f, 1f, "glass.grain"))
-            add(SkinOption("glass.refraction", "Преломление", OptionType.SLIDER, g.refraction, 0f, 1f, "glass.refraction"))
-            add(SkinOption("glass.highlight", "Блик", OptionType.SLIDER, g.highlight, 0f, 1f, "glass.highlight"))
+            add(SkinOption("glass.opacity", "Непрозрачность клавиш", OptionType.SLIDER, 1f, 0.2f, 1f, "glass.opacity"))
+            add(SkinOption("glass.frost", "Матовость клавиш", OptionType.SLIDER, g.frost, 0f, 1f, "glass.frost"))
+            add(SkinOption("glass.highlight", "Внутренний блик", OptionType.SLIDER, g.highlight, 0f, 1f, "glass.highlight"))
             add(SkinOption("glass.rim", "Светлый ободок", OptionType.SLIDER, g.rim, 0f, 1f, "glass.rim"))
-            add(SkinOption("glass.dispersion", "Радужная кайма", OptionType.SLIDER, g.dispersion, 0f, 1f, "glass.dispersion"))
         }
         add(
             SkinOption(
                 "font", "Шрифт в этой теме", OptionType.CHOICE, "theme",
                 choices = listOf(
                     SkinOptionChoice("theme", "Как в теме", null), SkinOptionChoice("app", "Из настроек", null),
-                    SkinOptionChoice("sans", "Системный", null), SkinOptionChoice("pixel", "Пиксели", null),
-                    SkinOptionChoice("mono", "Моно", null), SkinOptionChoice("serif", "Serif", null)
+                    SkinOptionChoice("sans", "Системный", null), SkinOptionChoice("inter", "Inter", null),
+                    SkinOptionChoice("geist", "Geist", null), SkinOptionChoice("pixel", "Пиксели", null), SkinOptionChoice("tektur", "Tektur", null), SkinOptionChoice("nothing", "Matrix", null),
+                    SkinOptionChoice("nothing_sc", "Matrix SC", null), SkinOptionChoice("mono", "Моно", null),
+                    SkinOptionChoice("serif", "Serif", null)
                 )
             )
         )
@@ -413,4 +412,258 @@ object ThemeOptions {
 
     @Suppress("unused")
     private fun JSONArray.strings(): List<String> = (0 until length()).map { optString(it) }
+}
+
+/**
+ * Автообновление встроенных тем после обновления приложения.
+ * Хранит слепок настроек каждой встроенной темы (JSON, опции, скругление, форму, размытие).
+ * Если в новой версии приложения встроенная тема изменилась, все её изменившиеся параметры
+ * автоматически приводятся к значениям новой версии, не затрагивая остальные пользовательские настройки.
+ */
+object ThemeSync {
+    private const val PREF_SNAPSHOTS = "theme_sync_snapshots"
+    private const val EXPRESSIVE_ID = "builtin.expressive"
+
+    /** Встроенные темы, обновившиеся в текущем релизе (для пользователей, обновляющихся с версий до появления слепков). */
+    private val LEGACY_UPDATED_THEMES = setOf(
+        "builtin.liquid-glass",
+        "builtin.nothing",
+        "builtin.neon",
+        "builtin.neumorph",
+        "builtin.classic",
+        "builtin.samsung"
+    )
+
+    /** Визуальные ручки, завязанные на геометрию/материал темы — при изменении скина сбрасываются на новые значения. */
+    private val VISUAL_KNOBS = setOf(
+        "radiusScale", "shadowScale", "glowScale", "borderScale",
+        "glass.opacity", "glass.frost", "glass.highlight", "glass.rim",
+        "glass.grain", "glass.refraction", "glass.dispersion"
+    )
+
+    internal data class ThemeSnapshot(
+        val id: String,
+        val skinHash: String,
+        val corner: Float?,
+        val shapeId: String?,
+        val windowBlur: String?,
+        val options: Map<String, String>
+    ) {
+        fun toJson(): JSONObject = JSONObject().apply {
+            put("skinHash", skinHash)
+            corner?.let { put("corner", it.toDouble()) }
+            shapeId?.let { put("shape", it) }
+            windowBlur?.let { put("windowBlur", it) }
+            put("options", JSONObject().apply { options.forEach { (k, v) -> put(k, v) } })
+        }
+
+        companion object {
+            fun fromJson(id: String, o: JSONObject): ThemeSnapshot {
+                val optsObj = o.optJSONObject("options")
+                val opts = LinkedHashMap<String, String>()
+                optsObj?.keys()?.forEach { k -> opts[k] = optsObj.optString(k) }
+                return ThemeSnapshot(
+                    id = id,
+                    skinHash = o.optString("skinHash"),
+                    corner = if (o.has("corner")) o.optDouble("corner").toFloat() else null,
+                    shapeId = if (o.has("shape")) o.optString("shape") else null,
+                    windowBlur = if (o.has("windowBlur")) o.optString("windowBlur") else null,
+                    options = opts
+                )
+            }
+        }
+    }
+
+    internal data class SyncDiff(
+        val skinOptionsToRemove: Map<String, Set<String>>,
+        val newCorner: Float? = null,
+        val newShape: ExpressiveShapePreset? = null,
+        val newWindowBlur: String? = null
+    ) {
+        val hasChanges: Boolean
+            get() = skinOptionsToRemove.isNotEmpty() || newCorner != null || newShape != null || newWindowBlur != null
+    }
+
+    private fun sha256(text: String): String = runCatching {
+        java.security.MessageDigest.getInstance("SHA-256")
+            .digest(text.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+    }.getOrElse { text.hashCode().toString() }
+
+    private fun optionFingerprint(opt: SkinOption): String {
+        val raw = buildString {
+            append(opt.type.name).append('|').append(opt.default).append('|')
+            append(opt.min).append('|').append(opt.max).append('|').append(opt.knob.orEmpty()).append('|')
+            opt.choices.forEach { c -> append(c.id).append('=').append(c.patch?.toString().orEmpty()).append(';') }
+            append('|').append(opt.on?.toString().orEmpty()).append('|').append(opt.off?.toString().orEmpty())
+        }
+        return sha256(raw)
+    }
+
+    internal fun buildSnapshot(plugin: KeyboardPlugin?, design: DesignStyle?): ThemeSnapshot {
+        val id = plugin?.id ?: EXPRESSIVE_ID
+        val skinHash = sha256(plugin?.skinJson.orEmpty())
+        val opts = LinkedHashMap<String, String>()
+        if (plugin != null) {
+            for (opt in ThemeOptions.declared(plugin.skinJson)) opts[opt.id] = optionFingerprint(opt)
+            plugin.skin?.let { s ->
+                for (opt in ThemeOptions.common(s)) opts[opt.id] = optionFingerprint(opt)
+            }
+        }
+        val blur = if (design == DesignStyle.GLASS) "THEME" else ""
+        return ThemeSnapshot(
+            id = id,
+            skinHash = skinHash,
+            corner = design?.corner,
+            shapeId = design?.shape?.id,
+            windowBlur = blur,
+            options = opts
+        )
+    }
+
+    /** Чистая функция расчёта изменений: сравнивает прошлые и новые слепки тем с текущими настройками. */
+    internal fun computeDiff(
+        previous: Map<String, ThemeSnapshot>?,
+        current: Map<String, ThemeSnapshot>,
+        activeSkinId: String,
+        activeWindowBlur: String,
+        savedSkinOptions: Map<String, Set<String>>,
+        isExistingUserUpgrade: Boolean
+    ): SyncDiff {
+        val activeKey = activeSkinId.ifEmpty { EXPRESSIVE_ID }
+        val toRemove = LinkedHashMap<String, MutableSet<String>>()
+        var newCorner: Float? = null
+        var newShape: ExpressiveShapePreset? = null
+        var newWindowBlur: String? = null
+
+        if (previous == null) {
+            if (!isExistingUserUpgrade) return SyncDiff(emptyMap())
+            // Первый запуск после обновления со старой версии (без сохранённых слепков)
+            for (id in LEGACY_UPDATED_THEMES) {
+                val curr = current[id] ?: continue
+                val savedKeys = savedSkinOptions[id].orEmpty()
+                val drop = savedKeys.filter { k ->
+                    k !in curr.options || k in VISUAL_KNOBS || (k != "followAccent" && k != "hideHints" && k != "font")
+                }.toMutableSet()
+                if (drop.isNotEmpty()) toRemove[id] = drop
+                if (activeKey == id) {
+                    val design = DesignStyle.entries.firstOrNull { it.skin == id }
+                    if (design != null) {
+                        newCorner = design.corner
+                        newShape = design.shape
+                        if (design == DesignStyle.GLASS && activeWindowBlur == "OFF") newWindowBlur = "THEME"
+                    }
+                }
+            }
+            return SyncDiff(toRemove, newCorner, newShape, newWindowBlur)
+        }
+
+        for ((id, curr) in current) {
+            val prev = previous[id] ?: continue
+            if (prev == curr) continue
+
+            val skinChanged = prev.skinHash != curr.skinHash
+            val savedKeys = savedSkinOptions[id].orEmpty()
+            val drop = LinkedHashSet<String>()
+            for (k in savedKeys) {
+                val prevOpt = prev.options[k]
+                val currOpt = curr.options[k]
+                when {
+                    currOpt == null -> drop += k                         // опция удалена в новой версии
+                    prevOpt != currOpt -> drop += k                      // опция изменилась (дефолт, выбор, патч)
+                    skinChanged && k in VISUAL_KNOBS -> drop += k        // скин переработан — визуальные ползунки к новым
+                }
+            }
+            if (drop.isNotEmpty()) toRemove[id] = drop
+
+            if (activeKey == id) {
+                val design = DesignStyle.entries.firstOrNull { (it.skin.ifEmpty { EXPRESSIVE_ID }) == id }
+                if (design != null) {
+                    if (prev.corner != curr.corner) newCorner = design.corner
+                    if (prev.shapeId != curr.shapeId) newShape = design.shape
+                    if (prev.windowBlur != curr.windowBlur && curr.windowBlur == "THEME" && activeWindowBlur == "OFF") {
+                        newWindowBlur = "THEME"
+                    }
+                }
+            }
+        }
+        return SyncDiff(toRemove, newCorner, newShape, newWindowBlur)
+    }
+
+    fun syncBuiltInUpdates(context: android.content.Context, loadedPlugins: List<KeyboardPlugin>) {
+        runCatching {
+            val app = context.applicationContext
+            KeyboardPrefs.ensureInit(app)
+            val settings = KeyboardPrefs.current(app)
+            val sp = app.getSharedPreferences(PluginRepository.PREFS, android.content.Context.MODE_PRIVATE)
+            val storedRaw = sp.getString(PREF_SNAPSHOTS, null)
+
+            val previous: Map<String, ThemeSnapshot>? = storedRaw?.let { raw ->
+                runCatching {
+                    val o = JSONObject(raw)
+                    o.keys().asSequence().associateWith { k -> ThemeSnapshot.fromJson(k, o.getJSONObject(k)) }
+                }.getOrNull()
+            }
+
+            val current = LinkedHashMap<String, ThemeSnapshot>()
+            current[EXPRESSIVE_ID] = buildSnapshot(null, DesignStyle.EXPRESSIVE)
+            val byId = loadedPlugins.filter { it.builtIn && it.skin != null }.associateBy { it.id }
+            for (d in DesignStyle.entries) {
+                if (d.skin.isEmpty()) continue
+                val p = byId[d.skin] ?: continue
+                current[p.id] = buildSnapshot(p, d)
+            }
+            for ((id, p) in byId) {
+                if (id !in current) current[id] = buildSnapshot(p, null)
+            }
+
+            val skinOptsObj = runCatching { JSONObject(settings.skinOptions.ifBlank { "{}" }) }.getOrDefault(JSONObject())
+            val savedKeysMap = LinkedHashMap<String, Set<String>>()
+            skinOptsObj.keys().forEach { skinId ->
+                val inner = skinOptsObj.optJSONObject(skinId) ?: return@forEach
+                savedKeysMap[skinId] = inner.keys().asSequence().toSet()
+            }
+
+            val existingUser = settings.skinPlugin.isNotEmpty() || settings.skinOptions.isNotBlank() ||
+                sp.getStringSet("known_builtins", emptySet())?.isNotEmpty() == true
+
+            val diff = computeDiff(
+                previous = previous,
+                current = current,
+                activeSkinId = settings.skinPlugin,
+                activeWindowBlur = settings.windowBlur,
+                savedSkinOptions = savedKeysMap,
+                isExistingUserUpgrade = existingUser
+            )
+
+            if (diff.hasChanges) {
+                var skinOptsChanged = false
+                for ((skinId, keys) in diff.skinOptionsToRemove) {
+                    val inner = skinOptsObj.optJSONObject(skinId) ?: continue
+                    for (k in keys) {
+                        if (inner.has(k)) {
+                            inner.remove(k)
+                            skinOptsChanged = true
+                        }
+                    }
+                    if (inner.length() == 0) skinOptsObj.remove(skinId) else skinOptsObj.put(skinId, inner)
+                }
+                KeyboardPrefs.edit(app) {
+                    if (skinOptsChanged) putString(ThemeOptions.PREF, skinOptsObj.toString())
+                    diff.newCorner?.let { putFloat("corner_radius_dp", it) }
+                    diff.newShape?.let { shape ->
+                        putString("accent_shape_preset", shape.id)
+                        putInt("wave_count", shape.defaultWaves)
+                        putFloat("wave_amplitude_percent", shape.defaultAmplitude)
+                    }
+                    diff.newWindowBlur?.let { putString("window_blur", it) }
+                }
+            }
+
+            val nextRaw = JSONObject().apply { current.forEach { (id, snap) -> put(id, snap.toJson()) } }.toString()
+            if (nextRaw != storedRaw) {
+                sp.edit().putString(PREF_SNAPSHOTS, nextRaw).apply()
+            }
+        }
+    }
 }

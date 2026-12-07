@@ -64,18 +64,18 @@ enum class DesignStyle(
         "builtin.material", ExpressiveShapePreset.CIRCLE, "SYSTEM", 8f, 500
     ),
     GLASS(
-        "GLASS", "Liquid Glass", "Прозрачное стекло с преломлением и бликами, светлое и тёмное",
-        "builtin.liquid-glass", ExpressiveShapePreset.CIRCLE, "SYSTEM", 14f, 500
+        "GLASS", "Liquid Glass", "Глубокое матовое стекло iOS, шрифт Inter, жирные иконки и синий Enter",
+        "builtin.liquid-glass", ExpressiveShapePreset.CIRCLE, "INTER", 10.5f, 400
     ),
     CLASSIC(
         "CLASSIC", "Классика", "Белые клавиши на сером, синий Enter — привычно и спокойно",
         "builtin.classic", ExpressiveShapePreset.CIRCLE, "SYSTEM", 6f, 400
     ),
-    NEON("NEON", "Неон", "Почти чёрный фон, тонкие светящиеся контуры", "builtin.neon", ExpressiveShapePreset.CIRCLE, "SYSTEM", 10f, 500),
+    NEON("NEON", "Неон", "Почти чёрный фон, тонкие светящиеся контуры", "builtin.neon", ExpressiveShapePreset.CIRCLE, "TEKTUR", 7f, 500),
     NEUMORPH("NEUMORPH", "Неоморфизм", "Мягкие выпуклые клавиши из материала фона", "builtin.neumorph", ExpressiveShapePreset.CIRCLE, "ROUNDED", 14f, 600),
     MINECRAFT("MINECRAFT", "Minecraft", "Каменные кнопки из пикселей, земля, пиксельный шрифт и зелёный Enter", "builtin.minecraft", ExpressiveShapePreset.CIRCLE, "SYSTEM", 0f, 500),
     SAMSUNG("SAMSUNG", "Samsung One UI", "Плоские светлые клавиши и синий акцент, как у клавиатуры Samsung", "builtin.samsung", ExpressiveShapePreset.CIRCLE, "SYSTEM", 9f, 400),
-    NOTHING("NOTHING", "Nothing", "Монохром, буквы и контуры из точек, красный Enter", "builtin.nothing", ExpressiveShapePreset.CIRCLE, "ROUNDED", 14f, 700);
+    NOTHING("NOTHING", "Nothing", "Монохром, матричный шрифт MatrixMonoPrint и красный акцент Nothing", "builtin.nothing", ExpressiveShapePreset.CIRCLE, "MATRIX", 10f, 400);
 
     fun apply(context: Context) {
         if (skin.isNotEmpty() && !PluginRepository.isEnabled(skin)) PluginRepository.setEnabled(context, skin, true)
@@ -86,6 +86,16 @@ enum class DesignStyle(
             putInt("wave_count", shape.defaultWaves)
             putFloat("wave_amplitude_percent", shape.defaultAmplitude)
             putFloat("corner_radius_dp", corner)
+            // сбрасываем ручные переопределения фона/клавиш, чтобы цвета новой темы применялись чисто
+            // (выбранный пользователем акцентный цвет и Monet сохраняются)
+            remove("color_background")
+            remove("color_key")
+            remove("color_key_text")
+            remove("color_func")
+            remove("color_func_text")
+            if (this@DesignStyle == GLASS && KeyboardPrefs.current(context).windowBlur == "OFF") {
+                putString("window_blur", "THEME")
+            }
             // шрифт и толщину букв тема не трогает — их выбирает сам пользователь (в том числе свой шрифт)
         }
     }
@@ -127,7 +137,7 @@ internal fun DesignPicker(settings: KeyboardSettings) {
                 SkinMiniPreview(
                     skin = skin,
                     settings = previewSettings,
-                    modifier = Modifier.fillMaxWidth().height(92.dp),
+                    modifier = Modifier.fillMaxWidth().height(96.dp),
                     compact = true,
                     showLabels = false,
                     clipShape = androidx.compose.ui.graphics.RectangleShape
@@ -163,21 +173,17 @@ private fun DrawScope.drawMiniKeyboard(d: DesignStyle, dark: Boolean, primary: C
     val orbs = ArrayList<Pair<Color, Offset>>()
     when (d) {
         DesignStyle.GLASS -> if (dark) {
-            bg = Brush.verticalGradient(listOf(Color(0xFF0F121B), Color(0xFF171A26)))
-            orbs += Color(0x592E5BFF) to Offset(0.15f, 0.2f)
-            orbs += Color(0x408E4DFF) to Offset(0.85f, 0.35f)
-            keyColor = Color.White.copy(alpha = 0.12f)
-            funcColor = Color.White.copy(alpha = 0.08f)
-            enter = Brush.verticalGradient(listOf(Color(0xE63D7BFF), Color(0xE62F5BFF)))
-            outline = Color.White.copy(alpha = 0.22f)
+            bg = Brush.verticalGradient(listOf(Color(0xFF1A1E21), Color(0xFF15191C)))
+            keyColor = Color(0x3DFFFFFF)
+            funcColor = Color(0x3DFFFFFF)
+            enter = SolidColor(Color(0xFF0088FF))
+            outline = Color.White.copy(alpha = 0.16f)
         } else {
-            bg = Brush.verticalGradient(listOf(Color(0xFFEEF1F7), Color(0xFFE1E6F0)))
-            orbs += Color(0xFFB4C6FF) to Offset(0.12f, 0.2f)
-            orbs += Color(0xFFFFC9DE) to Offset(0.88f, 0.35f)
-            keyColor = Color.White.copy(alpha = 0.6f)
-            funcColor = Color.White.copy(alpha = 0.4f)
-            enter = Brush.verticalGradient(listOf(Color(0xE63D7BFF), Color(0xE62F5BFF)))
-            outline = Color.White.copy(alpha = 0.9f)
+            bg = Brush.verticalGradient(listOf(Color(0xFFC7D0D5), Color(0xFFC0CBD0)))
+            keyColor = Color(0xF0FFFFFF)
+            funcColor = Color(0xF0FFFFFF)
+            enter = SolidColor(Color(0xFF0088FF))
+            outline = Color.White.copy(alpha = 0.42f)
         }
         DesignStyle.CLASSIC -> if (dark) {
             bg = SolidColor(Color(0xFF1C1C1E))
@@ -193,28 +199,28 @@ private fun DrawScope.drawMiniKeyboard(d: DesignStyle, dark: Boolean, primary: C
             shadow = Color.Black.copy(alpha = 0.25f)
         }
         DesignStyle.NEON -> {
-            bg = Brush.verticalGradient(listOf(Color(0xFF0C0A17), Color(0xFF120E22)))
-            orbs += Color(0x26A78BFA) to Offset(0.85f, 1.1f)
-            keyColor = Color.White.copy(alpha = 0.05f)
+            bg = Brush.verticalGradient(listOf(Color(0xFF231D27), Color(0xFF201A24)))
+            orbs += Color(0x38C86ED8) to Offset(0.5f, 0.65f)
+            keyColor = Color(0xFF8F5A90)
             funcColor = keyColor
-            enter = Brush.horizontalGradient(listOf(Color(0xFF22D3EE), Color(0xFFA78BFA)))
-            outline = Color(0xB322D3EE)
-            funcOutline = Color(0xB3A78BFA)
+            enter = Brush.verticalGradient(listOf(Color(0xFF834BA0), Color(0xFF9859B0)))
+            outline = Color(0xFFD6A0DA)
+            funcOutline = Color(0xFFD6A0DA)
         }
         DesignStyle.NEUMORPH -> if (dark) {
-            bg = SolidColor(Color(0xFF262A32))
-            keyColor = Color(0xFF292D35)
-            funcColor = keyColor
-            enter = Brush.linearGradient(listOf(Color(0xFF8B9BFF), Color(0xFF6576F0)))
-            shadow = Color(0xD9121418)
-            light = Color.White.copy(alpha = 0.07f)
+            bg = SolidColor(Color(0xFF2B303A))
+            keyColor = Color(0xFF2C313C)
+            funcColor = Color(0xFF252A33)
+            enter = Brush.linearGradient(listOf(Color(0xFF5E71EF), Color(0xFF495BD6)))
+            shadow = Color(0xD916191F)
+            light = Color(0x884A5366)
         } else {
-            bg = SolidColor(Color(0xFFE6EAF1))
-            keyColor = Color(0xFFE9EDF3)
-            funcColor = keyColor
-            enter = Brush.linearGradient(listOf(Color(0xFF8396FF), Color(0xFF5F73EA)))
-            shadow = Color(0x8FA3AFC4)
-            light = Color.White.copy(alpha = 0.9f)
+            bg = SolidColor(Color(0xFFE4E7EC))
+            keyColor = Color(0xFFE5E8ED)
+            funcColor = Color(0xFFDBE0E6)
+            enter = Brush.linearGradient(listOf(Color(0xFF5668EC), Color(0xFF4456D8)))
+            shadow = Color(0x8FB2B9C5)
+            light = Color(0xE8FFFFFF)
         }
         else -> {
             bg = SolidColor(surface)

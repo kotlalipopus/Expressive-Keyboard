@@ -230,6 +230,8 @@ data class KeyboardSettings(
     val keyboardWidth: Float = 1f,
     /** Верхняя панель над клавиатурой: подсказки, микрофон и кнопка меню. */
     val showHeader: Boolean = true,
+    /** Скруглять верхние углы клавиатуры даже при выключенной верхней панели. */
+    val roundTopWithoutHeader: Boolean = true,
     /** Поля чисел и телефонов получают цифровую клавиатуру 4×4, как у системной. */
     val numberPad: Boolean = true,
     /** «Жидкое стекло» на любой теме: клавиши-линзы с объёмными бликами (Android 13+). */
@@ -239,6 +241,7 @@ data class KeyboardSettings(
     /** Бирманский: ေ и ြ набираются перед согласной, как на экране, а в поле попадают в порядке Unicode. */
     val myanmarVisual: Boolean = true,
     val showSuggestions: Boolean = true,
+    val emojiSuggestions: Boolean = true,
     val inlineCalculator: Boolean = true,
     val showMicButton: Boolean = true,
     /** Что делает правая кнопка верхней панели: VOICE (микрофон), EMOJI, CLIPBOARD, TRANSLATE, GIF, UNDO, HIDE. */
@@ -602,11 +605,13 @@ object KeyboardPrefs {
             floatY = p.getFloat("float_y", 0.15f).coerceIn(0f, 1f),
             keyboardWidth = p.getFloat("keyboard_width", 1f).coerceIn(0.5f, 1f),
             showHeader = p.getBoolean("show_header", true),
+            roundTopWithoutHeader = p.getBoolean("round_top_without_header", true),
             numberPad = p.getBoolean("number_pad", true),
             liquidGlass = p.getBoolean("liquid_glass", false),
             glassMerge = p.getBoolean("glass_merge", false),
             myanmarVisual = p.getBoolean("myanmar_visual", true),
             showSuggestions = p.getBoolean("show_suggestions", true),
+            emojiSuggestions = p.getBoolean("emoji_suggestions", true),
             inlineCalculator = p.getBoolean("inline_calculator", true),
             showMicButton = p.getBoolean("show_mic_button", true),
             micAction = p.getString("mic_action", "VOICE") ?: "VOICE",
@@ -640,7 +645,7 @@ object KeyboardPrefs {
             editBar = p.getBoolean("edit_bar", false),
             toolsLongPress = p.getString("tools_long_press", "PIN") ?: "PIN",
             windowBlur = p.getString("window_blur", "OFF") ?: "OFF",
-            windowBlurDp = p.getFloat("window_blur_dp", 32f).coerceIn(4f, 100f),
+            windowBlurDp = p.getFloat("window_blur_dp", 32f).coerceIn(4f, 140f),
             backspaceSwipe = p.getBoolean("backspace_swipe", true),
             fastBackspaceRepeat = p.getBoolean("fast_backspace_repeat", true),
             swipeDownHide = p.getBoolean("swipe_down_hide", true),
@@ -750,7 +755,7 @@ object KeyboardPrefs {
         listOf(
             "show_number_row", "show_key_borders", "key_preview", "key_background", "emoji_return_keyboard", "auto_capitalize", "auto_correct_enabled",
             "double_space_period", "haptics_enabled", "vibrate_on_release", "strong_special_keys", "sound_enabled",
-            "show_hints", "show_header", "number_pad", "floating_keyboard", "liquid_glass", "glass_merge", "myanmar_visual", "show_suggestions", "inline_calculator", "enter_hold_send", "show_mic_button", "suggestions_full_width", "show_emoji_key", "show_globe_key", "panel_animations",
+            "show_hints", "show_header", "round_top_without_header", "number_pad", "floating_keyboard", "liquid_glass", "glass_merge", "myanmar_visual", "show_suggestions", "emoji_suggestions", "inline_calculator", "enter_hold_send", "show_mic_button", "suggestions_full_width", "show_emoji_key", "show_globe_key", "panel_animations",
             "backspace_swipe", "fast_backspace_repeat", "swipe_down_hide", "clipboard_history", "clipboard_space_after_paste", "clipboard_pinned_top", "clipboard_hide_on_type", "classic_settings_ui", "show_keyboard_preview", "instant_input", "glide_typing", "glide_trail", "swipe_up_hint",
             "space_long_press", "auto_pair", "incognito", "dict_auto_download", "punctuation_keys", "smart_punctuation", "static_photo_blur", "dynamic_shadows",
             "system_spellcheck", "edit_bar", "auto_space_punct", "eco_mode", "eco_press", "eco_panels", "eco_blur", "eco_trail", "eco_preview", "eco_haptics", "eco_sound", "eco_suggestions", "dash_merge", "clip_screenshots", "correct_everywhere", "dynamic_zones", "ai_voice_cleanup", "tools_button", "pinned_tools", "landscape_split"

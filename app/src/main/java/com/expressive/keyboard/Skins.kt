@@ -268,6 +268,8 @@ data class KeyboardSkin(
     val colors: Map<String, Int> = emptyMap(),
     val corner: Float? = null,
     val font: String? = null,
+    /** Стиль системных иконок темы: null — обычные, "lucide" — тонкие минималистичные Lucide Icons (iOS HIG). */
+    val iconStyle: String? = null,
     /** Круглые кнопки по краям строки подсказок (меню, микрофон). */
     val buttons: KeyStyle? = null,
     /** Подложка панелей: эмодзи, буфер, голос, переводчик, плагины. */
@@ -303,6 +305,7 @@ data class KeyboardSkin(
             colors = colors + d.colors,
             corner = d.corner ?: corner,
             font = d.font ?: font,
+            iconStyle = d.iconStyle ?: iconStyle,
             buttons = pick(d.buttons, buttons),
             panel = pick(d.panel, panel),
             windowBlur = d.windowBlur ?: windowBlur,
@@ -373,6 +376,11 @@ data class KeyboardSkin(
         "sans" -> FontFamily.SansSerif
         "cursive" -> FontFamily.Cursive
         "pixel" -> FontRepository.pixel
+        "tektur" -> FontRepository.tektur
+        "nothing", "matrix" -> FontRepository.matrixMono
+        "nothing_sc", "matrix_sc" -> FontRepository.matrixMonoSc
+        "geist" -> FontRepository.geist
+        "inter" -> FontRepository.inter
         else -> fallback
     }
 
@@ -522,6 +530,7 @@ object SkinParser {
             colors = colors,
             corner = kb.f("corner")?.coerceIn(0f, 48f),
             font = kb.optString("font").lowercase().takeIf { it.isNotEmpty() },
+            iconStyle = kb.optString("iconStyle").lowercase().takeIf { it.isNotEmpty() },
             buttons = o.optJSONObject("buttons")?.let { style(it, "buttons") },
             panel = o.optJSONObject("panel")?.let { style(it, "panel") },
             windowBlur = kb.f("windowBlur")?.coerceIn(0f, 150f),
@@ -593,6 +602,118 @@ internal fun renderBackdrop(
     return bmp to s
 }
 
+/** Вырезает область [rect] из [src], размывает с сохранением альфы (premultiplied ARGB) — для стеклянного popup. */
+internal fun blurPopupRegion(
+    src: ImageBitmap,
+    rect: Rect,
+    blurDp: Float,
+    density: Float,
+    bgFill: Color?
+): ImageBitmap? = runCatching {
+    val raw = src.asAndroidBitmap()
+    val sw = raw.width
+    val sh = raw.height
+    if (sw <= 2 || sh <= 2 || rect.width <= 2f || rect.height <= 2f) return@runCatching null
+    val copied = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && raw.config == android.graphics.Bitmap.Config.HARDWARE) {
+        raw.copy(android.graphics.Bitmap.Config.ARGB_8888, false) ?: return@runCatching null
+    } else null
+    val srcBmp = copied ?: raw
+    try {
+        val scale = 0.5f
+        val pad = (blurDp * density * 2.2f).roundToInt().coerceIn(8, 96)
+        val x0 = (rect.left.roundToInt() - pad).coerceIn(0, sw - 1)
+        val y0 = (rect.top.roundToInt() - pad).coerceIn(0, sh - 1)
+        val x1 = (rect.right.roundToInt() + pad).coerceIn(x0 + 1, sw)
+        val y1 = (rect.bottom.roundToInt() + pad).coerceIn(y0 + 1, sh)
+        val bw = max(2, ((x1 - x0) * scale).roundToInt())
+        val bh = max(2, ((y1 - y0) * scale).roundToInt())
+        val work = android.graphics.Bitmap.createBitmap(bw, bh, android.graphics.Bitmap.Config.ARGB_8888)
+        val cv = android.graphics.Canvas(work)
+        if (bgFill != null) cv.drawColor(bgFill.copy(alpha = 1f).toArgb())
+        val paint = AndroidPaint(AndroidPaint.FILTER_BITMAP_FLAG)
+        cv.drawBitmap(
+            srcBmp,
+            android.graphics.Rect(x0, y0, x1, y1),
+            android.graphics.Rect(0, 0, bw, bh),
+            paint
+        )
+        val r = (blurDp * density * scale * 0.55f).roundToInt().coerceIn(2, 24)
+        val px = IntArray(bw * bh)
+        work.getPixels(px, 0, bw, 0, 0, bw, bh)
+        // premultiply RGB на альфу, чтобы прозрачные зазоры между клавишами не давали тёмной каймы
+        for (i in px.indices) {
+            val c = px[i]
+            val a = (c ushr 24) and 0xFF
+            if (a == 0) {
+                px[i] = 0
+            } else if (a < 255) {
+                val cr = (((c shr 16) and 0xFF) * a + 127) / 255
+                val cg = (((c shr 8) and 0xFF) * a + 127) / 255
+                val cb = ((c and 0xFF) * a + 127) / 255
+                px[i] = (a shl 24) or (cr shl 16) or (cg shl 8) or cb
+            }
+        }
+        val tmp = IntArray(px.size)
+        repeat(3) {
+            passArgb(px, tmp, bw, bh, r, true)
+            passArgb(tmp, px, bw, bh, r, false)
+        }
+        // unpremultiply обратно в обычный ARGB_8888
+        for (i in px.indices) {
+            val c = px[i]
+            val a = (c ushr 24) and 0xFF
+            if (a in 1..254) {
+                val cr = ((((c shr 16) and 0xFF) * 255 + a / 2) / a).coerceIn(0, 255)
+                val cg = ((((c shr 8) and 0xFF) * 255 + a / 2) / a).coerceIn(0, 255)
+                val cb = (((c and 0xFF) * 255 + a / 2) / a).coerceIn(0, 255)
+                px[i] = (a shl 24) or (cr shl 16) or (cg shl 8) or cb
+            }
+        }
+        work.setPixels(px, 0, bw, 0, 0, bw, bh)
+        val cx = ((rect.left - x0) * scale).roundToInt().coerceIn(0, bw - 1)
+        val cy = ((rect.top - y0) * scale).roundToInt().coerceIn(0, bh - 1)
+        val cw = (rect.width * scale).roundToInt().coerceIn(1, bw - cx)
+        val ch = (rect.height * scale).roundToInt().coerceIn(1, bh - cy)
+        val out = android.graphics.Bitmap.createBitmap(work, cx, cy, cw, ch)
+        if (out !== work) work.recycle()
+        out.asImageBitmap()
+    } finally {
+        copied?.recycle()
+    }
+}.getOrNull()
+
+private fun passArgb(src: IntArray, dst: IntArray, w: Int, h: Int, r: Int, horizontal: Boolean) {
+    val lines = if (horizontal) h else w
+    val len = if (horizontal) w else h
+    val div = 2 * r + 1
+    for (line in 0 until lines) {
+        fun idx(i: Int): Int {
+            val c = i.coerceIn(0, len - 1)
+            return if (horizontal) line * w + c else c * w + line
+        }
+        var sa = 0
+        var sr = 0
+        var sg = 0
+        var sb = 0
+        for (i in -r..r) {
+            val p = src[idx(i)]
+            sa += (p ushr 24) and 0xFF
+            sr += (p shr 16) and 0xFF
+            sg += (p shr 8) and 0xFF
+            sb += p and 0xFF
+        }
+        for (i in 0 until len) {
+            dst[idx(i)] = ((sa / div) shl 24) or ((sr / div) shl 16) or ((sg / div) shl 8) or (sb / div)
+            val out = src[idx(i - r)]
+            val inp = src[idx(i + r + 1)]
+            sa += ((inp ushr 24) and 0xFF) - ((out ushr 24) and 0xFF)
+            sr += ((inp shr 16) and 0xFF) - ((out shr 16) and 0xFF)
+            sg += ((inp shr 8) and 0xFF) - ((out shr 8) and 0xFF)
+            sb += (inp and 0xFF) - (out and 0xFF)
+        }
+    }
+}
+
 /** Разделимое размытие «коробкой»; три прохода ≈ гауссово. */
 private fun boxBlur(px: IntArray, w: Int, h: Int, r: Int) {
     val tmp = IntArray(px.size)
@@ -638,6 +759,8 @@ internal class SkinKeyCache {
     val matrix = AndroidMatrix()
     var runtime: Any? = null
     var liquid: Any? = null
+    var innerShadow: Any? = null
+    var neumorphInset: Any? = null
     var bitmapShader: BitmapShader? = null
     var bitmapFor: ImageBitmap? = null
     /** Тени клавиши в покое — отрисованы один раз в картинку (размытие тени дорогое). */
@@ -762,43 +885,58 @@ internal fun DrawScope.drawSkinKey(
     c: SkinKeyCache,
     backdrop: Backdrop?,
     part: Int = SKIN_ALL,
+    canvasDark: Boolean = base.bg.alpha < 0.05f || base.bg.luminance() < 0.4f,
     keyPos: () -> Offset?
 ) {
     val inset = (st.inset ?: 0f).dp.toPx()
     val rect = Rect(inset, inset, size.width - inset, size.height - inset)
     if (rect.width <= 1f || rect.height <= 1f) return
     val m = min(rect.width, rect.height)
-    // скругление темы — не больше трети меньшей стороны: низкие клавиши (ряд цифр) не превращаются в капсулы
-    val cap = m * 0.34f
+    val material = st.material ?: SkinMaterial.SOLID
+    // скругление темы — у стекла допускаются мягкие капсулы (как в Liquid Glass), у остальных — до трети стороны;
+    // при нажатии pressedRadius может доходить до полной капсулы (m / 2)
+    val cap = m * if (material == SkinMaterial.GLASS) 0.46f else 0.34f
     val r0 = st.radius?.dp?.toPx()?.coerceAtMost(cap) ?: restR
-    val r1 = st.pressedRadius?.dp?.toPx()?.coerceAtMost(cap) ?: if (st.radius != null) r0 else pressR
+    val r1 = st.pressedRadius?.dp?.toPx()?.coerceAtMost(m * 0.5f) ?: if (st.radius != null) r0 else pressR
     val r = lerpF(r0, r1, p).coerceIn(0f, m / 2f)
     buildKeyPath(c.path, st.shape ?: SkinShape.ROUNDED, rect, r)
-    val material = st.material ?: SkinMaterial.SOLID
     val fill = st.fill ?: SkinFill.Solid(base.bg)
     val pressed = st.pressedFill ?: SkinFill.Solid(base.activeBg)
-    val dark = base.bg.alpha < 0.05f || base.bg.luminance() < 0.4f
+    val dark = canvasDark
 
-    // тень: нажатая клавиша «прижимается» к фону; свечение у контура горит всегда, у остальных — при нажатии
-    val shadow = st.shadow ?: if (material == SkinMaterial.NEUMORPH) 7f else 0f
-    val glowPx = 12.dp.toPx()
-    val shadowColor = st.shadowColor ?: if (material == SkinMaterial.NEUMORPH) Color.Black.copy(alpha = if (dark) 0.55f else 0.22f)
-    else Color.Black.copy(alpha = 0.3f)
-    val lightColor = Color.White.copy(alpha = if (dark) 0.11f else 0.75f)
+    // тень: нажатая клавиша «прижимается» к фону; у неоморфизма внешние двойные тени плавно уходят в ноль,
+    // уступая место внутренним (вдавливание); свечение у контура горит всегда, у остальных — при нажатии
+    val shadow = st.shadow ?: if (material == SkinMaterial.NEUMORPH) 5f else 0f
+    val glowPx = if (material == SkinMaterial.OUTLINE) 14.dp.toPx() else 12.dp.toPx()
+    val shadowColor = st.shadowColor ?: if (material == SkinMaterial.NEUMORPH) {
+        if (dark) Color(0xD915181F) else Color(0x8FB2B9C5)
+    } else Color.Black.copy(alpha = 0.3f)
+    val lightColor = if (dark) Color(0x9E4A5366) else Color(0xE8FFFFFF)
     val tilt = if ((part and SKIN_SHADOW) != 0 && shadow > 0f) ModSensors.shadowOffset else Offset.Zero
     fun shadows(cv: android.graphics.Canvas, p: Float) {
         if (shadow > 0f) {
-            val blur = shadow.dp.toPx() * (1f - 0.5f * p)
-            val off = (st.shadowY ?: shadow * 0.45f).dp.toPx() * (1f - 0.7f * p)
             if (material == SkinMaterial.NEUMORPH) {
-                shadowOn(cv, c, blur, off + tilt.x.dp.toPx(), off + tilt.y.dp.toPx(), shadowColor)
-                shadowOn(cv, c, blur, -off - tilt.x.dp.toPx(), -off - tilt.y.dp.toPx(), lightColor)
+                val k = (1f - p).coerceIn(0f, 1f)
+                if (k > 0.02f) {
+                    val blur = shadow.dp.toPx() * (0.25f + 0.75f * k)
+                    val off = (st.shadowY ?: shadow * 0.46f).dp.toPx() * k
+                    val tx = tilt.x.dp.toPx()
+                    val ty = tilt.y.dp.toPx()
+                    // 1) широкий мягкий рассеянный свет и тень (135° сверху-слева)
+                    shadowOn(cv, c, blur, off + tx, off + ty, shadowColor.copy(alpha = shadowColor.alpha * k))
+                    shadowOn(cv, c, blur, -off - tx, -off - ty, lightColor.copy(alpha = lightColor.alpha * k))
+                    // 2) близкая скульптурная контактная тень — даёт чёткий край без жёсткой обводки
+                    shadowOn(cv, c, blur * 0.42f, off * 0.45f + tx * 0.5f, off * 0.45f + ty * 0.5f, shadowColor.copy(alpha = shadowColor.alpha * 0.50f * k))
+                    shadowOn(cv, c, blur * 0.42f, -off * 0.45f - tx * 0.5f, -off * 0.45f - ty * 0.5f, lightColor.copy(alpha = lightColor.alpha * 0.60f * k))
+                }
             } else {
+                val blur = shadow.dp.toPx() * (1f - 0.5f * p)
+                val off = (st.shadowY ?: shadow * 0.45f).dp.toPx() * (1f - 0.7f * p)
                 shadowOn(cv, c, blur, tilt.x.dp.toPx(), off + tilt.y.dp.toPx(), shadowColor)
             }
         }
         st.glow?.let { g ->
-            val k = if (material == SkinMaterial.OUTLINE) 0.55f + 0.45f * p else p
+            val k = if (material == SkinMaterial.OUTLINE) 0.68f + 0.32f * p else p
             if (k > 0.01f) shadowOn(cv, c, glowPx, 0f, 0f, g.copy(alpha = g.alpha * k))
         }
     }
@@ -812,12 +950,7 @@ internal fun DrawScope.drawSkinKey(
                 drawIntoCanvas { shadows(it.nativeCanvas, p) }
             }
         }
-        if (material == SkinMaterial.NEUMORPH) {
-            // соседние клавиши рисуются позже и их светлая тень ложилась на край этой клавиши — контур
-            // размывался (особенно в светлой теме). Тени не выходят за ячейку клавиши дальше отступа
-            val spill = max(inset, 2.dp.toPx())
-            clipRect(-spill, -spill, size.width + spill, size.height + spill) { draw() }
-        } else draw()
+        draw()
     }
 
     if ((part and SKIN_BODY) == 0) return
@@ -825,23 +958,43 @@ internal fun DrawScope.drawSkinKey(
         SkinMaterial.SOLID, SkinMaterial.NEUMORPH -> {
             drawPath(c.path, c.fill(fill, rect))
             if (p > 0.001f) drawPath(c.path, c.fill(pressed, rect), alpha = p)
-            if (material == SkinMaterial.NEUMORPH && st.borderWidth == null) {
-                // чёткий край: свет сверху слева, тень снизу справа — клавиша не сливается с фоном
-                val edge = c.brush(Triple("nedge", rect, dark)) {
-                    Brush.linearGradient(
-                        listOf(
-                            Color.White.copy(alpha = if (dark) 0.07f else 0.8f), Color.Transparent,
-                            shadowColor.copy(alpha = shadowColor.alpha * if (dark) 0.5f else 0.55f)
-                        ),
-                        rect.topLeft, rect.bottomRight
-                    )
+            if (material == SkinMaterial.NEUMORPH) {
+                // настоящие внутренние двойные тени при нажатии: клавиша физически вдавливается в поверхность
+                if (p > 0.02f) {
+                    val insetOff = (st.shadowY ?: shadow * 0.46f).coerceIn(1.5f, 4f)
+                    val insetBlur = (shadow * 0.85f).coerceIn(2.5f, 8f)
+                    drawNeumorphInset(c, rect, r, insetOff, insetBlur, p, dark, shadowColor, lightColor, c.path)
                 }
-                drawPath(c.path, edge, alpha = 1f - 0.6f * p, style = Stroke(1.dp.toPx()))
+                if (st.borderWidth == null) {
+                    // деликатный внутренний световой скос (top-left блик → bottom-right полутень), исчезает при вдавливании
+                    val restAlpha = (1f - p).coerceIn(0f, 1f)
+                    if (restAlpha > 0.02f) {
+                        clipPath(c.path) {
+                            val edge = c.brush(Triple("nedge", rect, dark)) {
+                                Brush.linearGradient(
+                                    0f to (if (dark) Color(0xFF5C667B).copy(alpha = 0.36f) else Color.White.copy(alpha = 0.78f)),
+                                    0.48f to Color.Transparent,
+                                    1f to (if (dark) Color(0xFF0E1117).copy(alpha = 0.44f) else Color(0xFF9EA8B8).copy(alpha = 0.32f)),
+                                    start = rect.topLeft,
+                                    end = rect.bottomRight
+                                )
+                            }
+                            drawPath(c.path, edge, alpha = restAlpha, style = Stroke(1.4.dp.toPx()))
+                        }
+                    }
+                }
             }
         }
         SkinMaterial.OUTLINE, SkinMaterial.NONE -> {
             st.fill?.let { drawPath(c.path, c.fill(it, rect)) }
-            if (p > 0.001f) drawPath(c.path, c.fill(pressed, rect), alpha = p * if (material == SkinMaterial.NONE) 0.6f else 0.4f)
+            if (p > 0.001f) {
+                val pa = when {
+                    material == SkinMaterial.NONE -> p * 0.6f
+                    st.pressedFill != null -> p
+                    else -> p * 0.4f
+                }
+                drawPath(c.path, c.fill(pressed, rect), alpha = pa)
+            }
         }
         SkinMaterial.GLASS -> drawGlass(st, st.glass ?: GlassSpec(), pressed, p, rect, r, c, backdrop, keyPos, dark)
         SkinMaterial.BEVEL -> if (r < 0.5f) {
@@ -982,80 +1135,164 @@ private fun DrawScope.drawGlassBody(
     // тонировка
     val fill = st.fill
     if (fill != null) drawPath(c.path, c.fill(fill, rect))
-    else drawPath(c.path, g.tint ?: Color.White.copy(alpha = if (dark) 0.08f else 0.22f))
-    // без своей подложки (окно размывает приложение под клавиатурой) клавиша — матовое стекло:
-    // молочная дымка сверху вниз и зерно делают её «размытее» фона вокруг
-    val frost = if (g.liquid > 0.01f) g.frost * (1f - g.liquid) else if (bmp == null) max(g.frost, 0.35f) else g.frost
-    if (frost > 0f) {
+    else drawPath(c.path, g.tint ?: Color.White.copy(alpha = if (dark) 0.14f else 0.72f))
+    // мягкая матовая дымка (Frosted), если задана в теме или ползунком «Матовость клавиш»
+    val frost = if (g.liquid > 0.01f) g.frost * (1f - g.liquid) else g.frost
+    if (frost > 0.01f) {
         drawPath(c.path, c.brush(Triple("frost", rect, frost to dark)) {
-            val k = if (dark) 0.55f else 1f
+            val k = if (dark) 0.55f else 0.95f
             Brush.verticalGradient(
-                0f to Color.White.copy(alpha = 0.26f * frost * k),
-                1f to Color.White.copy(alpha = 0.12f * frost * k),
+                0f to Color.White.copy(alpha = (0.36f * frost * k).coerceAtMost(0.55f)),
+                1f to Color.White.copy(alpha = (0.18f * frost * k).coerceAtMost(0.32f)),
                 startY = rect.top, endY = rect.bottom
             )
         })
+        if (frost > 0.25f) {
+            drawPath(c.path, PatternTiles.grain, alpha = (frost * if (dark) 0.28f else 0.35f).coerceAtMost(0.45f))
+        }
     }
-    if (g.grain > 0.01f) drawPath(c.path, PatternTiles.grain, alpha = (g.grain * if (dark) 0.7f else 0.9f).coerceAtMost(1f))
-    // приложение под клавиатурой ей недоступно, а однотонный фон при сдвиге не меняется, поэтому одного шейдера
-    // не видно: преломление показывает ещё и кромка линзы, её ширина и сила зависят от ползунка
-    val lens = g.refraction
-    if (lens > 0.01f) clipPath(c.path) {
-        val w = min(rect.width, rect.height) * 0.6f * lens
+    if (g.grain > 0.01f) drawPath(c.path, PatternTiles.grain, alpha = (g.grain * if (dark) 0.5f else 0.65f).coerceAtMost(1f))
+    // лёгкая линзовая кромка — только если пользователь явно выкрутил преломление выше базового
+    val lens = ((g.refraction - 0.15f) / 0.85f).coerceIn(0f, 1f)
+    if (lens > 0.02f) clipPath(c.path) {
+        val w = min(rect.width, rect.height) * 0.22f * lens
         val brush = c.brush(Triple("lens", rect, lens to dark)) {
-            Brush.linearGradient(
-                listOf(Color.White.copy(alpha = 0.55f * lens), Color.Transparent, Color.Black.copy(alpha = (if (dark) 0.4f else 0.25f) * lens)),
-                rect.topLeft, rect.bottomRight
+            Brush.verticalGradient(
+                listOf(Color.White.copy(alpha = 0.24f * lens), Color.Transparent, Color.Black.copy(alpha = (if (dark) 0.22f else 0.10f) * lens)),
+                startY = rect.top, endY = rect.bottom
             )
         }
-        for (k in 1..3) drawPath(c.path, brush, alpha = 0.4f, style = Stroke(w * k / 3f))
+        drawPath(c.path, brush, style = Stroke(w))
     }
-    if (p > 0.001f) drawPath(c.path, c.fill(pressed, rect), alpha = 0.55f * p)
-    // жидкое стекло светится там, где палец: блик «перетекает» к точке нажатия
+    if (p > 0.001f) drawPath(c.path, c.fill(pressed, rect), alpha = 0.72f * p)
+    // мягкий блик под пальцем при нажатии
     val t = c.touch
     if (p > 0.01f && t != null) {
-        val rad = max(rect.width, rect.height) * 0.85f
+        val rad = max(rect.width, rect.height) * 0.75f
         drawPath(
             c.path,
-            Brush.radialGradient(listOf(Color.White.copy(alpha = (if (dark) 0.3f else 0.5f) * p), Color.Transparent), t, rad)
+            Brush.radialGradient(listOf(Color.White.copy(alpha = (if (dark) 0.18f else 0.32f) * p), Color.Transparent), t, rad)
         )
     }
 
+    // внутренняя белая тень сверху — фирменная толщина стекла Liquid Glass (dy ≈ 1.15dp, blur ≈ 1.9dp)
     val hl = g.highlight
-    if (hl > 0f) {
-        drawPath(c.path, c.brush(Triple("hl", rect, hl)) {
-            Brush.verticalGradient(
-                0f to Color.White.copy(alpha = 0.38f * hl),
-                0.42f to Color.Transparent,
-                0.85f to Color.Transparent,
-                1f to Color.White.copy(alpha = 0.12f * hl),
-                startY = rect.top, endY = rect.bottom
-            )
-        })
-        drawPath(c.path, c.brush(Triple("spot", rect, hl)) {
-            val spot = Offset(rect.left + rect.width * 0.3f, rect.top + rect.height * 0.12f)
-            Brush.radialGradient(listOf(Color.White.copy(alpha = 0.2f * hl), Color.Transparent), spot, min(rect.width, rect.height) * 0.9f)
-        })
+    if (hl > 0.01f) {
+        val rr = if (st.shape == SkinShape.PILL) min(rect.width, rect.height) / 2f else r
+        drawGlassInnerTopShadow(c, rect, rr, hl, dark)
     }
+    // тонкая оптическая спекулярная кромка внутри контура (гайдлайны Apple Liquid Glass)
     val rim = g.rim
-    if (!dark) {
-        // белый ободок на светлом фоне не виден — тонкая тёмная кромка снаружи держит форму клавиши
-        drawPath(c.path, Color(0xFF1B2A4A).copy(alpha = 0.13f), style = Stroke(1.dp.toPx()))
+    if (rim > 0.01f) {
+        drawGlassRim(c, rect, rim, dark, c.path)
     }
-    if (rim > 0f) {
+}
+
+/** Тонкая оптическая кромка Apple Liquid Glass внутри контура: яркий верх, мягкие бока, лёгкий отсвет снизу. */
+internal fun DrawScope.drawGlassRim(
+    c: SkinKeyCache,
+    rect: Rect,
+    rim: Float,
+    dark: Boolean,
+    path: Path = c.path
+) {
+    clipPath(path) {
         drawPath(
-            c.path,
-            c.brush(Triple("rim", rect, rim)) {
-                Brush.linearGradient(
-                    listOf(
-                        Color.White.copy(alpha = 0.9f * rim), Color.White.copy(alpha = 0.12f * rim),
-                        Color.White.copy(alpha = 0.02f), Color.White.copy(alpha = 0.5f * rim)
-                    ),
-                    rect.topLeft, rect.bottomRight
+            path,
+            c.brush(Triple("rim", rect, rim to dark)) {
+                val topA = (if (dark) 0.36f else 0.72f) * rim
+                val midA = (if (dark) 0.06f else 0.12f) * rim
+                val botA = (if (dark) 0.14f else 0.28f) * rim
+                Brush.verticalGradient(
+                    0f to Color.White.copy(alpha = topA.coerceAtMost(1f)),
+                    0.42f to Color.White.copy(alpha = midA.coerceAtMost(1f)),
+                    0.72f to Color.White.copy(alpha = (midA * 0.7f).coerceAtMost(1f)),
+                    1f to Color.White.copy(alpha = botA.coerceAtMost(1f)),
+                    startY = rect.top, endY = rect.bottom
                 )
             },
-            style = Stroke(1.25.dp.toPx())
+            // обрезается по контуру — внутри остаётся ровно 0.65dp чёткой оптической грани
+            style = Stroke(1.3.dp.toPx())
         )
+    }
+}
+
+/** Внутренняя белая тень сверху (как в Liquid Glass / Figma: dy=+3px, stdDeviation=2.9px в 3x макете). */
+internal fun DrawScope.drawGlassInnerTopShadow(
+    c: SkinKeyCache,
+    rect: Rect,
+    radius: Float,
+    strength: Float,
+    dark: Boolean,
+    path: Path = c.path
+) {
+    val alpha = (if (dark) 0.24f else 0.34f) * strength.coerceIn(0f, 1.4f)
+    val edgeAlpha = (if (dark) 0.14f else 0.22f) * strength.coerceIn(0f, 1.4f)
+    if (Build.VERSION.SDK_INT >= 33 && GlassInnerShadowShader.draw(this, c, path, rect, radius, alpha, edgeAlpha)) return
+    clipPath(path) {
+        val h = min(rect.height * 0.30f, 4.5.dp.toPx())
+        drawRect(
+            c.brush(Triple("insh_top", rect, alpha)) {
+                Brush.verticalGradient(
+                    0f to Color.White.copy(alpha = (alpha * 0.95f).coerceAtMost(1f)),
+                    0.5f to Color.White.copy(alpha = alpha * 0.30f),
+                    1f to Color.Transparent,
+                    startY = rect.top, endY = rect.top + h
+                )
+            },
+            rect.topLeft, Size(rect.width, h)
+        )
+    }
+}
+
+/** Точная SDF внутренняя белая тень сверху для Android 13+ (AGSL, без pow — безопасно на всех GPU). */
+@RequiresApi(33)
+internal object GlassInnerShadowShader {
+    private const val SRC = """
+uniform float2 origin;
+uniform float2 size;
+uniform float radius;
+uniform float dy;
+uniform float blur;
+uniform float dScale;
+uniform float alpha;
+uniform float edgeAlpha;
+
+float sdf(float2 p, float2 b, float r) {
+    float2 q = abs(p) - b + r;
+    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+}
+
+half4 main(float2 fc) {
+    float2 b = size * 0.5;
+    float2 p = fc - origin - b;
+    float d = sdf(p, b, radius);
+    if (d > 0.5) return half4(0.0);
+    float dSh = sdf(p - float2(0.0, dy), b, radius);
+    float s = smoothstep(-blur, dy, dSh);
+    float s2 = s * s;
+    float topBias = smoothstep(b.y * 0.15, -b.y, p.y);
+    float glow = s2 * (0.08 + 0.92 * topBias);
+    float edge = (1.0 - smoothstep(0.0, 1.1 * dScale, -d)) * smoothstep(-b.y * 0.25, -b.y, p.y);
+    float mask = 1.0 - smoothstep(-0.75, 0.5, d);
+    float a = clamp((glow * alpha + edge * edgeAlpha) * mask, 0.0, 1.0);
+    return half4(a, a, a, a);
+}
+"""
+
+    fun draw(ds: DrawScope, c: SkinKeyCache, path: Path, rect: Rect, radius: Float, alpha: Float, edgeAlpha: Float): Boolean {
+        val rs = (c.innerShadow as? RuntimeShader) ?: runCatching { RuntimeShader(SRC) }.getOrNull()?.also { c.innerShadow = it } ?: return false
+        val d = ds.density
+        rs.setFloatUniform("origin", rect.left, rect.top)
+        rs.setFloatUniform("size", rect.width, rect.height)
+        rs.setFloatUniform("radius", radius.coerceIn(0f, min(rect.width, rect.height) / 2f))
+        rs.setFloatUniform("dy", 1.15f * d)
+        rs.setFloatUniform("blur", 1.9f * d)
+        rs.setFloatUniform("dScale", d)
+        rs.setFloatUniform("alpha", alpha)
+        rs.setFloatUniform("edgeAlpha", edgeAlpha)
+        ds.drawPath(path, ShaderBrush(rs))
+        return true
     }
 }
 
@@ -1218,15 +1455,154 @@ half4 main(float2 fc) {
     }
 }
 
-/** Фон стеклянных панелей и чипов, где подложку не видно: светлая дымка и ободок. */
+/** Фон стеклянных панелей и чипов, где подложку не видно: мягкая дымка и внутренняя белая тень сверху. */
 internal fun DrawScope.drawGlassChip(rect: Rect, radius: Float, tint: Color?) {
     val rr = RoundRect(rect, CornerRadius(radius, radius))
     val path = Path().apply { addRoundRect(rr) }
-    drawPath(path, tint ?: Color.White.copy(alpha = 0.14f))
-    drawPath(path, Brush.verticalGradient(0f to Color.White.copy(alpha = 0.22f), 0.5f to Color.Transparent, startY = rect.top, endY = rect.bottom))
+    drawPath(path, tint ?: Color.White.copy(alpha = 0.22f))
+    clipPath(path) {
+        val h = min(rect.height * 0.45f, 6.dp.toPx())
+        drawRect(
+            Brush.verticalGradient(0f to Color.White.copy(alpha = 0.34f), 1f to Color.Transparent, startY = rect.top, endY = rect.top + h),
+            rect.topLeft, Size(rect.width, h)
+        )
+    }
     drawPath(
         path,
-        Brush.linearGradient(listOf(Color.White.copy(alpha = 0.6f), Color.White.copy(alpha = 0.05f), Color.White.copy(alpha = 0.35f)), rect.topLeft, rect.bottomRight),
-        style = Stroke(1.dp.toPx())
+        Brush.verticalGradient(0f to Color.White.copy(alpha = 0.36f), 0.5f to Color.White.copy(alpha = 0.06f), 1f to Color.White.copy(alpha = 0.12f), startY = rect.top, endY = rect.bottom),
+        style = Stroke(0.75.dp.toPx())
     )
+}
+
+/**
+ * Настоящие внутренние двойные тени неоморфизма (вдавленная клавиша или углублённый контейнер):
+ * тёмная тень ложится вдоль верхнего-левого внутреннего края, мягкий свет — вдоль нижнего-правого.
+ * На Android 13+ рисуется точным SDF-шейдером AGSL (плавно повторяет скруглённые углы).
+ */
+internal fun DrawScope.drawNeumorphInset(
+    c: SkinKeyCache,
+    rect: Rect,
+    radius: Float,
+    offDp: Float,
+    blurDp: Float,
+    strength: Float,
+    dark: Boolean,
+    darkColor: Color,
+    lightColor: Color,
+    path: Path = c.path
+) {
+    val s = strength.coerceIn(0f, 1f)
+    if (s <= 0.01f || rect.width <= 2f || rect.height <= 2f) return
+    val dCol = darkColor.copy(alpha = (darkColor.alpha * if (dark) 0.92f else 0.78f).coerceIn(0f, 1f))
+    val lCol = lightColor.copy(alpha = (lightColor.alpha * if (dark) 0.78f else 0.88f).coerceIn(0f, 1f))
+    if (Build.VERSION.SDK_INT >= 33 && NeumorphInsetShader.draw(this, c, path, rect, radius, offDp, blurDp, dCol, lCol, s)) {
+        return
+    }
+    val span = (offDp + blurDp * 0.7f).dp.toPx()
+    val hSpan = min(rect.height * 0.42f, span)
+    val wSpan = min(rect.width * 0.42f, span)
+    clipPath(path) {
+        drawRect(
+            Brush.verticalGradient(0f to dCol.copy(alpha = dCol.alpha * 0.65f * s), 1f to Color.Transparent, startY = rect.top, endY = rect.top + hSpan),
+            rect.topLeft, Size(rect.width, hSpan)
+        )
+        drawRect(
+            Brush.horizontalGradient(0f to dCol.copy(alpha = dCol.alpha * 0.55f * s), 1f to Color.Transparent, startX = rect.left, endX = rect.left + wSpan),
+            rect.topLeft, Size(wSpan, rect.height)
+        )
+        drawRect(
+            Brush.verticalGradient(0f to Color.Transparent, 1f to lCol.copy(alpha = lCol.alpha * 0.65f * s), startY = rect.bottom - hSpan, endY = rect.bottom),
+            Offset(rect.left, rect.bottom - hSpan), Size(rect.width, hSpan)
+        )
+        drawRect(
+            Brush.horizontalGradient(0f to Color.Transparent, 1f to lCol.copy(alpha = lCol.alpha * 0.55f * s), startX = rect.right - wSpan, endX = rect.right),
+            Offset(rect.right - wSpan, rect.top), Size(wSpan, rect.height)
+        )
+        drawPath(
+            path,
+            Brush.linearGradient(
+                0f to dCol.copy(alpha = dCol.alpha * 0.5f * s),
+                0.5f to Color.Transparent,
+                1f to lCol.copy(alpha = lCol.alpha * 0.6f * s),
+                start = rect.topLeft, end = rect.bottomRight
+            ),
+            style = Stroke(1.5.dp.toPx())
+        )
+    }
+}
+
+@RequiresApi(33)
+internal object NeumorphInsetShader {
+    private const val SRC = """
+uniform float2 origin;
+uniform float2 size;
+uniform float radius;
+uniform float off;
+uniform float blur;
+uniform half4 darkCol;
+uniform half4 lightCol;
+uniform float strength;
+
+float sdf(float2 p, float2 b, float r) {
+    float2 q = abs(p) - b + r;
+    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+}
+
+half4 main(float2 fc) {
+    float2 b = size * 0.5;
+    float2 p = fc - origin - b;
+    float d = sdf(p, b, radius);
+    if (d > 0.5) return half4(0.0);
+    float mask = 1.0 - smoothstep(-0.75, 0.5, d);
+    float dDark = sdf(p - float2(off, off), b, radius);
+    float sDark = smoothstep(-blur, off * 0.75, dDark);
+    sDark = sDark * sDark;
+    float dLight = sdf(p + float2(off, off), b, radius);
+    float sLight = smoothstep(-blur, off * 0.75, dLight);
+    sLight = sLight * sLight;
+    float aD = clamp(sDark * darkCol.a * strength, 0.0, 1.0);
+    float aL = clamp(sLight * lightCol.a * strength, 0.0, 1.0);
+    half3 rgb = darkCol.rgb * aD * (1.0 - aL) + lightCol.rgb * aL;
+    float a = clamp(aD + aL - aD * aL, 0.0, 1.0) * mask;
+    return half4(rgb * mask, a);
+}
+"""
+
+    fun draw(
+        ds: DrawScope, c: SkinKeyCache, path: Path, rect: Rect, radius: Float,
+        offDp: Float, blurDp: Float, darkCol: Color, lightCol: Color, strength: Float
+    ): Boolean {
+        val rs = (c.neumorphInset as? RuntimeShader) ?: runCatching { RuntimeShader(SRC) }.getOrNull()?.also { c.neumorphInset = it } ?: return false
+        val d = ds.density
+        rs.setFloatUniform("origin", rect.left, rect.top)
+        rs.setFloatUniform("size", rect.width, rect.height)
+        rs.setFloatUniform("radius", radius.coerceIn(0f, min(rect.width, rect.height) / 2f))
+        rs.setFloatUniform("off", offDp * d)
+        rs.setFloatUniform("blur", blurDp * d)
+        rs.setFloatUniform("darkCol", darkCol.red, darkCol.green, darkCol.blue, darkCol.alpha)
+        rs.setFloatUniform("lightCol", lightCol.red, lightCol.green, lightCol.blue, lightCol.alpha)
+        rs.setFloatUniform("strength", strength)
+        ds.drawPath(path, ShaderBrush(rs))
+        return true
+    }
+}
+
+/** Углублённый неоморфный жёлоб для панели инструментов и строки подсказок (чётко отличается от выпуклых кнопок). */
+internal fun DrawScope.drawNeumorphChip(
+    c: SkinKeyCache,
+    rect: Rect,
+    radius: Float,
+    fill: SkinFill?,
+    fallback: Color,
+    shadowColor: Color?
+) {
+    val rr = RoundRect(rect, CornerRadius(radius, radius))
+    c.path.reset()
+    c.path.addRoundRect(rr)
+    val base = fill?.primary ?: fallback
+    val dark = base.luminance() < 0.4f
+    drawPath(c.path, fill?.brush(rect) ?: SolidColor(fallback))
+    val dCol = shadowColor ?: if (dark) Color(0xD915181F) else Color(0x88B2B9C5)
+    val lCol = if (dark) Color(0x8C4A5366) else Color(0xE0FFFFFF)
+    drawNeumorphInset(c, rect, radius, offDp = 2.0f, blurDp = 4.5f, strength = 0.85f, dark = dark, darkColor = dCol, lightColor = lCol, path = c.path)
 }

@@ -82,6 +82,8 @@ import androidx.compose.ui.draw.*
 import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.*
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.*
@@ -236,9 +238,14 @@ fun KeyboardRoot(
         LaunchedEffect(palette.background, transparentNavigation) {
             onBackground(palette.background, transparentNavigation)
         }
-        // без верхней панели скруглять верх фона нечем: первый ряд клавиш стоял бы впритык
-        // к вырезу, и углы выглядели обрезанными — делаем верх листа прямым
-        val corner = if (floating) min(skin?.corner ?: 24f, 24f) else if (settings.showHeader) skin?.corner ?: 28f else 0f
+        val hasTopBar = settings.showHeader || state.panel != ActivePanel.KEYBOARD || state.toolbarOpen ||
+            (settings.editBar && !settings.landscape) || settings.pinnedTools
+        val corner = when {
+            floating -> min(skin?.corner ?: 24f, 24f)
+            hasTopBar -> skin?.corner ?: 28f
+            settings.roundTopWithoutHeader -> min(skin?.corner ?: 24f, 24f)
+            else -> 0f
+        }
         LaunchedEffect(blurDp, blurTint, corner) {
             onWindowBlur(if (blurDp == null) 0 else with(density) { blurDp.dp.roundToPx() }, blurTint, corner)
         }
@@ -480,6 +487,8 @@ internal fun KeyboardScreen(
     val popup = remember { PopupController() }
     val glide = remember { GlideController() }
     val layer = remember { CoordsHolder() }
+    val popupBackdrop = rememberGraphicsLayer()
+    val glassPopup = LocalSkin.current?.popup?.material == SkinMaterial.GLASS
     DisposableEffect(settings.dynamicShadows) {
         ScriptHost.setDynamicShadows(settings.dynamicShadows)
         onDispose { if (settings.dynamicShadows) ScriptHost.setDynamicShadows(false) }
@@ -508,12 +517,30 @@ internal fun KeyboardScreen(
         onDispose { if (KeyboardGeometry.layer === layer) KeyboardGeometry.layer = null }
     }
     val gap = if (settings.landscape) 4.dp else 8.dp
+    val hasTopBar = settings.showHeader || panel != ActivePanel.KEYBOARD || state.toolbarOpen ||
+        (settings.editBar && !settings.landscape) || settings.pinnedTools
+    val skinCorner = LocalSkin.current?.corner ?: 24f
+    // При скруглённых верхних углах без шапки даём небольшой верхний отступ, чтобы угловые клавиши
+    // (Q / P) гармонично вписывались в дугу и никогда не обрезались
+    val topPad = if (!hasTopBar && !settings.floating && settings.roundTopWithoutHeader && skinCorner > 0f) {
+        gap + if (settings.landscape) 2.dp else 4.dp
+    } else gap
     var keyAreaHeight by remember(modScreen) { mutableIntStateOf(0) }
 
     Box(
         (if (modScreen == null) Modifier.fillMaxWidth() else Modifier.fillMaxSize()).onGloballyPositioned { layer.coords = it }
             .then(if (ModFx.wantsPointer) Modifier.modPointerWatch() else Modifier)
     ) {
+        Box(
+            (if (modScreen == null) Modifier.fillMaxWidth() else Modifier.fillMaxSize()).drawWithContent {
+                if (glassPopup && popup.state?.expanded == true) {
+                    popupBackdrop.record { this@drawWithContent.drawContent() }
+                    drawLayer(popupBackdrop)
+                } else {
+                    drawContent()
+                }
+            }
+        ) {
         // слой мода под клавишами — первым, чтобы клавиши легли поверх
         ScriptBackgroundLayer()
         modScreen?.panel?.let {
@@ -521,16 +548,11 @@ internal fun KeyboardScreen(
                 top = 52.dp, bottom = with(density) { keyAreaHeight.toDp() }
             ))
         }
-        GlassMergeLayer(
-            settings.glassMerge && LocalSkin.current?.usesGlass == true,
-            palette.background,
-            settings.cornerRadiusDp
-        )
         if (modScreen?.keys != false) Column(
             modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter)
                 .then(if (modScreen?.panel != null) Modifier.onSizeChanged { keyAreaHeight = it.height } else Modifier)
                 .then(if (ModFx.layerActive) Modifier.modKeyboardLayer() else Modifier)
-                .padding(horizontal = settings.sidePaddingDp.dp, vertical = gap),
+                .padding(start = settings.sidePaddingDp.dp, end = settings.sidePaddingDp.dp, top = topPad, bottom = gap),
             verticalArrangement = Arrangement.spacedBy(gap)
         ) {
             if (settings.editBar && !settings.landscape) EditBar(state, actions, palette)
@@ -587,9 +609,10 @@ internal fun KeyboardScreen(
                 }
             }
         }
+        }
         GlideTrailLayer(glide, trailColor, settings.glideTrail)
         ScriptOverlayLayer()
-        PopupLayer(popup, palette, font, spec.decor(settings), settings.animPopup, settings.pressAnimSpeed, settings.popupStyle)
+        PopupLayer(popup, palette, font, spec.decor(settings), settings.animPopup, settings.pressAnimSpeed, settings.popupStyle, popupBackdrop)
         ScriptFrameTicker()
         ModFxTicker()
     }

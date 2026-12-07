@@ -439,7 +439,7 @@ class VoiceInput(
                     tr("Распознавание не сработало. Попробуйте голосовой ввод другой клавиатуры")
                 }
             }
-            if (broken) destroyRecognizer()
+            destroyRecognizer()
         }
         override fun onResults(results: Bundle?) {
             active = false
@@ -453,7 +453,7 @@ class VoiceInput(
                 status = tr("Вставлено: {0}", best)
                 onResult(best)
             } else status = tr("Речь не распознана")
-            if (continuous) lastLanguage?.let { launch(it) }
+            if (continuous) lastLanguage?.let { launch(it) } else destroyRecognizer()
         }
         override fun onPartialResults(partialResults: Bundle?) {
             val p = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
@@ -573,6 +573,7 @@ class VoiceInput(
         active = false
         continuous = false
         runCatching { recognizer?.cancel() }
+        destroyRecognizer()
         listening = false
         rms = 0f
     }

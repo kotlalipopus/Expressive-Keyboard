@@ -292,21 +292,96 @@ internal fun PillField(
     )
 }
 
+/** Запрос «прокрутить к опции и подсветить её» после перехода из поиска. */
+internal data class SearchFocusTarget(
+    val page: SettingsPage,
+    val key: String,
+    val nonce: Int
+)
+
+/** Связывает найденный пункт с контейнером прокрутки страницы настроек. */
+internal class SearchFocusHost(
+    val target: SearchFocusTarget?,
+    val scrollState: ScrollState,
+    val viewportTopRootY: () -> Float,
+    val viewportHeight: () -> Float,
+    val topOverlayPx: () -> Float,
+    val onDone: (Int) -> Unit
+) {
+    private var claimedNonce = -1
+
+    fun tryClaim(nonce: Int): Boolean {
+        if (claimedNonce == nonce) return false
+        claimedNonce = nonce
+        return true
+    }
+
+    suspend fun scrollTo(coords: LayoutCoordinates?) {
+        if (coords == null || !coords.isAttached) return
+        val itemRootY = coords.positionInRoot().y
+        val itemH = coords.size.height.toFloat()
+        val vpTop = viewportTopRootY()
+        val vpH = viewportHeight()
+        val overlay = topOverlayPx()
+        val visibleH = (vpH - overlay).coerceAtLeast(1f)
+        val desiredY = overlay + ((visibleH - itemH) * 0.26f).coerceAtLeast(18f)
+        val delta = (itemRootY - vpTop) - desiredY
+        val dest = (scrollState.value + delta).roundToInt().coerceIn(0, scrollState.maxValue)
+        if (abs(dest - scrollState.value) > 4) {
+            scrollState.animateScrollTo(dest, spring(dampingRatio = 0.86f, stiffness = 320f))
+        }
+    }
+}
+
+internal val LocalSearchFocus = staticCompositionLocalOf<SearchFocusHost?> { null }
+
 /** Группа в стиле Android 16: общие крупные скругления снаружи, мелкие между пунктами. */
 @Composable
 internal fun SettingsSection(title: String?, content: @Composable ColumnScope.() -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    val host = LocalSearchFocus.current
+    val target = host?.target
+    val matched = target != null && title != null && SettingsSearch.matchesTarget(target.key, title)
+    var sectionCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val pulse = remember { Animatable(0f) }
+    LaunchedEffect(matched, target?.nonce) {
+        if (!matched) return@LaunchedEffect
+        val t = target ?: return@LaunchedEffect
+        // Даём конкретному пункту (GroupItem) приоритет: он срабатывает на 130 мс
+        delay(195L)
+        if (sectionCoords == null) repeat(4) { withFrameNanos { } }
+        if (!host.tryClaim(t.nonce)) return@LaunchedEffect
+        host.scrollTo(sectionCoords)
+        pulse.snapTo(0f)
+        pulse.animateTo(1f, tween(240, easing = FastOutSlowInEasing))
+        delay(500L)
+        pulse.animateTo(0.32f, tween(240, easing = FastOutSlowInEasing))
+        pulse.animateTo(1f, tween(220, easing = FastOutSlowInEasing))
+        delay(550L)
+        pulse.animateTo(0f, tween(480, easing = FastOutSlowInEasing))
+        host.onDone(t.nonce)
+    }
+    val glow = pulse.value
+    val cs = MaterialTheme.colorScheme
+    Column(
+        modifier = if (matched) Modifier.onGloballyPositioned { sectionCoords = it } else Modifier,
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
         if (title != null) {
             Text(
                 tr(title),
                 modifier = Modifier.padding(start = 16.dp),
                 style = MaterialTheme.typography.titleSmall.copy(letterSpacing = 0.15.sp),
                 fontWeight = FontWeight.ExtraBold,
-                color = MaterialTheme.colorScheme.primary
+                color = cs.primary
             )
         }
         Column(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)),
+            Modifier.fillMaxWidth()
+                .clip(RoundedCornerShape(24.dp))
+                .then(
+                    if (glow > 0.01f) Modifier.border(2.dp, cs.primary.copy(alpha = glow * 0.9f), RoundedCornerShape(24.dp))
+                    else Modifier
+                ),
             verticalArrangement = Arrangement.spacedBy(2.dp),
             content = content
         )
@@ -319,16 +394,59 @@ internal fun Modifier.roundedLayer(radius: () -> androidx.compose.ui.unit.Dp): M
     clip = true
 }
 
-/** Пункт группы: при нажатии углы «набухают» — морфинг формы M3 Expressive. */
+/** Пункт группы: при нажатии углы «набухают» — морфинг формы M3 Expressive; при переходе из поиска подсвечивается. */
 @Composable
-internal fun GroupItem(onClick: (() -> Unit)? = null, content: @Composable () -> Unit) {
+internal fun GroupItem(onClick: (() -> Unit)? = null, searchKey: String? = null, content: @Composable () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    // внутренние углы 4 dp — спецификация списков M3; при нажатии углы «набухают»
-    val corner = animateDpAsState(if (pressed) 22.dp else 4.dp, spring(dampingRatio = 0.6f, stiffness = 700f), label = "itemCorner")
+    val host = LocalSearchFocus.current
+    val target = host?.target
+    val matched = target != null && searchKey != null && SettingsSearch.matchesTarget(target.key, searchKey)
+    var itemCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val pulse = remember { Animatable(0f) }
+    LaunchedEffect(matched, target?.nonce) {
+        if (!matched) return@LaunchedEffect
+        val t = target ?: return@LaunchedEffect
+        delay(130L)
+        if (itemCoords == null) repeat(4) { withFrameNanos { } }
+        if (!host.tryClaim(t.nonce)) return@LaunchedEffect
+        host.scrollTo(itemCoords)
+        pulse.snapTo(0f)
+        pulse.animateTo(1f, tween(250, easing = FastOutSlowInEasing))
+        delay(520L)
+        pulse.animateTo(0.35f, tween(250, easing = FastOutSlowInEasing))
+        pulse.animateTo(1f, tween(220, easing = FastOutSlowInEasing))
+        delay(620L)
+        pulse.animateTo(0f, tween(500, easing = FastOutSlowInEasing))
+        host.onDone(t.nonce)
+    }
+    val glow = pulse.value
+    val cs = MaterialTheme.colorScheme
+    // внутренние углы 4 dp — спецификация списков M3; при нажатии и подсветке углы «набухают»
+    val targetCorner = when {
+        pressed -> 22.dp
+        glow > 0.01f -> 4.dp + 14.dp * glow
+        else -> 4.dp
+    }
+    val corner = animateDpAsState(targetCorner, spring(dampingRatio = 0.6f, stiffness = 700f), label = "itemCorner")
+    val bg = if (glow > 0.01f) lerp(cs.surfaceBright, cs.primaryContainer, glow * 0.9f) else cs.surfaceBright
     // угол читается только в слое: пока он «набухает», пункт не перекомпоновывается заново на каждом кадре
     Box(
-        Modifier.fillMaxWidth().roundedLayer { corner.value }.background(MaterialTheme.colorScheme.surfaceBright)
+        Modifier.fillMaxWidth()
+            .then(if (matched) Modifier.onGloballyPositioned { itemCoords = it } else Modifier)
+            .then(
+                if (glow > 0.01f) Modifier.graphicsLayer {
+                    val s = 1f + 0.014f * glow
+                    scaleX = s
+                    scaleY = s
+                } else Modifier
+            )
+            .roundedLayer { corner.value }
+            .background(bg)
+            .then(
+                if (glow > 0.01f) Modifier.border(2.dp, cs.primary.copy(alpha = glow * 0.95f), RoundedCornerShape(corner.value))
+                else Modifier
+            )
             .then(
                 if (onClick != null) Modifier.clickable(interactionSource = interaction, indication = LocalIndication.current, onClick = onClick)
                 else Modifier
@@ -358,7 +476,7 @@ internal fun ItemTitle(icon: ImageVector, title: String, subtitle: String?) {
 
 @Composable
 internal fun ToggleItem(icon: ImageVector, title: String, subtitle: String?, checked: Boolean, onChange: (Boolean) -> Unit) {
-    GroupItem(onClick = { onChange(!checked) }) {
+    GroupItem(onClick = { onChange(!checked) }, searchKey = title) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -384,7 +502,7 @@ internal fun ActionItem(
     onClick: () -> Unit,
     trailing: (@Composable () -> Unit)? = null
 ) {
-    GroupItem(onClick = onClick) {
+    GroupItem(onClick = onClick, searchKey = title) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -411,7 +529,7 @@ internal fun SliderItem(
 ) {
     var local by remember(value) { mutableFloatStateOf(value) }
     var lastPreview by remember { mutableLongStateOf(0L) }
-    GroupItem {
+    GroupItem(searchKey = title) {
         Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 IconBadge(icon)
@@ -472,7 +590,7 @@ internal fun ButtonGroup(options: List<Pair<String, String>>, selected: String, 
 
 @Composable
 internal fun ChoiceItem(icon: ImageVector, title: String, subtitle: String?, options: List<Pair<String, String>>, selected: String, onSelect: (String) -> Unit) {
-    GroupItem {
+    GroupItem(searchKey = title) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             ItemTitle(icon, title, subtitle)
             // много вариантов в одну строку не помещаются — по два в ряд
@@ -806,7 +924,7 @@ internal fun ColorPickerDialog(
 @Composable
 internal fun ColorRow(title: String, value: Int, auto: Color, onClick: () -> Unit) {
     val cs = MaterialTheme.colorScheme
-    GroupItem(onClick = onClick) {
+    GroupItem(onClick = onClick, searchKey = title) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,

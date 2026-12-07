@@ -1,153 +1,203 @@
 {
   "id": "builtin.nothing",
   "name": "Nothing",
-  "version": "2.0",
+  "version": "3.0",
   "author": "Expressive Keyboard",
-  "description": "В стиле Nothing: чистый монохром, буквы из точек как на точечной матрице, едва заметная точечная сетка и красный Enter. Тёмная и светлая версия; контуры из точек — в настройках темы.",
+  "description": "Строго по гайдлайнам Nothing OS: чистый монохром (#000000 OLED / #C9C9C9), клавиши #1B1B1D и #F2F2F2, сигнальный красный #D71921 для акцентов и нажатия, матричный шрифт MatrixMonoPrint.",
   "icon": "⚪",
   "skin": {
     "keyboard": {
-      "background": {
-        "pattern": "dots",
-        "colors": [
-          "#F2F2F2",
-          "#E0E0E0"
-        ],
-        "cell": 10
-      },
+      "background": "#C9C9C9",
       "trail": "#D71921",
-      "corner": 26
+      "corner": 24,
+      "font": "nothing"
     },
     "colors": {
-      "background": "#F2F2F2",
-      "key": "#FFFFFF",
-      "keyText": "#000000",
-      "func": "#E4E4E4",
-      "funcText": "#000000",
+      "background": "#C9C9C9",
+      "key": "#F2F2F2",
+      "keyText": "#111111",
+      "func": "#F2F2F2",
+      "funcText": "#111111",
       "accent": "#D71921",
       "accentText": "#FFFFFF"
     },
     "keys": {
       "*": {
         "material": "solid",
-        "background": "#FFFFFF",
-        "pressedBackground": "#000000",
-        "text": "#000000",
+        "background": "#F2F2F2",
+        "pressedBackground": "#D71921",
+        "text": "#111111",
         "pressedText": "#FFFFFF",
-        "labelEffect": "dots",
-        "fontWeight": 700,
-        "fontScale": 1.2,
-        "radius": 12,
-        "pressedRadius": 16,
+        "fontScale": 1.0,
+        "radius": 10,
+        "pressedRadius": 12,
         "press": "scale",
-        "pressScale": 0.95,
-        "inset": 1.5,
+        "pressScale": 0.96,
+        "inset": 0.8,
         "hideHint": true
       },
+      "letter": {
+        "pressedRadius": 32
+      },
       "func": {
-        "background": "#E4E4E4",
-        "labelEffect": "none",
-        "fontWeight": 600,
+        "background": "#F2F2F2",
+        "pressedBackground": "#D71921",
+        "text": "#111111",
+        "pressedText": "#FFFFFF",
         "fontScale": 0.95
+      },
+      "space": {
+        "background": "#F2F2F2",
+        "pressedBackground": "#E2E2E4",
+        "text": "#5C5C60",
+        "pressedText": "#111111",
+        "fontScale": 1.05
       },
       "enter": {
         "background": "#D71921",
-        "pressedBackground": "#FF3B30",
+        "pressedBackground": "#B8141B",
         "text": "#FFFFFF",
-        "labelEffect": "none"
-      },
-      "space": {
-        "labelEffect": "none",
-        "fontScale": 0.85,
-        "fontWeight": 500,
-        "text": "#8A8A8A"
+        "pressedText": "#FFFFFF"
       }
     },
     "popup": {
+      "material": "solid",
       "radius": 14,
-      "background": "#000000",
-      "text": "#FFFFFF",
+      "background": "#F4F4F4",
+      "border": "#D2D2D6",
+      "borderWidth": 1.0,
+      "text": "#111111",
       "pressedBackground": "#D71921",
-      "pressedText": "#FFFFFF"
+      "pressedText": "#FFFFFF",
+      "fontWeight": 400
     },
     "chips": {
       "material": "none",
-      "text": "#000000"
+      "borderWidth": 0,
+      "text": "#262628",
+      "pressedText": "#111111"
     },
     "buttons": {
-      "material": "none",
-      "text": "#000000"
+      "material": "solid",
+      "shape": "pill",
+      "background": "#D71921",
+      "pressedBackground": "#B8141B",
+      "text": "#FFFFFF",
+      "pressedText": "#FFFFFF"
     },
     "panel": {
       "material": "solid",
-      "background": "#FFFFFF",
+      "background": "#F2F2F2",
+      "border": "#D2D2D6",
+      "borderWidth": 1.0,
       "radius": 22
     },
     "dark": {
       "keyboard": {
-        "background": {
-          "pattern": "dots",
-          "colors": [
-            "#000000",
-            "#161616"
-          ],
-          "cell": 10
-        }
+        "background": "#000000"
       },
       "colors": {
         "background": "#000000",
-        "key": "#121212",
+        "key": "#1B1B1D",
         "keyText": "#FFFFFF",
-        "func": "#1D1D1D",
+        "func": "#1B1B1D",
         "funcText": "#FFFFFF",
         "accent": "#D71921",
         "accentText": "#FFFFFF"
       },
       "keys": {
         "*": {
-          "background": "#121212",
-          "pressedBackground": "#FFFFFF",
+          "background": "#1B1B1D",
+          "pressedBackground": "#D71921",
           "text": "#FFFFFF",
-          "pressedText": "#000000"
+          "pressedText": "#FFFFFF"
         },
         "func": {
-          "background": "#1C1C1C"
+          "background": "#1B1B1D",
+          "pressedBackground": "#D71921",
+          "text": "#FFFFFF",
+          "pressedText": "#FFFFFF"
+        },
+        "space": {
+          "background": "#1B1B1D",
+          "pressedBackground": "#28282B",
+          "text": "#B8B8BC",
+          "pressedText": "#FFFFFF"
         },
         "enter": {
           "background": "#D71921",
-          "pressedBackground": "#FF3B30",
-          "text": "#FFFFFF"
-        },
-        "space": {
-          "text": "#8A8A8A"
+          "pressedBackground": "#B8141B",
+          "text": "#FFFFFF",
+          "pressedText": "#FFFFFF"
         }
       },
       "popup": {
-        "background": "#FFFFFF",
-        "text": "#000000"
+        "material": "solid",
+        "background": "#181819",
+        "border": "#2E2E32",
+        "borderWidth": 1.0,
+        "text": "#FFFFFF",
+        "pressedBackground": "#D71921",
+        "pressedText": "#FFFFFF"
       },
       "chips": {
-        "text": "#FFFFFF"
+        "text": "#D4D4D6",
+        "pressedText": "#FFFFFF"
       },
       "buttons": {
-        "text": "#FFFFFF"
+        "material": "solid",
+        "shape": "pill",
+        "background": "#D71921",
+        "pressedBackground": "#B8141B",
+        "text": "#FFFFFF",
+        "pressedText": "#FFFFFF"
       },
       "panel": {
-        "background": "#111111"
+        "background": "#141416",
+        "border": "#2A2A2E",
+        "borderWidth": 1.0
       }
     },
     "options": [
       {
-        "id": "dotLabels",
-        "title": "Буквы из точек",
+        "id": "matrixFont",
+        "title": "Начертание шрифта",
+        "type": "choice",
+        "default": "regular",
+        "choices": [
+          {
+            "id": "regular",
+            "title": "Обычный (Regular)"
+          },
+          {
+            "id": "sc",
+            "title": "Капитель (SC)",
+            "patch": {
+              "keyboard": {
+                "font": "nothing_sc"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "id": "accentButtons",
+        "title": "Красные кнопки шапки",
         "type": "toggle",
         "default": true,
         "off": {
-          "keys": {
-            "*": {
-              "labelEffect": "none",
-              "fontWeight": 600,
-              "fontScale": 1.0
+          "buttons": {
+            "background": "#F2F2F2",
+            "pressedBackground": "#D71921",
+            "text": "#111111",
+            "pressedText": "#FFFFFF"
+          },
+          "dark": {
+            "buttons": {
+              "background": "#1B1B1D",
+              "pressedBackground": "#D71921",
+              "text": "#FFFFFF",
+              "pressedText": "#FFFFFF"
             }
           }
         }
@@ -160,46 +210,23 @@
         "on": {
           "keys": {
             "*": {
-              "border": "#9A9A9A",
-              "borderWidth": 1.2,
+              "border": "#9A9A9E",
+              "borderWidth": 1.1,
               "borderStyle": "dots"
             },
-            "func": {
-              "border": "#8A8A8A"
+            "enter": {
+              "border": "#00000000",
+              "borderWidth": 0
             }
           },
           "dark": {
             "keys": {
               "*": {
-                "border": "#4A4A4A"
+                "border": "#3E3E42"
               },
-              "func": {
-                "border": "#5A5A5A"
-              }
-            }
-          }
-        }
-      },
-      {
-        "id": "redEnter",
-        "title": "Красный Enter",
-        "type": "toggle",
-        "default": true,
-        "off": {
-          "keys": {
-            "enter": {
-              "background": "#E3E3E3",
-              "pressedBackground": "#000000",
-              "text": "#000000",
-              "labelEffect": "dots"
-            }
-          },
-          "dark": {
-            "keys": {
               "enter": {
-                "background": "#1D1D1D",
-                "pressedBackground": "#FFFFFF",
-                "text": "#FFFFFF"
+                "border": "#00000000",
+                "borderWidth": 0
               }
             }
           }
@@ -209,22 +236,36 @@
         "id": "grid",
         "title": "Фон",
         "type": "choice",
-        "default": "dots",
+        "default": "plain",
         "choices": [
           {
-            "id": "dots",
-            "title": "Точечная сетка"
+            "id": "plain",
+            "title": "Однотонный"
           },
           {
-            "id": "plain",
-            "title": "Однотонный",
+            "id": "dots",
+            "title": "Точечная сетка",
             "patch": {
               "keyboard": {
-                "background": "#F2F2F2"
+                "background": {
+                  "pattern": "dots",
+                  "colors": [
+                    "#C9C9C9",
+                    "#B5B5B8"
+                  ],
+                  "cell": 10
+                }
               },
               "dark": {
                 "keyboard": {
-                  "background": "#000000"
+                  "background": {
+                    "pattern": "dots",
+                    "colors": [
+                      "#000000",
+                      "#1A1A1D"
+                    ],
+                    "cell": 10
+                  }
                 }
               }
             }

@@ -167,7 +167,8 @@ data class SuggestionChipModel(
     val isPrimary: Boolean = false,
     val isKeepExact: Boolean = false,
     val isUndo: Boolean = false,
-    val isCalculation: Boolean = false
+    val isCalculation: Boolean = false,
+    val isEmoji: Boolean = false
 ) {
     val isEmpty: Boolean get() = commitWord.isEmpty() && !isUndo
 
@@ -1349,8 +1350,18 @@ object WordPredictorEngine {
                     val w = d.words[i]
                     if (w.length >= 2 && w.all { it.isLetter() || it == '\'' || it == '-' }) list += w to kotlin.math.ln(1f + i / 20f)
                 }
+                glideCache[code] = list
+            } else {
+                // Пока словарь догружается в фоне, отдаём базовый набор слов, чтобы свайп сработал сразу.
+                val seed = when (code) {
+                    "ru" -> RU_SEED
+                    "en" -> EN_SEED
+                    else -> ""
+                }
+                seed.split(' ').forEachIndexed { idx, w ->
+                    if (w.length >= 2) list += w to kotlin.math.ln(1f + idx / 10f)
+                }
             }
-            if (d != null) glideCache[code] = list
             list
         }
         val prefix = "${lang.id}:"

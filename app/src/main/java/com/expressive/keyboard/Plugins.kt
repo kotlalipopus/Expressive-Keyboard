@@ -895,7 +895,7 @@ object PluginHttp {
 }
 
 object PluginRepository {
-    private const val PREFS = "expressive_keyboard_plugins"
+    internal const val PREFS = "expressive_keyboard_plugins"
     private const val DIR = "plugins"
     private const val MAX_FILE = 8 * 1024 * 1024
     /** Встроенный мод, который подменяет «"» на «ёлочки». */
@@ -981,6 +981,7 @@ object PluginRepository {
         plugins = list
         errors = errs
         recompute(app)
+        ThemeSync.syncBuiltInUpdates(app, list)
     }
 
     private fun recompute(context: Context) {
@@ -1018,10 +1019,7 @@ object PluginRepository {
         if (settings.skinPlugin.isEmpty()) null else active.firstOrNull { it.id == settings.skinPlugin && it.skin != null }
 
     /** Оформление для клавиатуры: светлое или тёмное, с настройками темы и в акцентном цвете пользователя. */
-    fun resolvedSkin(settings: KeyboardSettings, dark: Boolean): KeyboardSkin? {
-        val base = baseSkin(settings, dark)
-        return if (settings.liquidGlass && android.os.Build.VERSION.SDK_INT >= 33) ThemeOptions.liquefy(base, settings) else base
-    }
+    fun resolvedSkin(settings: KeyboardSettings, dark: Boolean): KeyboardSkin? = baseSkin(settings, dark)
 
     private fun baseSkin(settings: KeyboardSettings, dark: Boolean): KeyboardSkin? {
         ScriptHost.skinOverride?.let { o ->

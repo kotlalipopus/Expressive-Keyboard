@@ -297,14 +297,37 @@ private fun SettingsNavigation(settings: KeyboardSettings) {
     var history by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(arrayListOf<SettingsPage>()) }
     val page = history.lastOrNull() ?: SettingsPage.HOME
     var section by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(SettingsTab.APPEARANCE) }
-    val back: () -> Unit = { history = ArrayList(history.dropLast(1)) }
+    var searchFocus by remember { mutableStateOf<SearchFocusTarget?>(null) }
+    var focusNonce by remember { mutableIntStateOf(0) }
+    val back: () -> Unit = {
+        searchFocus = null
+        history = ArrayList(history.dropLast(1))
+    }
     val navigate: (SettingsPage) -> Unit = { next ->
+        searchFocus = null
         if (next == SettingsPage.HOME) history = arrayListOf()
         else if (next != page) history = ArrayList(history + next)
     }
     val selectSection: (SettingsTab) -> Unit = {
+        searchFocus = null
         section = it
         history = arrayListOf()
+    }
+    val openSearchHit: (SettingsSearch.Hit) -> Unit = { hit ->
+        val nextFocus = if (!hit.isPage && hit.targetKey.isNotBlank()) {
+            focusNonce += 1
+            SearchFocusTarget(hit.page, hit.targetKey, focusNonce)
+        } else null
+        if (hit.page == SettingsPage.HOME) {
+            if (!settings.classicSettingsUi) section = SettingsTab.APP
+            history = arrayListOf()
+        } else {
+            history = if (hit.page == page) history else ArrayList(history + hit.page)
+        }
+        searchFocus = nextFocus
+    }
+    val clearFocus: (Int) -> Unit = { nonce ->
+        if (searchFocus?.nonce == nonce) searchFocus = null
     }
     // M3, классы размера окна: от 840 dp (expanded) — две панели «список — подробности»,
     // слева разделы, справа выбранный; на 600–839 dp — одна панель, но не шире 720 dp (строки не растягиваются)
@@ -314,8 +337,11 @@ private fun SettingsNavigation(settings: KeyboardSettings) {
         androidx.activity.compose.BackHandler(enabled = history.isNotEmpty(), onBack = back)
         Row(Modifier.fillMaxSize()) {
             Box(Modifier.width(if (widthDp >= 1200) 420.dp else 360.dp).fillMaxHeight()) {
-                SettingsPageScaffold(SettingsPage.HOME, settings, onNavigate = navigate, selected = detail,
-                    section = section, onSection = selectSection)
+                SettingsPageScaffold(
+                    SettingsPage.HOME, settings, onNavigate = navigate, selected = detail,
+                    section = section, onSection = selectSection,
+                    searchFocus = searchFocus, onSearchHit = openSearchHit, onFocusDone = clearFocus
+                )
             }
             Box(Modifier.weight(1f).fillMaxHeight()) {
                 AnimatedContent(
@@ -323,10 +349,16 @@ private fun SettingsNavigation(settings: KeyboardSettings) {
                     transitionSpec = { (fadeIn(tween(220)) + scaleIn(spring(dampingRatio = 0.85f, stiffness = 380f), 0.96f)) togetherWith fadeOut(tween(120)) },
                     label = "detailPane"
                 ) { p ->
-                    SettingsPageScaffold(p, settings, onNavigate = {
-                        if (history.isEmpty() && it != SettingsPage.HOME) history = arrayListOf(p, it)
-                        else navigate(it)
-                    }, showBack = history.isNotEmpty(), onBack = back)
+                    SettingsPageScaffold(
+                        p, settings,
+                        onNavigate = {
+                            searchFocus = null
+                            if (history.isEmpty() && it != SettingsPage.HOME) history = arrayListOf(p, it)
+                            else navigate(it)
+                        },
+                        showBack = history.isNotEmpty(), onBack = back,
+                        searchFocus = searchFocus, onSearchHit = openSearchHit, onFocusDone = clearFocus
+                    )
                 }
             }
         }
@@ -350,7 +382,10 @@ private fun SettingsNavigation(settings: KeyboardSettings) {
     ) { p ->
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
             Box(Modifier.widthIn(max = 720.dp)) {
-                SettingsPageScaffold(p, settings, onNavigate = navigate, section = section, onSection = selectSection, onBack = back)
+                SettingsPageScaffold(
+                    p, settings, onNavigate = navigate, section = section, onSection = selectSection, onBack = back,
+                    searchFocus = searchFocus, onSearchHit = openSearchHit, onFocusDone = clearFocus
+                )
             }
         }
     }
@@ -361,15 +396,18 @@ private fun SettingsPageScaffold(
     page: SettingsPage, settings: KeyboardSettings, onNavigate: (SettingsPage) -> Unit,
     selected: SettingsPage? = null, showBack: Boolean = page != SettingsPage.HOME,
     section: SettingsTab = SettingsTab.APPEARANCE, onSection: (SettingsTab) -> Unit = {},
-    onBack: () -> Unit = { onNavigate(page.parent) }
+    onBack: () -> Unit = { onNavigate(page.parent) },
+    searchFocus: SearchFocusTarget? = null,
+    onSearchHit: (SettingsSearch.Hit) -> Unit = { onNavigate(it.page) },
+    onFocusDone: (Int) -> Unit = {}
 ) {
     val home = page == SettingsPage.HOME
     val showBottomBar = home && !settings.classicSettingsUi
     val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
     val cs = MaterialTheme.colorScheme
+    val density = LocalDensity.current
     var testText by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
-    val showTest = page in setOf(SettingsPage.SIZE, SettingsPage.KEYS, SettingsPage.FONT, SettingsPage.BUTTON_SHAPES, SettingsPage.LAYOUT, SettingsPage.LANGUAGES,
-        SettingsPage.GESTURES, SettingsPage.TYPING, SettingsPage.FEEDBACK, SettingsPage.ANIMATIONS)
+    val showTest = page != SettingsPage.HOME && page != SettingsPage.THEME_EDITOR && page != SettingsPage.WHATS_NEW
     Scaffold(
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         containerColor = cs.surfaceContainer,
@@ -415,11 +453,32 @@ private fun SettingsPageScaffold(
         val topBarPad = padding.calculateTopPadding()
         val topBlur = if (showTest) topBarPad + 64.dp else topBarPad
         val bottomBlur = if (showBottomBar) padding.calculateBottomPadding() else WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-        Box(Modifier.fillMaxSize()) {
+        val scrollState = androidx.compose.runtime.key(if (home) (if (settings.classicSettingsUi) "classic" else section) else page) { rememberScrollState() }
+        var viewportTopY by remember { mutableFloatStateOf(0f) }
+        var viewportH by remember { mutableFloatStateOf(0f) }
+        val topOverlayPx = with(density) { (if (showTest) topBarPad + 76.dp else topBarPad + 12.dp).toPx() }
+        val activeFocus = searchFocus?.takeIf { it.page == page }
+        val focusHost = remember(activeFocus, scrollState, topOverlayPx) {
+            SearchFocusHost(
+                target = activeFocus,
+                scrollState = scrollState,
+                viewportTopRootY = { viewportTopY },
+                viewportHeight = { viewportH },
+                topOverlayPx = { topOverlayPx },
+                onDone = onFocusDone
+            )
+        }
+        Box(
+            Modifier.fillMaxSize().onGloballyPositioned { coords ->
+                viewportTopY = coords.positionInRoot().y
+                viewportH = coords.size.height.toFloat()
+            }
+        ) {
+            CompositionLocalProvider(LocalSearchFocus provides focusHost) {
             Column(
                 modifier = Modifier.fillMaxSize()
                     .settingsEdgeBlur(top = topBlur, bottom = bottomBlur, tint = cs.surfaceContainer)
-                    .verticalScroll(androidx.compose.runtime.key(if (home) (if (settings.classicSettingsUi) "classic" else section) else page) { rememberScrollState() })
+                    .verticalScroll(scrollState)
                     .padding(top = if (showTest) topBarPad + 72.dp else topBarPad)
                     .then(if (showBottomBar) Modifier.padding(bottom = padding.calculateBottomPadding()) else Modifier.navigationBarsPadding())
                     .padding(horizontal = 16.dp),
@@ -427,7 +486,7 @@ private fun SettingsPageScaffold(
             ) {
                 Spacer(Modifier.height(4.dp))
                 when (page) {
-                    SettingsPage.HOME -> HomePage(settings, onNavigate, selected, section)
+                    SettingsPage.HOME -> HomePage(settings, onNavigate, selected, section, onSearchHit)
                     SettingsPage.WHATS_NEW -> WhatsNewPage(onNavigate)
                     SettingsPage.POWER -> PowerPage(settings)
                     SettingsPage.THEMES -> ThemesPage(settings, onNavigate)
@@ -464,6 +523,7 @@ private fun SettingsPageScaffold(
                 }
                 Spacer(Modifier.height(24.dp))
             }
+            }
             if (showTest) {
                 Surface(
                     modifier = Modifier.align(Alignment.TopCenter)
@@ -493,7 +553,13 @@ internal fun rememberSpec(settings: KeyboardSettings) =
 // ----------------------------------------------------------------------- главная
 
 @Composable
-private fun HomePage(settings: KeyboardSettings, onNavigate: (SettingsPage) -> Unit, selected: SettingsPage?, section: SettingsTab) {
+private fun HomePage(
+    settings: KeyboardSettings,
+    onNavigate: (SettingsPage) -> Unit,
+    selected: SettingsPage?,
+    section: SettingsTab,
+    onSearchHit: (SettingsSearch.Hit) -> Unit = { onNavigate(it.page) }
+) {
     val context = LocalContext.current
     val focused = LocalWindowInfo.current.isWindowFocused
     var imeEnabled by remember { mutableStateOf(isImeEnabled(context)) }
@@ -527,9 +593,17 @@ private fun HomePage(settings: KeyboardSettings, onNavigate: (SettingsPage) -> U
         val found = SettingsSearch.find(query)
         SettingsSection(tr("Найдено: {0}", found.size)) {
             if (found.isEmpty()) GroupItem { Text(tr("Ничего не нашлось"), Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
-            found.forEach { (title, p) ->
-                // найден сам раздел — под заголовком его описание, а не то же название ещё раз
-                ActionItem(p.icon, title, if (title == tr(p.title)) tr(p.subtitle) else tr(p.title), onClick = { onNavigate(p) })
+            found.forEach { hit ->
+                val p = hit.page
+                val subtitle = when {
+                    hit.isPage && hit.title == tr(p.title) -> tr(p.subtitle)
+                    p == SettingsPage.HOME -> tr("Настройки")
+                    else -> tr(p.title)
+                }
+                ActionItem(p.icon, hit.title, subtitle, onClick = {
+                    if (p == SettingsPage.HOME) query = ""
+                    onSearchHit(hit)
+                })
             }
         }
         return
@@ -991,6 +1065,7 @@ internal fun AboutContent(
             selected = selected == SettingsPage.BACKUP,
             expressive = expressive
         ) { onNavigate(SettingsPage.BACKUP) }
+        AppIconPickerCard(settings)
         AppLanguageItem(settings)
         ToggleItem(
             Icons.Rounded.ViewAgenda,

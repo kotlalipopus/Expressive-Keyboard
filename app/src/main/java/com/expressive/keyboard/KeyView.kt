@@ -82,6 +82,8 @@ import androidx.compose.ui.draw.*
 import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.*
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.*
@@ -293,22 +295,26 @@ internal fun KeyView(
     }
     val style = remember(skin, key.type, key.label, shift, colors, plate) {
         val st = skin?.styleFor(key.type, key.label)
-        // включённый Shift заливается акцентом, иначе в стекле и контурах его состояние не видно
+        // включённый Shift заливается акцентом (или своим pressedBackground у shift в стекле, как на iOS)
+        val shiftStyle = if (key.type == KeyType.SHIFT) skin?.styles?.get("shift") else null
         val merged = if (st != null && key.type == KeyType.SHIFT && shift != ShiftState.OFF) {
-            st.copy(
-                fill = SkinFill.Solid(if (st.material == SkinMaterial.GLASS) colors.bg.copy(alpha = 0.85f) else colors.bg),
-                text = colors.fg, textGlow = null
-            )
+            if (shiftStyle?.pressedFill != null) {
+                st.copy(
+                    fill = shiftStyle.pressedFill,
+                    glass = st.glass?.copy(tint = shiftStyle.pressedFill.primary),
+                    text = shiftStyle.pressedText ?: colors.fg,
+                    textGlow = null
+                )
+            } else {
+                st.copy(
+                    fill = SkinFill.Solid(if (st.material == SkinMaterial.GLASS) colors.bg.copy(alpha = 0.85f) else colors.bg),
+                    text = colors.fg, textGlow = null
+                )
+            }
         } else st
         if (merged != null && !plate && !accentKey) merged.withoutPlate() else merged
     }
     val skinCache = remember { SkinKeyCache() }
-    // слияние с соседними клавишами: только у стекла, и только пока идёт анимация нажатия
-    val merges = settings.glassMerge && style?.material == SkinMaterial.GLASS && Build.VERSION.SDK_INT >= 33
-    if (merges && interactive) {
-        LaunchedEffect(holder) { snapshotFlow { anim.value }.collect { GlassMerge.update(holder, it) } }
-        DisposableEffect(holder) { onDispose { GlassMerge.remove(holder) } }
-    }
     val isChar = key.type == KeyType.CHARACTER
     val upHint = if (isChar) remember(label, variants, hold, userSet) {
         hold ?: (if (userSet) UserVariants.primary(key.label) else null) ?: hintFor(label, variants)
@@ -359,12 +365,12 @@ internal fun KeyView(
         }
     }
 
-    // буквы регистрируются для печати свайпом
+    // буквы регистрируются для печати свайпом (по строчной букве — смена регистра не перерегистрирует все клавиши)
     if (interactive && isChar && label.length == 1 && label[0].isLetter()) {
-        DisposableEffect(label, glide) {
-            val l = label.lowercase()
-            glide.register(l, holder)
-            onDispose { glide.unregister(l, holder) }
+        val lower = label.lowercase()
+        DisposableEffect(lower, glide, interactive) {
+            glide.register(lower, holder)
+            onDispose { glide.unregister(lower, holder) }
         }
     }
 
@@ -702,15 +708,16 @@ internal fun KeyView(
                                     act.keyTouch(touchX, touchY)
                                     act.commitKey(k, tapOut)
                                 }
-                                val glideStart = max(slop * 1.5f, iw * 0.75f)
+                                val glideStart = max(slop, iw * 0.45f)
                                 val sensitivity = cSettings.flickSensitivity
                                 val upDist = max(15.dp.toPx(), ih * (0.95f - 0.50f * sensitivity))
                                 val slideDist = max((28f - 12f * sensitivity).dp.toPx(), iw * 0.5f)
                                 // удержание кнопки языка может делать своё действие (настройка), а не открывать список языков
                                 val globeAction = k.type == KeyType.GLOBE && cSettings.globeLongPress != "LANGUAGES"
                                 val holdable = vars.size > 1 || (vars.size == 1 && vars[0] != out)
+                                val downWall = SystemClock.uptimeMillis()
                                 var holdAt = if ((holdable && !globeAction) || (globeAction && cSettings.globeLongPress != "OFF")) {
-                                    down.uptimeMillis + cSettings.longPressMs.toLong()
+                                    downWall + cSettings.longPressMs.toLong()
                                 } else Long.MAX_VALUE
                                 var gesture = KeyGesture.CANCELED
                                 var last = down.position
@@ -736,7 +743,7 @@ internal fun KeyView(
                                     val prev = last
                                     last = ch.position
                                     lastT = ch.uptimeMillis
-                                    if (letterKey && !rolled && ch.pressed && (prev - down.position).getDistance() < glideStart) {
+                                    if (letterKey && !glideOn && !rolled && ch.pressed && (prev - down.position).getDistance() < glideStart) {
                                         var from = prev
                                         var jump = 0f
                                         for (h in ch.historical) {
@@ -744,7 +751,7 @@ internal fun KeyView(
                                             from = h.position
                                         }
                                         jump = max(jump, (ch.position - from).getDistance())
-                                        if (jump > iw * 1.3f) {
+                                        if (ch.historical.isEmpty() && jump > iw * 1.3f) {
                                             jumpTo = ch.position
                                             gesture = KeyGesture.RELEASED
                                             break
@@ -763,6 +770,7 @@ internal fun KeyView(
                                         break
                                     }
                                     if (glideOn && d.getDistance() > glideStart) {
+                                        ch.consume()
                                         gesture = KeyGesture.GLIDE
                                         break
                                     }
@@ -773,7 +781,7 @@ internal fun KeyView(
                                         gesture = KeyGesture.SLIDE
                                         break
                                     }
-                                    if (letterKey && d.getDistance() > max(slop, ih * 0.35f)) holdAt = Long.MAX_VALUE
+                                    if (letterKey && d.getDistance() > slop) holdAt = Long.MAX_VALUE
                                 }
                                 Rollover.done(holder)
                                 if (rolled) {
@@ -878,12 +886,12 @@ internal fun KeyView(
                                             if (ch.pressed && isIntentionalUpFlick(movement.x, movement.y, upDist, ch.uptimeMillis - down.uptimeMillis)) flickArmed = true
                                             for (h in ch.historical) glide.trail.add(o + h.position)
                                             glide.trail.add(o + ch.position)
+                                            lastT = ch.uptimeMillis
                                             if (!ch.pressed) {
                                                 released = true
                                                 break
                                             }
                                             ch.consume()
-                                            lastT = ch.uptimeMillis
                                         }
                                         val pts = glide.trail.toList()
                                         glide.trail.clear()
@@ -891,10 +899,11 @@ internal fun KeyView(
                                             val net = pts.last() - pts.first()
                                             var len = 0f
                                             for (i in 1 until pts.size) len += (pts[i] - pts[i - 1]).getDistance()
+                                            val elapsed = max(lastT - down.uptimeMillis, SystemClock.uptimeMillis() - downWall)
                                             val snap = layer.coords?.let { glide.snapshot(it) }
-                                            if (upSymbol != null && flickArmed && isIntentionalUpFlick(net.x, net.y, upDist, lastT - down.uptimeMillis) && len < iw * 2.2f) {
+                                            if (upSymbol != null && flickArmed && isIntentionalUpFlick(net.x, net.y, upDist, elapsed) && len < iw * 2.0f) {
                                                 if (instant) act.replaceLast(tapOut, upSymbol) else act.commitKey(k, upSymbol)
-                                            } else if (snap == null || len < iw * 1.25f || !looksLikeGlide(pts, snap.first, iw, lastT - down.uptimeMillis)) {
+                                            } else if (snap == null || len < snap.second * 1.15f || !looksLikeGlide(pts, snap.first, snap.second, elapsed)) {
                                                 // короткий или слишком быстрый мазок при быстром наборе — это нажатие, а не слово:
                                                 // раньше палец, чуть съехавший с «п» на «а», вставлял «пап» и «папа»
                                                 if (!instant) {
@@ -937,7 +946,7 @@ internal fun KeyView(
                 val m = min(size.width, size.height)
                 var rest = fr.first * m
                 if (isChar) rest = min(rest, capPx)
-                drawSkinKey(st, colors, drawP, rest, fr.second * m, skinCache, backdrop, SKIN_SHADOW) { keyPosIn(holder, backdrop) }
+                drawSkinKey(st, colors, drawP, rest, fr.second * m, skinCache, backdrop, SKIN_SHADOW, palette.background.luminance() < 0.4f) { keyPosIn(holder, backdrop) }
             }
             // сама клавиша оформления — в отдельном слое-текстуре: неизменившиеся клавиши не перерисовываются каждый кадр
             .then(if (style != null) Modifier.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen } else Modifier)
@@ -948,7 +957,7 @@ internal fun KeyView(
                 if (isChar) rest = min(rest, capPx)
                 val st = style
                 if (st != null) {
-                    drawSkinKey(st, colors, p, rest, fr.second * m, skinCache, backdrop, SKIN_BODY) { keyPosIn(holder, backdrop) }
+                    drawSkinKey(st, colors, p, rest, fr.second * m, skinCache, backdrop, SKIN_BODY, palette.background.luminance() < 0.4f) { keyPosIn(holder, backdrop) }
                 } else {
                     val r = lerpF(rest, fr.second * m, p)
                     val cr = CornerRadius(r, r)
@@ -963,15 +972,16 @@ internal fun KeyView(
         val scale = st?.fontScale ?: 1f
         val custom = st?.label
         val dens = LocalDensity.current.density
-        val textStyle = remember(st, dens) {
+        val textStyle = remember(st, dens, pressed) {
             TextStyle(
                 fontStyle = if (st?.italic == true) FontStyle.Italic else null,
-                // жёсткая тень без размытия (Minecraft) или мягкое свечение
+                // жёсткая тень без размытия (Minecraft) или мягкое свечение (убираем при нажатии с контрастным pressedText)
                 shadow = st?.textShadow?.takeIf { it.alpha > 0.01f }?.let { Shadow(it, Offset(1.6f * dens, 1.6f * dens), 0f) }
-                    ?: st?.textGlow?.let { Shadow(it, Offset.Zero, 18f) }
+                    ?: st?.textGlow?.takeIf { it.alpha > 0.01f && (!pressed || st.pressedText == null) }?.let { Shadow(it, Offset.Zero, 16f) }
             )
         }
-        val w = st?.fontWeight?.let { FontWeight(it) } ?: weight
+        // «Толщина букв» из настроек действует во всех темах
+        val w = weight
         // буквы из точек, как на точечной матрице: текст рисуется в слой и вырезается сеткой точек
         val labelFx = (if (st?.labelEffect == LabelEffect.DOTS) Modifier.dotMatrix() else Modifier)
             .then(if (ModFx.labelActive) Modifier.modLabel(KeyboardGeometry.nameOf(key, label), key.type == KeyType.CHARACTER) else Modifier)
@@ -982,6 +992,8 @@ internal fun KeyView(
             )
             key.type == KeyType.SHIFT -> if (shift == ShiftState.CAPS_LOCK) {
                 SlotIcon("caps", fg, (22f * scale).dp) { GlyphIcon(Glyph.CAPS, fg, (22f * scale).dp) }
+            } else if (shift != ShiftState.OFF && LocalSkin.current?.iconStyle == "lucide" && IconStore.get("shift") == null) {
+                LucideIcon("shift_on", fg, (22f * scale).dp)
             } else SlotIcon("shift", fg, (22f * scale).dp) { GlyphIcon(Glyph.SHIFT, fg, (22f * scale).dp) }
             key.type == KeyType.BACKSPACE -> SlotIcon("backspace", fg, (22f * scale).dp) { GlyphIcon(Glyph.BACKSPACE, fg, (22f * scale).dp) }
             key.type == KeyType.GLOBE -> SlotIcon("globe", fg, (24f * scale).dp) { GlyphIcon(Glyph.GLOBE, fg, (24f * scale).dp) }
@@ -1068,25 +1080,39 @@ internal fun Modifier.dotMatrix(cell: Dp = 2.3.dp): Modifier = this
 
 /** Слой всплывающих «печенек»: один Canvas, без shadow/border, не перехватывает касания. */
 @Composable
-internal fun BoxScope.PopupLayer(popup: PopupController, palette: KeyPalette, font: FontFamily, spec: WavySpec, animStyle: String = "POP", speed: Float = 1f, popupStyle: String = "SHAPE") {
+internal fun BoxScope.PopupLayer(
+    popup: PopupController,
+    palette: KeyPalette,
+    font: FontFamily,
+    spec: WavySpec,
+    animStyle: String = "POP",
+    speed: Float = 1f,
+    popupStyle: String = "SHAPE",
+    popupBackdrop: GraphicsLayer? = null
+) {
     // один измеритель текста на все подсказки: не создаётся заново на каждое нажатие
     val measurer = rememberTextMeasurer(cacheSize = 32)
     val s = popup.state ?: return
-    key(s.owner) { PopupBubbles(s, palette, font, spec, animStyle, speed, measurer, popupStyle) }
+    key(s.owner) { PopupBubbles(s, palette, font, spec, animStyle, speed, measurer, popupStyle, popupBackdrop) }
 }
 
 @Composable
 internal fun BoxScope.PopupBubbles(
     s: PopupState, palette: KeyPalette, font: FontFamily, spec: WavySpec, animStyle: String = "POP", speed: Float = 1f,
     measurer: TextMeasurer = rememberTextMeasurer(),
-    popupStyle: String = "SHAPE"
+    popupStyle: String = "SHAPE",
+    popupBackdrop: GraphicsLayer? = null
 ) {
     val skinPopup = LocalSkin.current?.popup
     val glass = skinPopup?.material == SkinMaterial.GLASS
-    val baseFill = skinPopup?.fill?.primary ?: if (glass) Color.White.copy(alpha = 0.2f) else palette.accentSoft
+    val neonPanel = skinPopup?.material == SkinMaterial.OUTLINE
+    val neumorphPanel = skinPopup?.material == SkinMaterial.NEUMORPH
+    val solidPanel = skinPopup?.material == SkinMaterial.SOLID
+    val baseFill = skinPopup?.fill?.primary ?: if (glass) Color.White.copy(alpha = 0.25f) else palette.accentSoft
     val selFill = skinPopup?.pressedFill?.primary ?: palette.accent
     val baseText = skinPopup?.text ?: palette.onAccentSoft
     val selText = skinPopup?.pressedText ?: palette.onAccent
+    val darkPopup = baseText.luminance() > 0.5f
     // без волнистых форм всплывающая буква — скруглённый прямоугольник, как в M3
     val boxRadius = skinPopup?.radius ?: when {
         popupStyle == "BOX" || popupStyle == "PANEL" -> 14f
@@ -1097,10 +1123,19 @@ internal fun BoxScope.PopupBubbles(
         else -> null
     }
     val shapeSpec = if (popupStyle == "CIRCLE") WavySpec.Circle else spec
-    // одна панель со всеми символами (как в Gboard) вместо отдельной фигуры на каждый
-    val panel = popupStyle == "PANEL" && skinPopup?.radius == null
+    // одна панель со всеми символами (Gboard, Liquid Glass, Неон, Неоморфизм, Nothing) вместо отдельной фигуры на каждый
+    val panel = glass || neonPanel || neumorphPanel || solidPanel || (popupStyle == "PANEL" && skinPopup?.radius == null)
     val popupBorder = skinPopup?.border?.primary
-    val style = remember(font) { TextStyle(fontFamily = font, fontWeight = FontWeight.ExtraBold, fontSize = 24.sp) }
+    val popupBorderW = skinPopup?.borderWidth ?: 1.2f
+    val popupGlow = skinPopup?.glow?.takeIf { it.alpha > 0.01f }
+    val popupShadowCol = skinPopup?.shadowColor ?: if (darkPopup) Color(0xD912151B) else Color(0x99A5AEBE)
+    val style = remember(font, glass, skinPopup?.fontWeight) {
+        TextStyle(
+            fontFamily = font,
+            fontWeight = skinPopup?.fontWeight?.let { FontWeight(it) } ?: if (glass) FontWeight.Normal else FontWeight.ExtraBold,
+            fontSize = 24.sp
+        )
+    }
     val items = if (s.expanded) s.variants else listOf(s.primary)
     val layouts = remember(items, style) { items.map { measurer.measure(AnnotatedString(it), style = style) } }
     val selPos by animateFloatAsState(
@@ -1120,107 +1155,301 @@ internal fun BoxScope.PopupBubbles(
         }
     }
     val path = remember { Path() }
-    val neck = remember { Path() }
-    val keyWidth = ((s.owner as? CoordsHolder)?.coords?.size?.width ?: 0).toFloat()
-    Canvas(Modifier.matchParentSize().graphicsLayer {
-        when (animStyle) {
-            "SLIDE" -> {
-                translationY = (1f - appear.value) * 14.dp.toPx()
-                alpha = appear.value.coerceIn(0f, 1f)
-            }
-            "FADE" -> alpha = appear.value.coerceIn(0f, 1f)
-        }
-    }) {
-        val n = layouts.size
-        val (rowLeft, slot) = popupRow(n, s.anchorX, size.width, density)
-        // много вариантов — ячейки уже, и кружки уменьшаются вместе с ними
-        val fit = (slot / 50.dp.toPx()).coerceAtMost(1f)
-        val baseR = 22.dp.toPx() * fit
-        val selR = 29.dp.toPx() * fit
-        val ring = 2.5.dp.toPx()
-        val margin = 4.dp.toPx()
-        val width = if (n == 1) selR * 2f else n * slot
-        val left = if (n == 1) (s.anchorX - width / 2f).coerceIn(margin, max(margin, size.width - width - margin)) else rowLeft
-        val baseCy = max(s.anchorTop - 4.dp.toPx() - selR, selR + margin)
-        val emph = { i: Int -> if (n == 1) 1f else (1f - abs(i - selPos)).coerceIn(0f, 1f) }
-        val sc = if (animStyle == "SLIDE" || animStyle == "FADE") 1f else appear.value
-        // жидкое стекло: подсказка «вытекает» из клавиши каплей — перемычка с вогнутыми боками
-        if (glass && n == 1 && keyWidth > 0f) {
-            val r = selR * sc
-            val cx = left + width / 2f
-            val top = baseCy - 4.dp.toPx() + r * 0.55f
-            val bottom = s.anchorTop + 8.dp.toPx()
-            if (bottom > top) {
-                val hwTop = r * 0.62f
-                val hwBot = keyWidth * 0.36f
-                val mid = (top + bottom) / 2f
-                neck.reset()
-                neck.moveTo(cx - hwTop, top)
-                neck.cubicTo(cx - hwTop * 0.45f, mid, s.anchorX - hwBot * 0.55f, mid, s.anchorX - hwBot, bottom)
-                neck.lineTo(s.anchorX + hwBot, bottom)
-                neck.cubicTo(s.anchorX + hwBot * 0.55f, mid, cx + hwTop * 0.45f, mid, cx + hwTop, top)
-                neck.close()
-                drawPath(neck, baseFill)
-                drawPath(neck, Brush.horizontalGradient(
-                    0f to Color.White.copy(alpha = 0.35f), 0.25f to Color.Transparent, 0.75f to Color.Transparent, 1f to Color.White.copy(alpha = 0.25f),
-                    startX = cx - hwTop, endX = cx + hwTop
-                ))
-            }
-        }
-        if (panel && n > 1) {
-            val h = selR * 2f
-            val top = baseCy - selR
-            val rr = 16.dp.toPx()
-            path.reset()
-            path.addRoundRect(RoundRect(Rect(left, top, left + width, top + h), CornerRadius(rr, rr)))
-            if (!glass) {
-                drawPath(path, palette.background, style = Stroke(ring * 2f))
-                translate(top = 1.5.dp.toPx()) { drawPath(path, Color.Black.copy(alpha = 0.18f)) }
-            }
-            drawPath(path, baseFill)
-            if (popupBorder != null) drawPath(path, popupBorder, style = Stroke(1.2.dp.toPx()))
-            // выбранная ячейка — плашка, плавно переезжающая за пальцем
-            val inset = 3.dp.toPx()
-            val sx = left + slot * selPos
-            path.reset()
-            path.addRoundRect(RoundRect(Rect(sx + inset, top + inset, sx + slot - inset, top + h - inset), CornerRadius(rr - inset, rr - inset)))
-            drawPath(path, selFill)
-            for (i in 0 until n) {
-                val e = emph(i)
-                val cx = left + slot * (i + 0.5f)
-                val lay = layouts[i]
-                scale(scale = (fit * 0.85f).coerceAtMost(1f), pivot = Offset(cx, baseCy)) {
-                    drawText(lay, color = lerp(baseText, selText, e), topLeft = Offset(cx - lay.size.width / 2f, baseCy - lay.size.height / 2f))
+    val selPath = remember { Path() }
+    val popupCache = remember { SkinKeyCache() }
+    val selCache = remember { SkinKeyCache() }
+    val backdrop = LocalBackdrop.current
+    val densityObj = LocalDensity.current
+    BoxWithConstraints(
+        Modifier.matchParentSize().graphicsLayer {
+            when (animStyle) {
+                "SLIDE" -> {
+                    translationY = (1f - appear.value) * 14.dp.toPx()
+                    alpha = appear.value.coerceIn(0f, 1f)
                 }
+                "FADE" -> alpha = appear.value.coerceIn(0f, 1f)
             }
-            return@Canvas
         }
-        for (i in (0 until n).sortedBy { emph(it) }) {
-            val e = emph(i)
-            val r = lerpF(baseR, selR, e) * sc
-            val cx = if (n == 1) left + width / 2f else left + slot * (i + 0.5f)
-            val cy = baseCy - e * 4.dp.toPx()
-            if (boxRadius != null) {
-                path.reset()
-                val hw = r * 0.82f
-                val rr = min(boxRadius.dp.toPx(), hw)
-                path.addRoundRect(RoundRect(Rect(cx - hw, cy - r, cx + hw, cy + r), CornerRadius(rr, rr)))
-            } else buildWavyPath(shapeSpec, cx, cy, r, path)
-            if (!glass) drawPath(path, palette.background, style = Stroke(ring * 2f))
-            if (boxRadius != null && !glass) {
-                // мягкая тень под прямоугольной подсказкой
-                translate(top = 1.5.dp.toPx()) { drawPath(path, Color.Black.copy(alpha = 0.18f)) }
+    ) {
+        val layerW = constraints.maxWidth.toFloat()
+        val dens = densityObj.density
+        val n = layouts.size
+        val (rowLeft, slot) = popupRow(n, s.anchorX, layerW, dens)
+        val fit = (slot / (50f * dens)).coerceAtMost(1f)
+        val baseR = 22f * dens * fit
+        val selR = 29f * dens * fit
+        val margin = 4f * dens
+        val width = if (n == 1) selR * 2f else n * slot
+        val left = if (n == 1) (s.anchorX - width / 2f).coerceIn(margin, max(margin, layerW - width - margin)) else rowLeft
+        val baseCy = max(s.anchorTop - 4f * dens - selR, selR + margin)
+        val panelH = if (glass) min(selR * 2f, 54f * dens) else selR * 2f
+        val panelTop = baseCy - panelH / 2f
+        val panelRr = ((boxRadius ?: 14f) * dens).coerceAtMost(panelH / 2f)
+
+        // Реальное размытие клавиш под стеклянной панелью при удержании:
+        // снимаем записанный слой клавиатуры после кадра и размываем вырезанную область (работает на всех Android/GPU)
+        var blurredBmp by remember(s.owner, s.expanded) { mutableStateOf<ImageBitmap?>(null) }
+        val overWinBlur = backdrop?.overWindowBlur == true
+        LaunchedEffect(glass, panel, n, s.expanded, left, panelTop, width, panelH, popupBackdrop, overWinBlur) {
+            if (!glass || !panel || n <= 1 || !s.expanded || popupBackdrop == null || width <= 2f || panelH <= 2f) {
+                blurredBmp = null
+                return@LaunchedEffect
             }
-            drawPath(path, lerp(baseFill, selFill, e))
-            if (glass) drawPath(path, Color.White.copy(alpha = 0.55f), style = Stroke(1.2.dp.toPx()))
-            else if (popupBorder != null) drawPath(path, popupBorder, style = Stroke(1.2.dp.toPx()))
-            val lay = layouts[i]
-            scale(scale = r / selR, pivot = Offset(cx, cy)) {
-                drawText(
-                    lay,
-                    color = lerp(baseText, selText, e),
-                    topLeft = Offset(cx - lay.size.width / 2f, cy - lay.size.height / 2f)
-                )
+            withFrameNanos { }
+            if (popupBackdrop.size.width <= 0 || popupBackdrop.size.height <= 0) withFrameNanos { }
+            val full = runCatching { popupBackdrop.toImageBitmap() }.getOrNull() ?: return@LaunchedEffect
+            val rect = Rect(left, panelTop, left + width, panelTop + panelH)
+            val bgFill = if (overWinBlur) null else palette.background
+            blurredBmp = withContext(Dispatchers.Default) {
+                blurPopupRegion(full, rect, 14f, dens, bgFill)
+            }
+        }
+
+        Canvas(Modifier.matchParentSize()) {
+            val ring = 2.5.dp.toPx()
+            val emph = { i: Int -> if (n == 1) 1f else (1f - abs(i - selPos)).coerceIn(0f, 1f) }
+            val sc = if (animStyle == "SLIDE" || animStyle == "FADE") 1f else appear.value
+            if (panel && n > 1) {
+                val panelRect = Rect(left, panelTop, left + width, panelTop + panelH)
+                path.reset()
+                path.addRoundRect(RoundRect(panelRect, CornerRadius(panelRr, panelRr)))
+                if (neumorphPanel) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        val lightCol = if (darkPopup) Color(0x884A5366) else Color(0xE8FFFFFF)
+                        drawIntoCanvas { cv ->
+                            val nc = cv.nativeCanvas
+                            val ap = path.asAndroidPath()
+                            nc.save()
+                            nc.clipOutPath(ap)
+                            popupCache.paint.style = AndroidPaint.Style.FILL
+                            popupCache.paint.shader = null
+                            popupCache.paint.color = AndroidColor.BLACK
+                            popupCache.paint.setShadowLayer(10.dp.toPx(), 4.dp.toPx(), 5.dp.toPx(), popupShadowCol.toArgb())
+                            nc.drawPath(ap, popupCache.paint)
+                            popupCache.paint.setShadowLayer(8.dp.toPx(), -3.dp.toPx(), -3.dp.toPx(), lightCol.toArgb())
+                            nc.drawPath(ap, popupCache.paint)
+                            popupCache.paint.clearShadowLayer()
+                            nc.restore()
+                        }
+                    }
+                    drawPath(path, baseFill)
+                    clipPath(path) {
+                        drawPath(
+                            path,
+                            Brush.linearGradient(
+                                0f to (if (darkPopup) Color(0xFF5C667B).copy(alpha = 0.36f) else Color.White.copy(alpha = 0.85f)),
+                                0.5f to Color.Transparent,
+                                1f to (if (darkPopup) Color(0xFF0E1117).copy(alpha = 0.45f) else Color(0xFF9EA8B8).copy(alpha = 0.35f)),
+                                start = panelRect.topLeft, end = panelRect.bottomRight
+                            ),
+                            style = Stroke(1.5.dp.toPx())
+                        )
+                    }
+                } else if (neonPanel) {
+                    if (popupGlow != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        drawIntoCanvas { cv ->
+                            val nc = cv.nativeCanvas
+                            val ap = path.asAndroidPath()
+                            nc.save()
+                            nc.clipOutPath(ap)
+                            popupCache.paint.style = AndroidPaint.Style.FILL
+                            popupCache.paint.shader = null
+                            popupCache.paint.color = AndroidColor.BLACK
+                            popupCache.paint.setShadowLayer(12.dp.toPx(), 0f, 0f, popupGlow.toArgb())
+                            nc.drawPath(ap, popupCache.paint)
+                            popupCache.paint.clearShadowLayer()
+                            nc.restore()
+                        }
+                    }
+                    drawPath(path, baseFill)
+                    if (popupBorder != null) drawPath(path, popupBorder, style = Stroke(popupBorderW.dp.toPx()))
+                } else if (solidPanel) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        drawIntoCanvas { cv ->
+                            val nc = cv.nativeCanvas
+                            val ap = path.asAndroidPath()
+                            nc.save()
+                            nc.clipOutPath(ap)
+                            popupCache.paint.style = AndroidPaint.Style.FILL
+                            popupCache.paint.shader = null
+                            popupCache.paint.color = AndroidColor.BLACK
+                            popupCache.paint.setShadowLayer(
+                                8.dp.toPx(), 0f, 3.dp.toPx(),
+                                Color.Black.copy(alpha = if (darkPopup) 0.55f else 0.16f).toArgb()
+                            )
+                            nc.drawPath(ap, popupCache.paint)
+                            popupCache.paint.clearShadowLayer()
+                            nc.restore()
+                        }
+                    }
+                    drawPath(path, baseFill)
+                    if (popupBorder != null) drawPath(path, popupBorder, style = Stroke(popupBorderW.dp.toPx()))
+                } else if (!glass) {
+                    drawPath(path, palette.background, style = Stroke(ring * 2f))
+                    translate(top = 1.5.dp.toPx()) { drawPath(path, Color.Black.copy(alpha = 0.18f)) }
+                    drawPath(path, baseFill)
+                    if (popupBorder != null) drawPath(path, popupBorder, style = Stroke(popupBorderW.dp.toPx()))
+                } else {
+                    // мягкая тень под стеклянной капсулой
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        drawIntoCanvas { cv ->
+                            val nc = cv.nativeCanvas
+                            val ap = path.asAndroidPath()
+                            nc.save()
+                            nc.clipOutPath(ap)
+                            popupCache.paint.style = AndroidPaint.Style.FILL
+                            popupCache.paint.shader = null
+                            popupCache.paint.color = AndroidColor.BLACK
+                            popupCache.paint.setShadowLayer(
+                                10.dp.toPx(), 0f, 3.dp.toPx(),
+                                Color.Black.copy(alpha = if (darkPopup) 0.36f else 0.12f).toArgb()
+                            )
+                            nc.drawPath(ap, popupCache.paint)
+                            popupCache.paint.clearShadowLayer()
+                            nc.restore()
+                        }
+                    }
+                    blurredBmp?.let { bmp ->
+                        clipPath(path) {
+                            drawImage(
+                                bmp,
+                                dstOffset = IntOffset(left.roundToInt(), panelTop.roundToInt()),
+                                dstSize = IntSize(width.roundToInt().coerceAtLeast(1), panelH.roundToInt().coerceAtLeast(1)),
+                                filterQuality = FilterQuality.Medium
+                            )
+                        }
+                    }
+                    drawPath(path, baseFill)
+                    drawGlassInnerTopShadow(popupCache, panelRect, panelRr, 0.55f, darkPopup, path)
+                    drawGlassRim(popupCache, panelRect, 0.35f, darkPopup, path)
+                }
+                // выбранная ячейка — матовая капсула, плавно переезжающая за пальцем
+                val inset = if (neonPanel || neumorphPanel || solidPanel) 4.dp.toPx() else 3.dp.toPx()
+                val sx = left + slot * selPos
+                val selRect = Rect(sx + inset, panelTop + inset, sx + slot - inset, panelTop + panelH - inset)
+                val selRr = (panelRr - inset).coerceAtLeast(4.dp.toPx())
+                selPath.reset()
+                selPath.addRoundRect(RoundRect(selRect, CornerRadius(selRr, selRr)))
+                drawPath(selPath, selFill)
+                if (neonPanel && popupBorder != null) {
+                    drawPath(selPath, popupBorder.copy(alpha = 0.9f), style = Stroke(1.dp.toPx()))
+                } else if (glass) {
+                    drawGlassInnerTopShadow(selCache, selRect, selRr, 0.55f, darkPopup, selPath)
+                    drawGlassRim(selCache, selRect, 0.3f, darkPopup, selPath)
+                }
+                for (i in 0 until n) {
+                    val e = emph(i)
+                    val cx = left + slot * (i + 0.5f)
+                    val lay = layouts[i]
+                    scale(scale = (fit * 0.85f).coerceAtMost(1f), pivot = Offset(cx, baseCy)) {
+                        drawText(lay, color = lerp(baseText, selText, e), topLeft = Offset(cx - lay.size.width / 2f, baseCy - lay.size.height / 2f))
+                    }
+                }
+                return@Canvas
+            }
+            for (i in (0 until n).sortedBy { emph(it) }) {
+                val e = emph(i)
+                val r = lerpF(baseR, selR, e) * sc
+                val cx = if (n == 1) left + width / 2f else left + slot * (i + 0.5f)
+                val cy = baseCy - e * 4.dp.toPx()
+                val pillRect = Rect(cx - r * 0.78f, cy - r * 0.92f, cx + r * 0.78f, cy + r * 0.92f)
+                val pillRr = min((boxRadius ?: 14f).dp.toPx(), pillRect.width / 2f)
+                if (boxRadius != null) {
+                    path.reset()
+                    path.addRoundRect(RoundRect(pillRect, CornerRadius(pillRr, pillRr)))
+                } else buildWavyPath(shapeSpec, cx, cy, r, path)
+                if (neumorphPanel) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        val lightCol = if (darkPopup) Color(0x884A5366) else Color(0xE8FFFFFF)
+                        drawIntoCanvas { cv ->
+                            val nc = cv.nativeCanvas
+                            val ap = path.asAndroidPath()
+                            nc.save()
+                            nc.clipOutPath(ap)
+                            popupCache.paint.style = AndroidPaint.Style.FILL
+                            popupCache.paint.shader = null
+                            popupCache.paint.color = AndroidColor.BLACK
+                            popupCache.paint.setShadowLayer(8.dp.toPx(), 3.dp.toPx(), 4.dp.toPx(), popupShadowCol.toArgb())
+                            nc.drawPath(ap, popupCache.paint)
+                            popupCache.paint.setShadowLayer(7.dp.toPx(), -2.5.dp.toPx(), -2.5.dp.toPx(), lightCol.toArgb())
+                            nc.drawPath(ap, popupCache.paint)
+                            popupCache.paint.clearShadowLayer()
+                            nc.restore()
+                        }
+                    }
+                    drawPath(path, baseFill)
+                    clipPath(path) {
+                        drawPath(
+                            path,
+                            Brush.linearGradient(
+                                0f to (if (darkPopup) Color(0xFF5C667B).copy(alpha = 0.36f) else Color.White.copy(alpha = 0.85f)),
+                                0.5f to Color.Transparent,
+                                1f to (if (darkPopup) Color(0xFF0E1117).copy(alpha = 0.45f) else Color(0xFF9EA8B8).copy(alpha = 0.35f)),
+                                start = pillRect.topLeft, end = pillRect.bottomRight
+                            ),
+                            style = Stroke(1.4.dp.toPx())
+                        )
+                    }
+                } else if (neonPanel) {
+                    if (popupGlow != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        drawIntoCanvas { cv ->
+                            val nc = cv.nativeCanvas
+                            val ap = path.asAndroidPath()
+                            nc.save()
+                            nc.clipOutPath(ap)
+                            popupCache.paint.style = AndroidPaint.Style.FILL
+                            popupCache.paint.shader = null
+                            popupCache.paint.color = AndroidColor.BLACK
+                            popupCache.paint.setShadowLayer(12.dp.toPx(), 0f, 0f, popupGlow.toArgb())
+                            nc.drawPath(ap, popupCache.paint)
+                            popupCache.paint.clearShadowLayer()
+                            nc.restore()
+                        }
+                    }
+                    drawPath(path, lerp(baseFill, selFill, e))
+                    if (popupBorder != null) drawPath(path, popupBorder, style = Stroke(popupBorderW.dp.toPx()))
+                } else if (solidPanel) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        drawIntoCanvas { cv ->
+                            val nc = cv.nativeCanvas
+                            val ap = path.asAndroidPath()
+                            nc.save()
+                            nc.clipOutPath(ap)
+                            popupCache.paint.style = AndroidPaint.Style.FILL
+                            popupCache.paint.shader = null
+                            popupCache.paint.color = AndroidColor.BLACK
+                            popupCache.paint.setShadowLayer(
+                                7.dp.toPx(), 0f, 2.5.dp.toPx(),
+                                Color.Black.copy(alpha = if (darkPopup) 0.55f else 0.16f).toArgb()
+                            )
+                            nc.drawPath(ap, popupCache.paint)
+                            popupCache.paint.clearShadowLayer()
+                            nc.restore()
+                        }
+                    }
+                    drawPath(path, baseFill)
+                    if (popupBorder != null) drawPath(path, popupBorder, style = Stroke(popupBorderW.dp.toPx()))
+                } else if (!glass) {
+                    drawPath(path, palette.background, style = Stroke(ring * 2f))
+                    if (boxRadius != null) {
+                        // мягкая тень под прямоугольной подсказкой
+                        translate(top = 1.5.dp.toPx()) { drawPath(path, Color.Black.copy(alpha = 0.18f)) }
+                    }
+                    drawPath(path, lerp(baseFill, selFill, e))
+                    if (popupBorder != null) drawPath(path, popupBorder, style = Stroke(popupBorderW.dp.toPx()))
+                } else {
+                    drawPath(path, lerp(baseFill, selFill, e))
+                    drawGlassInnerTopShadow(popupCache, pillRect, pillRr, 0.55f, darkPopup, path)
+                    drawGlassRim(popupCache, pillRect, 0.30f, darkPopup, path)
+                }
+                val lay = layouts[i]
+                scale(scale = r / selR, pivot = Offset(cx, cy)) {
+                    drawText(
+                        lay,
+                        color = if ((neumorphPanel || solidPanel) && n == 1) baseText else lerp(baseText, selText, e),
+                        topLeft = Offset(cx - lay.size.width / 2f, cy - lay.size.height / 2f)
+                    )
+                }
             }
         }
     }

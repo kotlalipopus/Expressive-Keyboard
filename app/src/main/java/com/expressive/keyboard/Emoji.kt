@@ -87,6 +87,8 @@ object EmojiCatalog {
     @Volatile private var items: Map<String, EmojiItem> = emptyMap()
     /** Плоский список основных эмодзи: поиск не обходит категории и списки вариантов. */
     @Volatile private var allItems: List<EmojiItem> = emptyList()
+    /** Слово → лучший эмодзи для подсказки в строке подсказок (как на iPhone). */
+    @Volatile private var wordIndex: Map<String, String> = emptyMap()
 
     /** Панель эмодзи открыта — грузить сейчас же, без отсрочки. */
     @Volatile private var urgent = false
@@ -166,7 +168,117 @@ object EmojiCatalog {
         indices = idx
         items = byEmoji
         allItems = flat
+        wordIndex = buildWordIndex(flat)
         return out
+    }
+
+    private val STOP_WORDS = setOf(
+        "face", "person", "people", "sign", "button", "symbol", "mark", "with", "and", "the", "for", "from", "into",
+        "over", "under", "hand", "hands", "man", "woman", "boy", "girl", "open", "closed", "light", "dark", "medium",
+        "skin", "tone", "flag", "small", "large", "big", "little", "white", "black", "red", "blue", "green", "yellow",
+        "orange", "purple", "brown", "right", "left", "down", "back", "next", "very", "just", "that", "this", "what",
+        "лицо", "человек", "люди", "знак", "кнопка", "символ", "для", "без", "под", "над", "или", "при", "про", "это",
+        "как", "что", "где", "кто", "все", "всё", "еще", "ещё", "очень", "просто", "рука", "руки", "глаз", "глаза",
+        "рот", "белый", "черный", "чёрный", "красный", "синий", "зеленый", "зелёный", "желтый", "жёлтый", "флаг"
+    )
+
+    /** Самые частые слова (EN + RU) → эталонный эмодзи; работают мгновенно, ещё до полной загрузки каталога. */
+    private val CURATED_EMOJI_WORDS: Map<String, String> = mapOf(
+        // эмоции и реакции (EN)
+        "love" to "❤️", "heart" to "❤️", "hearts" to "💕", "brokenheart" to "💔",
+        "fire" to "🔥", "lit" to "🔥", "hot" to "🥵", "cold" to "🥶", "freeze" to "🥶",
+        "laugh" to "😂", "laughing" to "😂", "haha" to "😂", "hahaha" to "😂", "lol" to "😂", "lmao" to "🤣", "rofl" to "🤣",
+        "smile" to "😊", "happy" to "😊", "glad" to "😊", "joy" to "😊", "blush" to "😊",
+        "sad" to "😢", "cry" to "😭", "crying" to "😭", "tears" to "😭", "sob" to "😭",
+        "angry" to "😠", "mad" to "😡", "rage" to "🤬", "annoyed" to "😒",
+        "cool" to "😎", "awesome" to "🤩", "amazing" to "🤩", "wow" to "😮", "omg" to "😱", "shock" to "😱", "scared" to "😨",
+        "kiss" to "😘", "hug" to "🤗", "hugs" to "🤗", "wink" to "😉", "angel" to "😇", "devil" to "😈",
+        "sleep" to "😴", "sleepy" to "😴", "tired" to "🥱", "yawn" to "🥱", "goodnight" to "🌙", "night" to "🌙",
+        "think" to "🤔", "thinking" to "🤔", "hmm" to "🤔", "shrug" to "🤷", "facepalm" to "🤦",
+        "sick" to "🤒", "ill" to "🤒", "vomit" to "🤮", "nerd" to "🤓", "clown" to "🤡", "ghost" to "👻", "skull" to "💀", "dead" to "💀",
+        "mindblown" to "🤯", "melt" to "🫠", "melting" to "🫠", "salute" to "🫡", "party" to "🥳", "celebrate" to "🎉",
+        "ok" to "👌", "okay" to "👌", "yes" to "👍", "yeah" to "👍", "yep" to "👍", "no" to "👎", "nope" to "👎",
+        "thanks" to "🙏", "thank" to "🙏", "please" to "🙏", "pray" to "🙏", "sorry" to "🙏",
+        "hi" to "👋", "hello" to "👋", "hey" to "👋", "bye" to "👋", "goodbye" to "👋", "wave" to "👋",
+        "clap" to "👏", "bravo" to "👏", "strong" to "💪", "gym" to "💪", "muscle" to "💪", "eyes" to "👀", "look" to "👀",
+        "100" to "💯", "hundred" to "💯", "poop" to "💩", "check" to "✅", "done" to "✅", "warning" to "⚠️",
+        // еда, природа, вещи (EN)
+        "birthday" to "🎂", "cake" to "🍰", "gift" to "🎁", "present" to "🎁", "balloon" to "🎈",
+        "pizza" to "🍕", "burger" to "🍔", "fries" to "🍟", "sushi" to "🍣", "taco" to "🌮", "pasta" to "🍝",
+        "coffee" to "☕", "tea" to "🍵", "beer" to "🍺", "wine" to "🍷", "cocktail" to "🍸", "water" to "💧",
+        "apple" to "🍎", "banana" to "🍌", "strawberry" to "🍓", "cherry" to "🍒", "peach" to "🍑", "watermelon" to "🍉",
+        "chocolate" to "🍫", "cookie" to "🍪", "donut" to "🍩", "icecream" to "🍦", "candy" to "🍬", "food" to "🍽️",
+        "cat" to "🐱", "kitty" to "🐱", "kitten" to "🐱", "dog" to "🐶", "puppy" to "🐶",
+        "bear" to "🐻", "panda" to "🐼", "fox" to "🦊", "lion" to "🦁", "tiger" to "🐯", "monkey" to "🐵",
+        "frog" to "🐸", "duck" to "🦆", "chicken" to "🐔", "penguin" to "🐧", "bird" to "🐦", "butterfly" to "🦋",
+        "fish" to "🐟", "whale" to "🐳", "shark" to "🦈", "unicorn" to "🦄", "dragon" to "🐉", "bee" to "🐝", "snake" to "🐍",
+        "sun" to "☀️", "sunny" to "☀️", "moon" to "🌙", "star" to "⭐", "stars" to "✨", "sparkle" to "✨",
+        "rain" to "🌧️", "snow" to "❄️", "cloud" to "☁️", "rainbow" to "🌈", "lightning" to "⚡", "thunder" to "⚡",
+        "flower" to "🌸", "flowers" to "💐", "rose" to "🌹", "tree" to "🌳", "earth" to "🌍", "world" to "🌍",
+        "music" to "🎵", "song" to "🎶", "guitar" to "🎸", "piano" to "🎹", "headphones" to "🎧", "mic" to "🎤",
+        "car" to "🚗", "bus" to "🚌", "train" to "🚆", "plane" to "✈️", "flight" to "✈️", "rocket" to "🚀", "bike" to "🚲",
+        "home" to "🏠", "house" to "🏠", "work" to "💼", "office" to "🏢", "school" to "🏫", "hospital" to "🏥",
+        "money" to "💸", "cash" to "💵", "dollar" to "💵", "rich" to "🤑", "diamond" to "💎", "crown" to "👑", "king" to "👑", "queen" to "👑",
+        "phone" to "📱", "call" to "📞", "laptop" to "💻", "computer" to "💻", "camera" to "📷", "photo" to "📸",
+        "movie" to "🎬", "film" to "🎬", "game" to "🎮", "gaming" to "🎮", "book" to "📖", "books" to "📚",
+        "time" to "⏰", "clock" to "🕒", "alarm" to "⏰", "calendar" to "📅", "idea" to "💡", "lock" to "🔒", "key" to "🔑",
+        "football" to "⚽", "soccer" to "⚽", "basketball" to "🏀", "tennis" to "🎾", "trophy" to "🏆", "medal" to "🏅",
+        // эмоции и частые слова (RU)
+        "люблю" to "❤️", "любовь" to "❤️", "сердце" to "❤️", "сердечко" to "❤️", "сердечки" to "💕",
+        "огонь" to "🔥", "пожар" to "🔥", "жарко" to "🥵", "холодно" to "🥶", "мороз" to "🥶",
+        "хаха" to "😂", "хахах" to "😂", "хахаха" to "😂", "смех" to "😂", "смешно" to "😂", "ржу" to "🤣", "лол" to "😂", "угар" to "🤣",
+        "улыбка" to "😊", "радость" to "😊", "рад" to "😊", "рада" to "😊", "счастье" to "😊", "счастлив" to "😊",
+        "грустно" to "😢", "грусть" to "😢", "печаль" to "😢", "плачу" to "😭", "слезы" to "😭", "слёзы" to "😭",
+        "злость" to "😠", "злой" to "😠", "злюсь" to "😡", "бесит" to "🤬",
+        "круто" to "😎", "класс" to "😎", "супер" to "🤩", "вау" to "😮", "ого" to "😮", "шок" to "😱", "страшно" to "😨",
+        "целую" to "😘", "поцелуй" to "😘", "чмок" to "😘", "обнимаю" to "🤗", "обнимашки" to "🤗", "подмигиваю" to "😉",
+        "ангел" to "😇", "черт" to "😈", "чёрт" to "😈", "спать" to "😴", "сплю" to "😴", "сон" to "😴", "устал" to "🥱", "устала" to "🥱",
+        "думаю" to "🤔", "хм" to "🤔", "хз" to "🤷", "болею" to "🤒", "клоун" to "🤡", "призрак" to "👻", "череп" to "💀",
+        "праздник" to "🎉", "ура" to "🎉", "поздравляю" to "🥳", "др" to "🎂", "торт" to "🍰", "подарок" to "🎁",
+        "ок" to "👌", "окей" to "👌", "да" to "👍", "нет" to "👎", "спасибо" to "🙏", "пожалуйста" to "🙏", "извини" to "🙏", "прости" to "🙏",
+        "привет" to "👋", "приветик" to "👋", "здравствуйте" to "👋", "пока" to "👋", "браво" to "👏", "сила" to "💪", "спорт" to "💪",
+        "пицца" to "🍕", "бургер" to "🍔", "суши" to "🍣", "кофе" to "☕", "чай" to "🍵", "пиво" to "🍺", "вино" to "🍷", "вода" to "💧",
+        "яблоко" to "🍎", "банан" to "🍌", "клубника" to "🍓", "арбуз" to "🍉", "шоколад" to "🍫", "мороженое" to "🍦", "еда" to "🍽️",
+        "кот" to "🐱", "котик" to "🐱", "кошка" to "🐱", "собака" to "🐶", "пес" to "🐶", "пёс" to "🐶", "щенок" to "🐶",
+        "медведь" to "🐻", "мишка" to "🐻", "панда" to "🐼", "лиса" to "🦊", "лягушка" to "🐸", "птица" to "🐦", "бабочка" to "🦋", "рыба" to "🐟",
+        "солнце" to "☀️", "луна" to "🌙", "звезда" to "⭐", "звезды" to "✨", "дождь" to "🌧️", "снег" to "❄️", "радуга" to "🌈", "молния" to "⚡",
+        "цветок" to "🌸", "цветы" to "💐", "роза" to "🌹", "дерево" to "🌳", "мир" to "🌍", "земля" to "🌍",
+        "музыка" to "🎵", "песня" to "🎶", "машина" to "🚗", "авто" to "🚗", "самолет" to "✈️", "самолёт" to "✈️", "ракета" to "🚀",
+        "дом" to "🏠", "домой" to "🏠", "работа" to "💼", "деньги" to "💸", "алмаз" to "💎", "корона" to "👑", "король" to "👑",
+        "телефон" to "📱", "комп" to "💻", "ноут" to "💻", "фото" to "📸", "кино" to "🎬", "фильм" to "🎬", "игра" to "🎮", "книга" to "📖",
+        "время" to "⏰", "часы" to "🕒", "идея" to "💡", "замок" to "🔒", "ключ" to "🔑", "футбол" to "⚽", "кубок" to "🏆", "готово" to "✅"
+    )
+
+    private fun buildWordIndex(flat: List<EmojiItem>): Map<String, String> {
+        val map = HashMap<String, String>(4096)
+        // сначала точные однословные названия (высший приоритет)
+        for (it in flat) {
+            if (!it.system) continue
+            for (name in listOf(it.nameEnLower, it.nameRuLower)) {
+                val w = name.trim().replace('ё', 'е')
+                if (w.length >= 3 && ' ' !in w && w !in STOP_WORDS) map.putIfAbsent(w, it.emoji)
+            }
+        }
+        // затем отдельные ключевые слова
+        for (it in flat) {
+            if (!it.system) continue
+            for (tok in it.haystack.split(' ')) {
+                val w = tok.replace('ё', 'е')
+                if (w.length >= 3 && w !in STOP_WORDS && w.all { c -> c.isLetter() }) {
+                    map.putIfAbsent(w, it.emoji)
+                }
+            }
+        }
+        return map
+    }
+
+    /** Подходящий эмодзи для набранного слова (как на клавиатуре Apple). */
+    fun suggestForWord(rawWord: String): String? {
+        val w = rawWord.trim().lowercase().replace('ё', 'е')
+        if (w.length < 2) return null
+        CURATED_EMOJI_WORDS[w]?.let { return it }
+        if (w.length < 3) return null
+        return wordIndex[w]
     }
 
     fun indexOf(emoji: String): Int = indices[emoji] ?: indices[emoji.replace("️", "")] ?: -1

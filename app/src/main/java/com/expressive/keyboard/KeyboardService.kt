@@ -659,10 +659,15 @@ class ComposeKeyboardService : InputMethodService(),
         applyWindowColors()
         // подтип ввода (язык проверки правописания в приложении) — под текущий язык клавиатуры
         val enabled = Languages.enabled(settings)
+        val lang = kb.language
         // после показа окна: переключение подтипа в самом начале ввода сбивало бы приложение
         serviceScope.launch(Dispatchers.Main) {
             Subtypes.register(this@ComposeKeyboardService, enabled)
-            Subtypes.switchTo(this@ComposeKeyboardService, kb.language, verify = !restarting)
+            if (!Subtypes.switchTo(this@ComposeKeyboardService, lang)) {
+                // Если новый доп. подтип только что отправлен в IMMS, даём системе момент обновить список
+                delay(150L)
+                if (kb.language == lang) Subtypes.switchTo(this@ComposeKeyboardService, lang)
+            }
         }
         ClipStore.scanScreenshots(this, settings, ::onScreenshot)
     }
@@ -735,7 +740,7 @@ class ComposeKeyboardService : InputMethodService(),
         autoSpace = false
         // «Отменить» правку ИИ относится только к этому полю и этому показу клавиатуры
         clearAiUndo()
-        if (kb.panel == ActivePanel.VOICE) voice.stop()
+        if (voice.listening || kb.panel == ActivePanel.VOICE) voice.stop()
         WordPredictorEngine.flush()
         ScriptHost.emit("finish")
     }
@@ -963,7 +968,13 @@ class ComposeKeyboardService : InputMethodService(),
         kb.passwordField = flags.isPassword
         // в поле пароля и в инкогнито моды не видят ни набираемого текста, ни буфера
         ScriptHost.privateMode = flags.isPassword || settings.incognito
-        kb.glideAllowed = flags.suggestions
+        val inputType0 = info?.inputType ?: 0
+        val cls0 = inputType0 and InputType.TYPE_MASK_CLASS
+        val var0 = inputType0 and InputType.TYPE_MASK_VARIATION
+        val emailLike = cls0 == InputType.TYPE_CLASS_TEXT && (var0 == InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS ||
+            var0 == InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS)
+        kb.glideAllowed = flags.suggestions || (!flags.isPassword && !flags.directTyping && !emailLike &&
+            (cls0 == InputType.TYPE_CLASS_TEXT || cls0 == InputType.TYPE_NULL))
         glideWord = false
         tokenHasSymbol = true
         composing = ""
@@ -977,6 +988,7 @@ class ComposeKeyboardService : InputMethodService(),
         // язык могли выключить в настройках
         val enabled = Languages.enabled(settings)
         if (enabled.none { it == kb.language }) kb.language = enabled.first()
+        WordPredictorEngine.prepare(this, kb.language)
         expSelStart = info?.initialSelStart ?: -1
         expSelEnd = info?.initialSelEnd ?: -1
         val imeOptions = info?.imeOptions ?: 0
@@ -1033,7 +1045,8 @@ class ComposeKeyboardService : InputMethodService(),
     }
 
     /** У письменностей без заглавных Shift включает второй ряд букв — его нельзя включать автоматически. */
-    private fun autoCapAllowed() = flags.autoCap && settings.autoCapitalize && kb.language.hasCase
+    private fun autoCapAllowed() = flags.autoCap && settings.autoCapitalize && kb.language.hasCase &&
+        kb.language.composer != Composer.BANGLA_PHONETIC
 
     private fun requestAutoCap() {
         if (autoCapAllowed() && kb.shift == ShiftState.OFF) {
@@ -1350,6 +1363,18 @@ class ComposeKeyboardService : InputMethodService(),
             } else if (personalShortcut != null) {
                 // сокращение из личного словаря Android
                 chips[1] = SuggestionChipModel("→ " + personalShortcut.take(24), personalShortcut, isPrimary = true, isKeepExact = true)
+            } else if (s.emojiSuggestions && extra.isEmpty()) {
+                // подсказка эмодзи по текущему слову (или только что введённому перед пробелом) — как на iPhone
+                val emojiQuery = when {
+                    word.isNotEmpty() -> word
+                    lastActionWasSpace && prev.isNotEmpty() -> prev
+                    else -> ""
+                }
+                if (emojiQuery.isNotEmpty()) {
+                    EmojiCatalog.suggestForWord(emojiQuery)?.let { em ->
+                        chips[2] = SuggestionChipModel(em, em, isEmoji = true)
+                    }
+                }
             }
             kb.suggestions = chips
             precomputed = snap.autoCorrection
@@ -1460,6 +1485,7 @@ class ComposeKeyboardService : InputMethodService(),
         Composer.TELEX -> Telex.compose(raw)
         Composer.KANA -> Kana.compose(raw)
         Composer.ETHIOPIC -> Ethiopic.compose(raw)
+        Composer.BANGLA_PHONETIC -> BanglaPhonetic.compose(raw)
         Composer.PINYIN, Composer.NONE -> raw
     }
 
@@ -1521,7 +1547,8 @@ class ComposeKeyboardService : InputMethodService(),
             typeCjk(ic, comp, text, ch)
             return
         }
-        if (compoundLetter || (ch != null && (isWordLetter(ch) || ((ch == '\'' || ch == '-') && composing.isNotEmpty())))) {
+        val phoneticSign = comp == Composer.BANGLA_PHONETIC && ch != null && ch in "^`"
+        if (compoundLetter || phoneticSign || (ch != null && (isWordLetter(ch) || ((ch == '\'' || ch == '-') && composing.isNotEmpty())))) {
             undo = null
             autoSpace = false
             if (comp != Composer.NONE) {
@@ -1541,15 +1568,15 @@ class ComposeKeyboardService : InputMethodService(),
             schedulePredictions()
             return
         }
-        if (ch != null && ch in ".,!?:;") {
+        if (ch != null && ch in ".,!?:;،؟؛") {
             // после слова (не после цифры: «1,5», «12:30») за запятой, «!», «?», «;» и «:» сразу встаёт пробел
             var afterWord = composing.isNotEmpty() || (afterSpace && charBeforeSpace?.let { isWordLetter(it) } == true) ||
                 (autoSpace && charBeforeAutoSpace?.let { isWordLetter(it) } == true) || lastTypedChar?.let { isWordLetter(it) } == true
             // курсор поставили после слова, набранного раньше: что перед ним — спрашиваем у поля (один символ)
-            if (!afterWord && !afterSpace && !autoSpace && settings.autoSpacePunct && ch in ",!?;:" && composing.isEmpty()) {
+            if (!afterWord && !afterSpace && !autoSpace && settings.autoSpacePunct && ch in ",!?;:،؟؛" && composing.isEmpty()) {
                 afterWord = runCatching { ic.getTextBeforeCursor(1, 0)?.lastOrNull() }.getOrNull()?.let { isWordLetter(it) } == true
             }
-            val spaceAfter = settings.autoSpacePunct && ch in ",!?;:" && afterWord
+            val spaceAfter = settings.autoSpacePunct && ch in ",!?;:،؟؛" && afterWord
             // «слово ,» → «слово, »: пробел после слова переезжает за знак, как в Gboard
             if (settings.smartPunctuation && afterSpace && !autoSpace && composing.isEmpty() && charBeforeSpace?.isLetterOrDigit() == true) {
                 ic.beginBatchEdit()
@@ -1674,6 +1701,7 @@ class ComposeKeyboardService : InputMethodService(),
 
     /** «(» вставляет «()» и ставит курсор внутрь; закрывающая скобка перед такой же просто перешагивает её. */
     private fun tryAutoPair(ic: InputConnection, ch: Char): Boolean {
+        val rtl = kb.language.rtl
         val close = PAIRS[ch]
         if (close != null) {
             val word = composing
@@ -1682,12 +1710,15 @@ class ComposeKeyboardService : InputMethodService(),
                 lastCommittedWord = word
             }
             icCommit(ic, "$word$ch$close")
-            val pos = expSelStart
+            val pos = if (expSelStart > 0) expSelStart else runCatching {
+                ic.getExtractedText(android.view.inputmethod.ExtractedTextRequest(), 0)?.let { it.startOffset + it.selectionEnd }
+            }.getOrNull() ?: -1
             if (pos > 0) {
                 ic.setSelection(pos - 1, pos - 1)
                 expect(pos - 1)
             } else {
-                sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_LEFT)
+                // В RTL стрелка вправо двигает курсор логически назад (внутрь пары скобок)
+                sendDownUpKeyEvents(if (rtl) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT)
                 expectUnknown()
             }
             undo = null
@@ -1696,12 +1727,14 @@ class ComposeKeyboardService : InputMethodService(),
             return true
         }
         if (ch in PAIRS.values && composing.isEmpty() && ic.getTextAfterCursor(1, 0)?.toString() == ch.toString()) {
-            val pos = expSelStart
+            val pos = if (expSelStart >= 0) expSelStart else runCatching {
+                ic.getExtractedText(android.view.inputmethod.ExtractedTextRequest(), 0)?.let { it.startOffset + it.selectionEnd }
+            }.getOrNull() ?: -1
             if (pos >= 0) {
                 ic.setSelection(pos + 1, pos + 1)
                 expect(pos + 1)
             } else {
-                sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_RIGHT)
+                sendDownUpKeyEvents(if (rtl) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT)
                 expectUnknown()
             }
             lastTypedChar = ch
@@ -1717,7 +1750,7 @@ class ComposeKeyboardService : InputMethodService(),
         punctSpace = true
         charBeforeAutoSpace = ch
         lastActionWasSpace = false
-        if (ch in ".!?") requestAutoCap()
+        if (ch in ".!?؟") requestAutoCap()
     }
 
     /**
@@ -2072,17 +2105,18 @@ class ComposeKeyboardService : InputMethodService(),
             // ответ на собственное переключение подтипа при смене языка
             if (Subtypes.isOwnSwitch(newSubtype)) return
             Subtypes.noteCurrent(newSubtype)
+            // Когда клавиатура скрыта, системный дефолтный подтип не должен сбивать выбранный язык пользователя
+            if (!isInputViewShown) return
             val enabled = Languages.enabled(settings)
             val lang = Subtypes.languageOf(newSubtype, enabled, kb.language)
             if (lang != null) {
                 if (lang != kb.language) {
-                    if (isInputViewShown) HapticsEngine.tick(this, inputView, settings)
+                    HapticsEngine.tick(this, inputView, settings)
                     setLanguage(lang, syncSubtype = false)
                 }
                 return
             }
-            // при выборе клавиатуры из списка подтип тоже «меняется» — язык листаем, только когда она на экране
-            if (!isInputViewShown || enabled.size < 2) return
+            if (enabled.size < 2) return
             HapticsEngine.tick(this, inputView, settings)
             toggleLanguage()
         }
@@ -2110,7 +2144,14 @@ class ComposeKeyboardService : InputMethodService(),
         WordPredictorEngine.prepare(this, lang)
         Cjk.prepare(this, lang)
         // проверка правописания в приложении следует за подтипом — переключаем его вместе с языком
-        if (syncSubtype) Subtypes.switchTo(this, lang)
+        if (syncSubtype && !Subtypes.switchTo(this, lang)) {
+            val enabled = Languages.enabled(settings)
+            serviceScope.launch(Dispatchers.Main) {
+                Subtypes.register(this@ComposeKeyboardService, enabled)
+                delay(150L)
+                if (kb.language == lang) Subtypes.switchTo(this@ComposeKeyboardService, lang)
+            }
+        }
         dataPrefs().edit().putString("last_language", lang.id).apply()
         schedulePredictions()
         ScriptHost.emit("language", lang.id)
@@ -2573,6 +2614,17 @@ class ComposeKeyboardService : InputMethodService(),
             replaceTapWord(ic, tw, chip)
             return
         }
+        if (chip.isEmoji) {
+            EmojiRecents.add(this, chip.commitWord)
+            val glue = composing.isEmpty() && ic.getTextBeforeCursor(1, 0)?.lastOrNull()?.let { isWordLetter(it) || it.isDigit() } == true
+            icCommit(ic, (if (glue) " " else "") + chip.commitWord + " ")
+            undo = null
+            autoSpace = true
+            lastActionWasSpace = false
+            if (kb.shift == ShiftState.SINGLE) kb.shift = ShiftState.OFF
+            schedulePredictions()
+            return
+        }
         val u = undo
         if (chip.isUndo && u != null) {
             ic.beginBatchEdit()
@@ -2650,7 +2702,7 @@ class ComposeKeyboardService : InputMethodService(),
     override fun headerMenu() {
         HapticsEngine.keyPress(this, inputView, settings, false)
         if (kb.panel != ActivePanel.KEYBOARD) {
-            if (kb.panel == ActivePanel.VOICE) voice.stop()
+            if (voice.listening || kb.panel == ActivePanel.VOICE) voice.stop()
             val wasTranslate = kb.panel == ActivePanel.TRANSLATE
             kb.panel = ActivePanel.KEYBOARD
             showToolsAfterPanel()
@@ -2713,7 +2765,7 @@ class ComposeKeyboardService : InputMethodService(),
         HapticsEngine.tick(this, inputView, settings)
         val s = settings
         val keys = AiKeys.of(s)
-        if (kb.panel == ActivePanel.VOICE) voice.stop()
+        if (voice.listening || kb.panel == ActivePanel.VOICE) voice.stop()
         kb.rambler = true
         kb.panel = ActivePanel.VOICE
         kb.toolbarOpen = false
@@ -3430,7 +3482,8 @@ class ComposeKeyboardService : InputMethodService(),
         // (ещё с буквой, снятой ниже), и перед словом вставлялся второй пробел
         val removeTap = tapLetter != null && (
             (composing.isNotEmpty() && composing.endsWith(tapLetter)) ||
-                (composing.isEmpty() && lastTypedChar?.toString() == tapLetter.takeLast(1)))
+                (composing.isEmpty() && (lastTypedChar?.toString() == tapLetter.takeLast(1) ||
+                    runCatching { ic.getTextBeforeCursor(tapLetter.length, 0)?.toString() }.getOrNull() == tapLetter)))
         val keepComposing = if (removeTap && composing.isNotEmpty()) composing.dropLast(tapLetter!!.length) else composing
         val beforeWord: Char? = if (keepComposing.isNotEmpty()) ' ' else {
             val drop = if (removeTap) tapLetter!!.length else composing.length
@@ -3699,7 +3752,7 @@ class ComposeKeyboardService : InputMethodService(),
             else -> ActivePanel.KEYBOARD
         }
         if (panel == ActivePanel.KEYBOARD) {
-            if (kb.panel == ActivePanel.VOICE) voice.stop()
+            if (voice.listening || kb.panel == ActivePanel.VOICE) voice.stop()
             kb.panel = ActivePanel.KEYBOARD
             kb.toolbarOpen = false
         } else if (kb.panel != panel) togglePanel(panel)
@@ -3838,7 +3891,7 @@ class ComposeKeyboardService : InputMethodService(),
     /** Поле ввода мода: клавиатура печатает в него, пока оно открыто. */
     override fun scriptPrompt(open: Boolean) {
         if (open) {
-            if (kb.panel == ActivePanel.VOICE) voice.stop()
+            if (voice.listening || kb.panel == ActivePanel.VOICE) voice.stop()
             if (kb.panel != ActivePanel.SCRIPT_INPUT) promptBack = kb.panel
             kb.symbolsPage = 0
             kb.panel = ActivePanel.SCRIPT_INPUT

@@ -176,7 +176,7 @@ internal fun FontPage(settings: KeyboardSettings) {
         ChoiceItem(
             Icons.Rounded.TextFields, "Начертание",
             if (settings.fontStyle == "CUSTOM") tr("Свой шрифт: {0}", settings.customFontName) else "Округлый — как на макете",
-            listOf("ROUNDED" to "Округлый", "SYSTEM" to "Системный", "SERIF" to "Serif", "MONOSPACE" to "Mono", "PIXEL" to "Пиксели"),
+            listOf("ROUNDED" to "Округлый", "SYSTEM" to "Системный", "INTER" to "Inter", "GEIST" to "Geist", "SERIF" to "Serif", "MONOSPACE" to "Mono", "PIXEL" to "Пиксели", "TEKTUR" to "Tektur", "MATRIX" to "Matrix", "MATRIX_SC" to "Matrix SC"),
             settings.fontStyle
         ) { f -> KeyboardPrefs.edit(context) { putString("font_style", f) } }
         SliderItem(
@@ -412,7 +412,7 @@ internal fun BackgroundPage(settings: KeyboardSettings) {
         ) { v -> KeyboardPrefs.edit(context) { putString("window_blur", v) } }
         if (settings.windowBlur != "OFF") {
             SliderItem(
-                Icons.Rounded.Opacity, "Сила размытия", settings.windowBlurDp, 4f..100f, { "${it.roundToInt()} dp" },
+                Icons.Rounded.Opacity, "Сила размытия", settings.windowBlurDp, 4f..140f, { "${it.roundToInt()} dp" },
                 onCommit = { v -> KeyboardPrefs.edit(context) { putFloat("window_blur_dp", v) } }
             )
         }
@@ -707,6 +707,13 @@ internal fun KeysPage(settings: KeyboardSettings, onNavigate: (SettingsPage) -> 
             "Подсказки, микрофон и кнопки над клавиатурой. Если выключить, клавиатура станет ниже",
             settings.showHeader
         ) { KeyboardPrefs.edit(context) { putBoolean("show_header", it) } }
+        AnimatedVisibility(!settings.showHeader) {
+            ToggleItem(
+                Icons.Rounded.RoundedCorner, "Скруглять верхние углы",
+                "Оставлять верхние углы клавиатуры закруглёнными без верхней панели",
+                settings.roundTopWithoutHeader
+            ) { KeyboardPrefs.edit(context) { putBoolean("round_top_without_header", it) } }
+        }
         ToggleItem(Icons.Rounded.Lightbulb, "Строка подсказок", "Если выключить, наверху всегда будут инструменты", settings.showSuggestions) {
             KeyboardPrefs.edit(context) { putBoolean("show_suggestions", it) }
         }

@@ -165,8 +165,10 @@ internal fun LanguagesPage(settings: KeyboardSettings) {
     var layoutFor by remember { mutableStateOf<String?>(null) }
     var showAll by remember { mutableStateOf(false) }
 
-    fun save(list: List<KeyboardLanguage>) =
+    fun save(list: List<KeyboardLanguage>) {
         KeyboardPrefs.edit(context) { putString("languages", list.joinToString(",") { it.id }) }
+        Subtypes.register(context, list)
+    }
 
     fun download(lang: KeyboardLanguage) {
         val code = lang.dict ?: return
@@ -265,6 +267,7 @@ private const val LANGS_PREVIEW = 12
 private fun dictState(context: Context, lang: KeyboardLanguage, status: Map<String, String>, enabled: Boolean = true): String {
     if (lang.composer == Composer.PINYIN) return tr("Встроенный словарь пиньиня — 40 000 слов")
     if (lang.composer == Composer.KANA) return tr("Хирагана и катакана из латиницы")
+    if (lang.composer == Composer.BANGLA_PHONETIC) return tr("Фонетический ввод: amar → আমার")
     val code = lang.dict ?: return tr("Без словаря — подсказки из ваших слов")
     status[code]?.let { return if (it == "загрузка…") tr("Словарь загружается…") else tr("Ошибка: {0}", it) }
     return when {

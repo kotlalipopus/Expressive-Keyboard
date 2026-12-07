@@ -152,6 +152,14 @@ internal fun Modifier.chipBackground(style: KeyStyle?, fallback: Color, shape: a
     val clipped = this.clip(shape)
     if (style == null) return clipped.background(fallback)
     if (style.material == SkinMaterial.NONE && style.fill == null) return clipped
+    if (style.material == SkinMaterial.NEUMORPH) return clipped.composed {
+        val cache = remember { SkinKeyCache() }
+        drawBehind {
+            val rect = Rect(Offset.Zero, size)
+            val r = min(size.height / 2f, 22.dp.toPx())
+            drawNeumorphChip(cache, rect, r, style.fill, fallback, style.shadowColor)
+        }
+    }
     return clipped.drawBehind {
         val rect = Rect(Offset.Zero, size)
         when {
@@ -194,13 +202,13 @@ internal fun CookieButton(
     )
 }
 
-/** Контур по верху клавиатуры: линия вдоль края и скруглений, к бокам гаснет. */
+/** Контур по верху клавиатуры: тонкий блик и деликатная внутренняя тень вдоль верхнего края и скруглений. */
 internal fun DrawScope.drawTopEdge(color: Color, cornerPx: Float) {
     val w = size.width
-    val stroke = 1.dp.toPx()
+    val stroke = 0.85.dp.toPx()
     val half = stroke / 2f
     val r = cornerPx.coerceIn(0f, min(w / 2f, size.height))
-    val tail = r + 18.dp.toPx()
+    val tail = r + 16.dp.toPx()
     val path = Path().apply {
         moveTo(half, min(size.height, tail))
         lineTo(half, r)
@@ -209,7 +217,14 @@ internal fun DrawScope.drawTopEdge(color: Color, cornerPx: Float) {
         if (r > 0f) arcTo(Rect(w - 2 * r + half, half, w - half, 2 * r - half), 270f, 90f, false)
         lineTo(w - half, min(size.height, tail))
     }
-    val brush = Brush.verticalGradient(0f to color, (r / tail).coerceIn(0f, 1f) to color.copy(alpha = color.alpha * 0.6f), 1f to Color.Transparent, endY = tail)
+    val glow = Brush.verticalGradient(
+        0f to color.copy(alpha = color.alpha * 0.28f),
+        0.5f to color.copy(alpha = color.alpha * 0.08f),
+        1f to Color.Transparent,
+        endY = tail
+    )
+    drawPath(path, glow, style = Stroke(2.5.dp.toPx()))
+    val brush = Brush.verticalGradient(0f to color, (r / tail).coerceIn(0f, 1f) to color.copy(alpha = color.alpha * 0.45f), 1f to Color.Transparent, endY = tail)
     drawPath(path, brush, style = Stroke(stroke))
 }
 
@@ -252,8 +267,9 @@ internal fun Modifier.panelSurface(palette: KeyPalette, radius: Dp = 24.dp): Mod
     val cache = remember { SkinKeyCache() }
     val base = remember(palette) { KeyColors(palette.panel, palette.onLetter, palette.panel, palette.onLetter) }
     val r = st.radius?.dp ?: radius
+    val darkCanvas = palette.background.luminance() < 0.4f
     this.onGloballyPositioned { holder.coords = it }
-        .drawBehind { drawSkinKey(st, base, 0f, r.toPx(), r.toPx(), cache, backdrop) { keyPosIn(holder, backdrop) } }
+        .drawBehind { drawSkinKey(st, base, 0f, r.toPx(), r.toPx(), cache, backdrop, canvasDark = darkCanvas) { keyPosIn(holder, backdrop) } }
         .clip(RoundedCornerShape(r))
 }
 
@@ -276,8 +292,9 @@ internal fun Modifier.skinButtonSurface(style: KeyStyle, palette: KeyPalette, ac
         )
     }
     val base = remember(palette) { KeyColors(palette.func, palette.onFunc, palette.accent, palette.onAccent) }
+    val darkCanvas = palette.background.luminance() < 0.4f
     this.onGloballyPositioned { holder.coords = it }
-        .drawBehind { drawSkinKey(st, base, 0f, size.minDimension / 2f, size.minDimension / 2f, cache, backdrop) { keyPosIn(holder, backdrop) } }
+        .drawBehind { drawSkinKey(st, base, 0f, size.minDimension / 2f, size.minDimension / 2f, cache, backdrop, canvasDark = darkCanvas) { keyPosIn(holder, backdrop) } }
 }
 
 /** Круглая кнопка строки подсказок в стиле оформления: стекло, контур, неоморфизм или просто значок. */
@@ -298,17 +315,20 @@ internal fun SkinButton(
     val backdrop = LocalBackdrop.current
     val st = remember(style) { style.copy(shape = style.shape ?: SkinShape.PILL) }
     val base = remember(palette) { KeyColors(palette.func, palette.onFunc, palette.accentSoft, palette.onAccentSoft) }
+    val darkCanvas = palette.background.luminance() < 0.4f
     Box(
         modifier = Modifier
             .size(size)
-            .padding(3.dp)
             .onGloballyPositioned { holder.coords = it }
             .graphicsLayer {
                 val s = 1f - 0.08f * p
                 scaleX = s
                 scaleY = s
             }
-            .drawBehind { drawSkinKey(st, base, p, size.toPx() / 2f, size.toPx() / 2f, cache, backdrop) { keyPosIn(holder, backdrop) } }
+            .drawBehind {
+                val r = this.size.minDimension / 2f
+                drawSkinKey(st, base, p, r, r, cache, backdrop, canvasDark = darkCanvas) { keyPosIn(holder, backdrop) }
+            }
             .combinedClickable(interactionSource = interaction, indication = null, onLongClick = onLongClick, onClick = onClick),
         contentAlignment = Alignment.Center,
         content = content

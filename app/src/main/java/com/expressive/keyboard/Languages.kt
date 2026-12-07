@@ -15,8 +15,8 @@ import kotlin.math.min
 // для письменностей без регистра, варианты при удержании и код словаря подсказок.
 // ============================================================================
 
-/** Как из набранных клавиш получается слово: просто буквы, слоги хангыля или Telex. */
-enum class Composer { NONE, HANGUL, TELEX, PINYIN, KANA, ETHIOPIC }
+/** Как из набранных клавиш получается слово: просто буквы, слоги хангыля, Telex или фонетический бенгальский. */
+enum class Composer { NONE, HANGUL, TELEX, PINYIN, KANA, ETHIOPIC, BANGLA_PHONETIC }
 
 @Immutable
 class KeyboardLanguage(
@@ -66,6 +66,7 @@ class KeyboardLanguage(
             Composer.KANA -> "Japanese (Romaji → Kana)"
             Composer.TELEX -> "Vietnamese (Telex)"
             Composer.ETHIOPIC -> if (id == "ti") "Tigrinya" else "Amharic"
+            Composer.BANGLA_PHONETIC -> "Bangla (Phonetic)"
             else -> name?.takeIf { it.isNotBlank() && it != locale } ?: title
         }
     }
@@ -244,6 +245,11 @@ object Languages {
             "دڈذ رڑزژ نں سث تث ضظ حخ جچ کگ اآ یئ ہۃ", dict = "ur", hasCase = false, rtl = true
         ),
         L(
+            "ur-in", "UR", "اردو (بھارت)", "Урду (Индия)", "ur-IN",
+            listOf("ط ص ھ د ٹ پ ت ب ج ح", "م و ر ن ل ہ ا ک ی", "ق ف ے س ش غ ع"),
+            "دڈذ رڑزژ نں سث تث ضظ حخ جچ کگ اآ یئ ہۃ", dict = "ur", hasCase = false, rtl = true
+        ),
+        L(
             "hi", "HI", "हिन्दी", "Хинди", "hi-IN",
             listOf("ौ ै ा ी ू ब ह ग द ज ड", "ो े ् ि ु प र क त च ट", "ं म न व ल स य"),
             accents = "रृऋ",
@@ -361,6 +367,7 @@ object Languages {
         L("gn", "GN", "Avañeʼẽ", "Гуарани", "gn-PY", listOf("qwertyuiop", "asdfghjklñ", "zxcvbnmʼ"), "aã eẽ iĩ oõ uũ yỹ", dict = null),
         L("bn", "BN", "বাংলা", "Бенгальский", "bn-IN", BENGALI_ROWS, accents = "আা ইি ঈী উু ঊূ এে ঐৈ ওো ঔৌ", shift = "আা ইি ঈী উু ঊূ এে ঐৈ ওো ঔৌ", dict = "bn", hasCase = false),
         L("bn-bd", "BD", "বাংলা (বাংলাদেশ)", "Бенгальский (Бангладеш)", "bn-BD", BENGALI_ROWS, accents = "আা ইি ঈী উু ঊূ এে ঐৈ ওো ঔৌ", shift = "আা ইি ঈী উু ঊূ এে ঐৈ ওো ঔৌ", dict = "bn", hasCase = false),
+        L("bn-phonetic", "BN", "বাংলা (Avro)", "Бенгальский (фонетический)", "bn-BD", QWERTY, dict = "bn", hasCase = true, composer = Composer.BANGLA_PHONETIC, autoCorrect = false),
         indic("pa", "PA", "ਪੰਜਾਬੀ", "Панджаби", "pa-IN", 0x100, null),
         indic("gu", "GU", "ગુજરાતી", "Гуджарати", "gu-IN", 0x180, null),
         indic("or", "OR", "ଓଡ଼ିଆ", "Ория", "or-IN", 0x200, null),

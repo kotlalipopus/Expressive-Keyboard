@@ -136,7 +136,26 @@ internal val EN_EXTRA: Map<String, String> = hashMapOf(
     "Размер" to "Size",
     "Очистить диктовку" to "Clean up dictation",
     "Предпросмотр клавиатуры" to "Keyboard preview",
-    "Показывать мини-клавиатуру в разделах оформления" to "Show mini keyboard in Appearance sections"
+    "Показывать мини-клавиатуру в разделах оформления" to "Show mini keyboard in Appearance sections",
+    "Матовость клавиш" to "Key frostiness",
+    "Внутренний блик" to "Inner top sheen",
+    "Прозрачное" to "Clear",
+    "Матовое" to "Frosted",
+    "Холодный лёд" to "Cool Ice",
+    "Дымчатое" to "Smoked",
+    "Урду (Индия)" to "Urdu (India)",
+    "Бенгальский (фонетический)" to "Bangla (Phonetic)",
+    "Фонетический ввод: amar → আমার" to "Phonetic typing: amar → আমার",
+    "Подсказки эмодзи" to "Emoji suggestions",
+    "Показывать подходящий эмодзи в строке подсказок по набранному слову (например, love → ❤️, огонь → 🔥)" to "Suggest a matching emoji in the suggestion bar as you type (e.g. love → ❤️, fire → 🔥)",
+    "Иконка приложения" to "App icon",
+    "При смене иконки настройки закроются, чтобы рабочий стол сразу обновил значок" to "Settings will close briefly so your launcher updates the icon right away",
+    "Иконка изменена: {0}" to "App icon changed: {0}",
+    "Новая" to "New",
+    "Старая" to "Classic",
+    "Не удалось сменить иконку" to "Failed to change app icon",
+    "Скруглять верхние углы" to "Round top corners",
+    "Оставлять верхние углы клавиатуры закруглёнными без верхней панели" to "Keep the top two edges rounded even when the top bar is hidden"
 )
 
 internal val ES_EXTRA: Map<String, String> = hashMapOf(
@@ -253,5 +272,24 @@ internal val ES_EXTRA: Map<String, String> = hashMapOf(
     "Размер" to "Tamaño",
     "Очистить диктовку" to "Limpiar dictado",
     "Предпросмотр клавиатуры" to "Vista previa del teclado",
-    "Показывать мини-клавиатуру в разделах оформления" to "Mostrar miniteclado en las secciones de apariencia"
+    "Показывать мини-клавиатуру в разделах оформления" to "Mostrar miniteclado en las secciones de apariencia",
+    "Матовость клавиш" to "Esmerilado de teclas",
+    "Внутренний блик" to "Brillo interior superior",
+    "Прозрачное" to "Transparente",
+    "Матовое" to "Esmerilado",
+    "Холодный лёд" to "Hielo frío",
+    "Дымчатое" to "Ahumado",
+    "Урду (Индия)" to "Urdu (India)",
+    "Бенгальский (фонетический)" to "Bengalí (fonético)",
+    "Фонетический ввод: amar → আমার" to "Escritura fonética: amar → আমার",
+    "Подсказки эмодзи" to "Sugerencias de emojis",
+    "Показывать подходящий эмодзи в строке подсказок по набранному слову (например, love → ❤️, огонь → 🔥)" to "Mostrar un emoji sugerido en la barra al escribir una palabra (p. ej. love → ❤️)",
+    "Иконка приложения" to "Icono de la app",
+    "При смене иконки настройки закроются, чтобы рабочий стол сразу обновил значок" to "Los ajustes se cerrarán brevemente para que el escritorio actualice el icono al instante",
+    "Иконка изменена: {0}" to "Icono cambiado: {0}",
+    "Новая" to "Nuevo",
+    "Старая" to "Clásico",
+    "Не удалось сменить иконку" to "No se pudo cambiar el icono",
+    "Скруглять верхние углы" to "Redondear esquinas superiores",
+    "Оставлять верхние углы клавиатуры закруглёнными без верхней панели" to "Mantener redondeadas las dos esquinas superiores incluso sin barra superior"
 )

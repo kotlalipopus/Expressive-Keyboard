@@ -402,6 +402,13 @@ internal fun TypingPage(settings: KeyboardSettings, part: SettingsPage) {
             KeyboardPrefs.edit(context) { putBoolean("auto_correct_enabled", it) }
         }
         ToggleItem(
+            Icons.Rounded.EmojiEmotions, "Подсказки эмодзи",
+            "Показывать подходящий эмодзи в строке подсказок по набранному слову (например, love → ❤️, огонь → 🔥)",
+            settings.emojiSuggestions
+        ) {
+            KeyboardPrefs.edit(context) { putBoolean("emoji_suggestions", it) }
+        }
+        ToggleItem(
             Icons.Rounded.TouchApp, "Динамические зоны клавиш",
             "Как на iPhone: касание у края клавиши засчитывается за букву, которая лучше подходит к слову. Середина клавиши — всегда она сама",
             settings.dynamicZones

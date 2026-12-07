@@ -1,126 +1,126 @@
 {
   "id": "builtin.liquid-glass",
   "name": "Жидкое стекло",
-  "version": "4.1",
+  "version": "6.2",
   "author": "Expressive Keyboard",
-  "description": "Клавиатура из жидкого стекла: на Android 12+ размывает приложение под собой, клавиши — матовое стекло с зерном, бликом и ободком; блик перетекает под палец, нажатие пружинит как желе, а подсказка вытекает из клавиши каплей. В настройках темы — размытие клавиш, зерно, преломление, блик.",
+  "description": "Apple Liquid Glass в стиле iOS 26: глубокое размытие фона, единый цвет всех клавиш, синий Enter и активный Shift (#0088FF), шрифт Inter и жирные иконки Phosphor.",
   "icon": "🫧",
   "skin": {
     "keyboard": {
       "background": {
         "colors": [
-          "#F1F3F8",
-          "#E3E7EF"
+          "#C7D0D5",
+          "#C0CBD0"
         ],
         "angle": 90
       },
-      "windowBlur": 36,
-      "blurTint": "#99EEF1F6",
-      "edge": "#668A93A8",
-      "trail": "#992F6BFF",
+      "windowBlur": 76,
+      "blurTint": "#5CE6ECEF",
+      "edge": "#75FFFFFF",
+      "trail": "#990088FF",
       "corner": 28,
-      "orbs": [
-        {
-          "color": "#59B4C6FF",
-          "x": 0.12,
-          "y": 0.15,
-          "r": 0.55
-        },
-        {
-          "color": "#4DFFC9DE",
-          "x": 0.9,
-          "y": 0.45,
-          "r": 0.5
-        }
-      ]
+      "font": "inter",
+      "iconStyle": "lucide",
+      "orbs": []
     },
     "colors": {
-      "background": "#E6EAF2",
+      "background": "#C4CED3",
       "key": "#FFFFFF",
-      "keyText": "#15171C",
+      "keyText": "#111111",
       "func": "#FFFFFF",
-      "funcText": "#15171C",
-      "accent": "#2F6BFF",
+      "funcText": "#111111",
+      "accent": "#0088FF",
       "accentText": "#FFFFFF"
     },
     "keys": {
       "*": {
         "material": "glass",
         "glass": {
-          "blur": 16,
-          "refraction": 0.5,
-          "dispersion": 0.08,
-          "highlight": 0.75,
-          "rim": 0.8,
-          "tint": "#8CFFFFFF",
-          "grain": 0.06,
-          "frost": 0.2
+          "blur": 18,
+          "refraction": 0.0,
+          "dispersion": 0.0,
+          "highlight": 0.65,
+          "rim": 0.35,
+          "tint": "#F0FFFFFF",
+          "grain": 0.0,
+          "frost": 0.0
         },
-        "pressedBackground": "#FFFFFF",
-        "shadow": 5,
-        "shadowY": 2,
-        "shadowColor": "#1A1B2A4A",
-        "press": "jelly",
-        "radius": 14,
-        "pressedRadius": 22
+        "pressedBackground": "#FFFFFFFF",
+        "text": "#111111",
+        "pressedText": "#111111",
+        "shadow": 0,
+        "press": "scale",
+        "pressScale": 0.96,
+        "radius": 10,
+        "pressedRadius": 10,
+        "inset": 0.8,
+        "hideHint": true
       },
-      "func": {
-        "glass": {
-          "blur": 16,
-          "refraction": 0.5,
-          "dispersion": 0.08,
-          "highlight": 0.6,
-          "rim": 0.7,
-          "frost": 0.2,
-          "tint": "#59FFFFFF",
-          "grain": 0.06
-        }
+      "letter": {
+        "radius": 10.5,
+        "pressedRadius": 10.5
+      },
+      "shift": {
+        "pressedBackground": "#0088FF",
+        "pressedText": "#FFFFFF"
       },
       "enter": {
-        "background": {
-          "colors": [
-            "#E63D7BFF",
-            "#E62F5BFF"
-          ],
-          "angle": 90
+        "material": "glass",
+        "glass": {
+          "blur": 16,
+          "refraction": 0.0,
+          "dispersion": 0.0,
+          "highlight": 0.56,
+          "rim": 0.38,
+          "tint": "#0088FF",
+          "grain": 0.0,
+          "frost": 0.0
         },
-        "pressedBackground": "#5C8DFF",
-        "text": "#FFFFFF"
+        "pressedBackground": "#0070DD",
+        "text": "#FFFFFF",
+        "pressedText": "#FFFFFF",
+        "radius": 10,
+        "pressedRadius": 10
       }
     },
     "popup": {
       "material": "glass",
       "radius": 14,
-      "background": "#E6FFFFFF",
-      "text": "#15171C",
-      "pressedBackground": "#2F6BFF",
+      "background": "#66FFFFFF",
+      "text": "#111111",
+      "pressedBackground": "#0088FF",
       "pressedText": "#FFFFFF"
     },
     "chips": {
       "material": "none",
-      "text": "#15171C"
+      "text": "#1C1C1E",
+      "pressedText": "#111111"
     },
     "buttons": {
       "material": "glass",
       "glass": {
-        "blur": 16,
-        "refraction": 0.5,
-        "dispersion": 0.08,
-        "highlight": 0.75,
-        "rim": 0.8,
-        "tint": "#8CFFFFFF"
+        "blur": 18,
+        "refraction": 0.0,
+        "dispersion": 0.0,
+        "highlight": 0.65,
+        "rim": 0.35,
+        "tint": "#F0FFFFFF",
+        "grain": 0.0,
+        "frost": 0.0
       },
-      "text": "#2A2D35"
+      "pressedBackground": "#FFFFFFFF",
+      "shadow": 0,
+      "text": "#111111"
     },
     "panel": {
       "material": "glass",
       "glass": {
-        "blur": 16,
-        "refraction": 0.15,
+        "blur": 18,
+        "refraction": 0.0,
         "dispersion": 0.0,
-        "highlight": 0.45,
-        "rim": 0.7,
-        "tint": "#66FFFFFF"
+        "highlight": 0.52,
+        "rim": 0.28,
+        "tint": "#CCEDF1F4"
       },
       "radius": 22
     },
@@ -128,196 +128,316 @@
       "keyboard": {
         "background": {
           "colors": [
-            "#151925",
-            "#0E111A"
+            "#1A1E21",
+            "#15191C"
           ],
           "angle": 90
         },
-        "blurTint": "#8C10131C",
-        "edge": "#66FFFFFF",
-        "trail": "#CCFFFFFF",
-        "orbs": [
-          {
-            "color": "#472E5BFF",
-            "x": 0.15,
-            "y": 0.2,
-            "r": 0.55
-          },
-          {
-            "color": "#388E4DFF",
-            "x": 0.85,
-            "y": 0.4,
-            "r": 0.5
-          }
-        ]
+        "windowBlur": 76,
+        "blurTint": "#A6121619",
+        "edge": "#33FFFFFF",
+        "trail": "#990088FF",
+        "orbs": []
       },
       "colors": {
-        "background": "#12151F",
-        "key": "#2A2E3A",
-        "keyText": "#F4F6FB",
-        "func": "#2A2E3A",
-        "funcText": "#F4F6FB",
-        "accent": "#5C8DFF",
+        "background": "#171B1E",
+        "key": "#45494D",
+        "keyText": "#FFFFFF",
+        "func": "#45494D",
+        "funcText": "#FFFFFF",
+        "accent": "#0088FF",
         "accentText": "#FFFFFF"
       },
       "keys": {
         "*": {
           "glass": {
-            "blur": 16,
-            "refraction": 0.55,
-            "dispersion": 0.1,
-            "highlight": 0.55,
-            "rim": 0.65,
-            "tint": "#24FFFFFF",
-            "grain": 0.22,
-            "frost": 0.3
+            "blur": 18,
+            "refraction": 0.0,
+            "dispersion": 0.0,
+            "highlight": 0.42,
+            "rim": 0.28,
+            "tint": "#3DFFFFFF",
+            "grain": 0.0,
+            "frost": 0.0
           },
-          "pressedBackground": "#73FFFFFF",
-          "shadowColor": "#59000000"
+          "pressedBackground": "#66FFFFFF",
+          "shadow": 0,
+          "text": "#FFFFFF",
+          "pressedText": "#FFFFFF"
         },
-        "func": {
+        "shift": {
+          "pressedBackground": "#0088FF",
+          "pressedText": "#FFFFFF"
+        },
+        "enter": {
+          "material": "glass",
           "glass": {
             "blur": 16,
-            "refraction": 0.55,
-            "dispersion": 0.1,
-            "highlight": 0.45,
-            "rim": 0.55,
-            "frost": 0.3,
-            "tint": "#14FFFFFF",
-            "grain": 0.22
-          }
+            "refraction": 0.0,
+            "dispersion": 0.0,
+            "highlight": 0.5,
+            "rim": 0.36,
+            "tint": "#0088FF",
+            "grain": 0.0,
+            "frost": 0.0
+          },
+          "pressedBackground": "#339EFF",
+          "text": "#FFFFFF",
+          "pressedText": "#FFFFFF"
         }
       },
       "popup": {
-        "background": "#B32A2E3A",
+        "background": "#661B1F23",
         "text": "#FFFFFF",
-        "pressedBackground": "#5C8DFF"
+        "pressedBackground": "#0088FF",
+        "pressedText": "#FFFFFF"
       },
       "chips": {
-        "text": "#F4F6FB"
+        "text": "#F2F4F7",
+        "pressedText": "#FFFFFF"
       },
       "buttons": {
         "glass": {
-          "blur": 16,
-          "refraction": 0.55,
-          "dispersion": 0.1,
-          "highlight": 0.55,
-          "rim": 0.65,
-          "tint": "#24FFFFFF"
+          "blur": 18,
+          "refraction": 0.0,
+          "dispersion": 0.0,
+          "highlight": 0.42,
+          "rim": 0.28,
+          "tint": "#3DFFFFFF",
+          "grain": 0.0,
+          "frost": 0.0
         },
-        "text": "#E6E9F2"
+        "pressedBackground": "#66FFFFFF",
+        "shadow": 0,
+        "text": "#FFFFFF"
       },
       "panel": {
         "glass": {
-          "blur": 16,
-          "refraction": 0.15,
+          "blur": 18,
+          "refraction": 0.0,
           "dispersion": 0.0,
-          "highlight": 0.35,
-          "rim": 0.5,
-          "tint": "#14FFFFFF"
+          "highlight": 0.42,
+          "rim": 0.24,
+          "tint": "#9E1B1F23"
         }
       }
     },
     "options": [
       {
-        "id": "orbs",
-        "title": "Цветные пятна под стеклом",
-        "type": "toggle",
-        "default": true,
-        "off": {
-          "keyboard": {
-            "orbs": []
-          },
-          "dark": {
-            "keyboard": {
-              "orbs": []
-            }
-          }
-        }
-      },
-      {
         "id": "tint",
-        "title": "Оттенок стекла",
+        "title": "Стиль стекла",
         "type": "choice",
-        "default": "clear",
+        "default": "apple",
         "choices": [
           {
-            "id": "clear",
-            "title": "Прозрачное"
+            "id": "apple",
+            "title": "Мягкое стекло"
           },
           {
-            "id": "milk",
-            "title": "Молочное",
+            "id": "clear",
+            "title": "Прозрачное",
             "patch": {
+              "keyboard": {
+                "blurTint": "#33E6ECEF"
+              },
               "keys": {
                 "*": {
                   "glass": {
-                    "tint": "#B3FFFFFF",
-                    "frost": 0.6
+                    "tint": "#75FFFFFF",
+                    "highlight": 0.72,
+                    "rim": 0.52,
+                    "frost": 0.0
                   }
                 }
               },
+              "buttons": {
+                "glass": {
+                  "tint": "#75FFFFFF",
+                  "highlight": 0.72,
+                  "rim": 0.52
+                }
+              },
               "dark": {
+                "keyboard": {
+                  "blurTint": "#52121619"
+                },
                 "keys": {
                   "*": {
                     "glass": {
-                      "tint": "#40FFFFFF",
-                      "frost": 0.45
+                      "tint": "#26FFFFFF",
+                      "highlight": 0.65,
+                      "rim": 0.46,
+                      "frost": 0.0
                     }
-                  }
-                }
-              }
-            }
-          },
-          {
-            "id": "smoke",
-            "title": "Дымчатое",
-            "patch": {
-              "keys": {
-                "*": {
-                  "glass": {
-                    "tint": "#33101828"
                   }
                 },
-                "func": {
+                "buttons": {
                   "glass": {
-                    "tint": "#40101828"
-                  }
-                }
-              },
-              "dark": {
-                "keys": {
-                  "*": {
-                    "glass": {
-                      "tint": "#59000000"
-                    }
-                  },
-                  "func": {
-                    "glass": {
-                      "tint": "#66000000"
-                    }
+                    "tint": "#26FFFFFF",
+                    "highlight": 0.65,
+                    "rim": 0.46
                   }
                 }
               }
             }
           },
           {
-            "id": "accent",
-            "title": "Цвета акцента",
+            "id": "frosted",
+            "title": "Матовое",
             "patch": {
+              "keyboard": {
+                "blurTint": "#8CE8EEF2"
+              },
               "keys": {
                 "*": {
                   "glass": {
-                    "tint": "#402F6BFF"
+                    "tint": "#F5FFFFFF",
+                    "frost": 0.65,
+                    "highlight": 0.48,
+                    "rim": 0.34
                   }
                 }
               },
+              "buttons": {
+                "glass": {
+                  "tint": "#F5FFFFFF",
+                  "frost": 0.65
+                }
+              },
               "dark": {
+                "keyboard": {
+                  "blurTint": "#B814181B"
+                },
                 "keys": {
                   "*": {
                     "glass": {
-                      "tint": "#405C8DFF"
+                      "tint": "#59FFFFFF",
+                      "frost": 0.55,
+                      "highlight": 0.45,
+                      "rim": 0.32
                     }
+                  }
+                },
+                "buttons": {
+                  "glass": {
+                    "tint": "#59FFFFFF",
+                    "frost": 0.55
+                  }
+                }
+              }
+            }
+          },
+          {
+            "id": "ice",
+            "title": "Холодный лёд",
+            "patch": {
+              "keyboard": {
+                "background": {
+                  "colors": ["#CBDCEB", "#C0D4E6"],
+                  "angle": 90
+                },
+                "blurTint": "#62D4E4F5"
+              },
+              "colors": {
+                "background": "#C8D9EA"
+              },
+              "keys": {
+                "*": {
+                  "glass": {
+                    "tint": "#D8E8F4FF",
+                    "highlight": 0.68,
+                    "rim": 0.44,
+                    "frost": 0.14
+                  }
+                }
+              },
+              "buttons": {
+                "glass": {
+                  "tint": "#D8E8F4FF"
+                }
+              },
+              "dark": {
+                "keyboard": {
+                  "background": {
+                    "colors": ["#101926", "#0C141E"],
+                    "angle": 90
+                  },
+                  "blurTint": "#940F1A28"
+                },
+                "colors": {
+                  "background": "#0E1622"
+                },
+                "keys": {
+                  "*": {
+                    "glass": {
+                      "tint": "#4580B4E6",
+                      "highlight": 0.6,
+                      "rim": 0.4,
+                      "frost": 0.14
+                    }
+                  }
+                },
+                "buttons": {
+                  "glass": {
+                    "tint": "#4580B4E6"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "id": "smoked",
+            "title": "Дымчатое",
+            "patch": {
+              "keyboard": {
+                "background": {
+                  "colors": ["#BEC2CA", "#B4B8C1"],
+                  "angle": 90
+                },
+                "blurTint": "#75BEC2CA"
+              },
+              "colors": {
+                "background": "#BAC0C8"
+              },
+              "keys": {
+                "*": {
+                  "glass": {
+                    "tint": "#D8E2E6EC",
+                    "highlight": 0.45,
+                    "rim": 0.3,
+                    "frost": 0.12
+                  }
+                }
+              },
+              "buttons": {
+                "glass": {
+                  "tint": "#D8E2E6EC"
+                }
+              },
+              "dark": {
+                "keyboard": {
+                  "background": {
+                    "colors": ["#0E0E11", "#09090B"],
+                    "angle": 90
+                  },
+                  "blurTint": "#B00B0B0E"
+                },
+                "colors": {
+                  "background": "#0C0C0E"
+                },
+                "keys": {
+                  "*": {
+                    "glass": {
+                      "tint": "#33FFFFFF",
+                      "highlight": 0.42,
+                      "rim": 0.28,
+                      "frost": 0.12
+                    }
+                  }
+                },
+                "buttons": {
+                  "glass": {
+                    "tint": "#33FFFFFF"
                   }
                 }
               }

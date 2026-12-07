@@ -189,7 +189,11 @@ internal fun HeaderBar(
     val tools = !showCandidates && offer == null && inline == null &&
         (state.toolbarOpen || (!translating && (panel != ActivePanel.KEYBOARD || !settings.showSuggestions || (state.fieldEmpty && !state.toolsDismissed && !settings.pinnedTools))))
     val headerH = (if (settings.landscape) settings.headerHeightDp - 8f else settings.headerHeightDp).dp
-    val button = headerH - 2.dp
+    val button = (headerH - 6.dp).coerceAtLeast(32.dp)
+    val gapV = if (settings.landscape) 4.dp else 8.dp
+    // симметричный отступ: расстояние от боковых краёв клавиатуры до кнопок меню и микрофона
+    // равно расстоянию от верхнего края и до первого ряда клавиш во всех темах
+    val extraH = (gapV + (headerH - button) / 2 - settings.sidePaddingDp.dp).coerceAtLeast(0.dp)
     val skinButtons = LocalSkin.current?.buttons
     val btnFg = skinButtons?.let { it.text ?: palette.onFunc } ?: palette.onAccent
     val headerButton: @Composable (() -> Unit, (() -> Unit)?, @Composable BoxScope.() -> Unit) -> Unit = { onClick, onLong, content ->
@@ -202,9 +206,9 @@ internal fun HeaderBar(
         state.suggestions.any { !it.isEmpty }
     val sideHidden = settings.suggestionsFullWidth && wordsShown
     Row(
-        modifier = Modifier.fillMaxWidth().height(headerH),
+        modifier = Modifier.fillMaxWidth().height(headerH).padding(horizontal = if (sideHidden) 0.dp else extraH),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(if (sideHidden) 0.dp else 6.dp)
+        horizontalArrangement = Arrangement.spacedBy(if (sideHidden) 0.dp else 4.dp)
     ) {
         // кнопку панели функций можно убрать; «назад» в панелях остаётся всегда
         if ((panel != ActivePanel.KEYBOARD || settings.toolsButton) && !sideHidden) headerButton({ actions.headerMenu() }, {
@@ -310,11 +314,18 @@ internal fun HeaderBar(
                 else -> Icons.Outlined.Mic
             }
             val mic: @Composable BoxScope.() -> Unit = {
-                when (act) {
-                    "VOICE" -> SlotIcon("mic", btnFg, 22.dp) { Icon(micIcon, null, tint = btnFg, modifier = Modifier.size(22.dp)) }
-                    "LANG" -> SlotIcon("globe", btnFg, 22.dp) { Icon(micIcon, null, tint = btnFg, modifier = Modifier.size(22.dp)) }
-                    else -> Icon(micIcon, null, tint = btnFg, modifier = Modifier.size(22.dp))
+                val slot = when (act) {
+                    "VOICE" -> "mic"
+                    "LANG" -> "globe"
+                    "EMOJI" -> "emoji"
+                    "CLIPBOARD" -> "clipboard"
+                    "TRANSLATE" -> "translate"
+                    "GIF" -> "gif"
+                    "UNDO" -> "undo"
+                    "HIDE" -> "hide"
+                    else -> "mic"
                 }
+                SlotIcon(slot, btnFg, 22.dp) { Icon(micIcon, null, tint = btnFg, modifier = Modifier.size(22.dp)) }
             }
             if (skinButtons != null) SkinButton(skinButtons, palette, button, onMic, onRambler, mic)
             else CookieButton(spec, palette.accent, button, onMic, onRambler, mic)
@@ -338,10 +349,29 @@ internal fun SuggestionStrip(chips: List<SuggestionChipModel>, actions: Keyboard
     val skin = LocalSkin.current
     if (skin?.plainChips == true) {
         val plainFg = skin.chips?.text ?: palette.onLetter
-        PlainSuggestionStrip(chips, actions, plainFg, font, skin.chips?.pressedText ?: plainFg)
+        PlainSuggestionStrip(
+            chips, actions, plainFg, font,
+            primaryFg = skin.chips?.pressedText ?: plainFg,
+            showDivider = skin.chips?.borderWidth != 0f,
+            textGlow = skin.chips?.textGlow?.takeIf { it.alpha > 0.01f }
+        )
         return
     }
     val chipStyle = skin?.chips
+    if (chipStyle?.material == SkinMaterial.NEUMORPH) {
+        val plainFg = chipStyle.text ?: palette.onLetter
+        Box(
+            Modifier.fillMaxWidth().height(40.dp).chipBackground(chipStyle, palette.func, CircleShape).padding(horizontal = 4.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            PlainSuggestionStrip(
+                chips, actions, plainFg, font,
+                primaryFg = chipStyle.pressedText ?: palette.accent,
+                showDivider = true
+            )
+        }
+        return
+    }
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -366,7 +396,7 @@ internal fun SuggestionStrip(chips: List<SuggestionChipModel>, actions: Keyboard
                         indication = null,
                         enabled = !chip.isEmpty,
                         // долгое нажатие — забыть выученное слово
-                        onLongClick = { actions.forgetSuggestion(chip.commitWord) }
+                        onLongClick = { if (!chip.isEmoji) actions.forgetSuggestion(chip.commitWord) }
                     ) { actions.pickSuggestion(chip) }
                     .padding(horizontal = 8.dp),
                 contentAlignment = Alignment.Center
@@ -375,7 +405,7 @@ internal fun SuggestionStrip(chips: List<SuggestionChipModel>, actions: Keyboard
                     text = if (chip.isEmpty) "…" else chip.displayText,
                     color = if (chip.isEmpty) fg.copy(alpha = 0.5f) else fg,
                     font = font,
-                    maxSize = 15f,
+                    maxSize = if (chip.isEmoji) 21f else 15f,
                     weight = if (primary) FontWeight.ExtraBold else FontWeight.SemiBold
                 )
             }
@@ -588,12 +618,20 @@ internal fun ClipOfferStrip(entry: String, actions: KeyboardActions, palette: Ke
 
 /** Подсказки как в Gboard и iOS: три слова через тонкие разделители, главное — жирное по центру. */
 @Composable
-internal fun PlainSuggestionStrip(chips: List<SuggestionChipModel>, actions: KeyboardActions, fg: Color, font: FontFamily, primaryFg: Color = fg) {
+internal fun PlainSuggestionStrip(
+    chips: List<SuggestionChipModel>,
+    actions: KeyboardActions,
+    fg: Color,
+    font: FontFamily,
+    primaryFg: Color = fg,
+    showDivider: Boolean = true,
+    textGlow: Color? = null
+) {
     Row(Modifier.fillMaxWidth().height(40.dp), verticalAlignment = Alignment.CenterVertically) {
         for (i in 0 until 3) {
             val chip = chips.getOrNull(i) ?: SuggestionChipModel.EMPTY
             val primary = i == 1
-            if (i > 0) Box(Modifier.width(1.dp).height(20.dp).background(fg.copy(alpha = 0.18f)))
+            if (i > 0 && showDivider) Box(Modifier.width(1.dp).height(20.dp).background(fg.copy(alpha = 0.18f)))
             val interaction = remember { MutableInteractionSource() }
             val down by interaction.collectIsPressedAsState()
             Box(
@@ -607,7 +645,7 @@ internal fun PlainSuggestionStrip(chips: List<SuggestionChipModel>, actions: Key
                         interactionSource = interaction,
                         indication = null,
                         enabled = !chip.isEmpty,
-                        onLongClick = { actions.forgetSuggestion(chip.commitWord) }
+                        onLongClick = { if (!chip.isEmoji) actions.forgetSuggestion(chip.commitWord) }
                     ) { actions.pickSuggestion(chip) }
                     .padding(horizontal = 6.dp),
                 contentAlignment = Alignment.Center
@@ -615,10 +653,11 @@ internal fun PlainSuggestionStrip(chips: List<SuggestionChipModel>, actions: Key
                 if (!chip.isEmpty) {
                     FitText(
                         text = chip.displayText,
-                        color = if (primary) primaryFg else fg.copy(alpha = 0.82f),
+                        color = if (primary) primaryFg else fg.copy(alpha = if (textGlow != null) 0.94f else 0.82f),
                         font = font,
-                        maxSize = 16f,
-                        weight = if (primary) FontWeight.Bold else FontWeight.Normal
+                        maxSize = if (chip.isEmoji) 22f else 16f,
+                        weight = if (primary) FontWeight.SemiBold else FontWeight.Normal,
+                        shadow = textGlow?.let { Shadow(it, Offset.Zero, 14f) }
                     )
                 }
             }
@@ -677,7 +716,7 @@ object Toolbar {
         add(ToolDef("clipboard", tr("Буфер обмена"), "clipboard", Icons.Rounded.ContentPaste, null))
         add(ToolDef("emoji", tr("Эмодзи"), "emoji", Icons.Rounded.EmojiEmotions, null))
         add(ToolDef("one_handed", tr("Одна рука"), "one_handed", Icons.Rounded.SwapHoriz, null))
-        add(ToolDef("floating", tr("Плавающая клавиатура"), null, Icons.Rounded.PictureInPictureAlt, null))
+        add(ToolDef("floating", tr("Плавающая клавиатура"), "floating", Icons.Rounded.PictureInPictureAlt, null))
         add(ToolDef("incognito", tr("Инкогнито"), "incognito", Icons.Rounded.VisibilityOff, null))
         add(ToolDef("settings", tr("Настройки"), "settings", Icons.Rounded.Settings, null))
         add(ToolDef("hide", tr("Скрыть клавиатуру"), "hide", Icons.Rounded.KeyboardHide, null))
@@ -725,7 +764,6 @@ internal fun ToolbarPill(state: KeyboardState, actions: KeyboardActions, setting
     var dragDx by remember(ids, toolbarLayout) { mutableFloatStateOf(0f) }
     // отпускание после долгого нажатия/перетаскивания не считается нажатием
     var dragEndedAt by remember { mutableLongStateOf(0L) }
-    val step = with(LocalDensity.current) { 42.dp.toPx() }
     val hidden = settings.toolbarHiddenSet
 
     fun click(id: String) {
@@ -757,13 +795,21 @@ internal fun ToolbarPill(state: KeyboardState, actions: KeyboardActions, setting
     }
 
     // жест — на всём ряду: координаты ряда не меняются, когда кнопки меняются местами
-    val gapPx = with(LocalDensity.current) { 2.dp.toPx() }
     BoxWithConstraints(Modifier.fillMaxWidth().height(44.dp).chipBackground(chipStyle, palette.func, CircleShape)) {
     val minWidth = maxWidth
+    val count = order.size.coerceAtLeast(1)
+    // до 7 кнопок помещаются целиком без обрезания и прокрутки, сохраняя симметрию боковых кнопок
+    val padH = if (count >= 6) 2.dp else 4.dp
+    val gapDp = if (count >= 6) 0.dp else 2.dp
+    val avail = (maxWidth - padH * 2 - gapDp * (count - 1)).coerceAtLeast(0.dp)
+    val btnW = if (count <= 7) (avail / count).coerceIn(30.dp, 40.dp) else (avail / 7).coerceIn(32.dp, 40.dp)
+    val iconSize = if (btnW < 35.dp) 18.dp else 20.dp
+    val step = with(LocalDensity.current) { (btnW + gapDp).toPx() }
+    val gapPx = with(LocalDensity.current) { gapDp.toPx() }
     Row(
         // кнопок мало — они стоят по центру; много — ряд прокручивается
-        modifier = Modifier.fillMaxHeight().horizontalScroll(rememberScrollState()).widthIn(min = minWidth).padding(horizontal = 4.dp)
-            .pointerInput(ids, toolbarLayout) {
+        modifier = Modifier.fillMaxHeight().horizontalScroll(rememberScrollState()).widthIn(min = minWidth).padding(horizontal = padH)
+            .pointerInput(ids, toolbarLayout, step) {
                 if (toolbarLayout != null) return@pointerInput
                 detectDragGesturesAfterLongPress(
                     onDragStart = start@{ at ->
@@ -802,7 +848,7 @@ internal fun ToolbarPill(state: KeyboardState, actions: KeyboardActions, setting
                     }
                 )
             },
-        horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterHorizontally),
+        horizontalArrangement = Arrangement.spacedBy(gapDp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically
     ) {
         for (id in order) {
@@ -832,7 +878,7 @@ internal fun ToolbarPill(state: KeyboardState, actions: KeyboardActions, setting
                             }
                         }
                 ) {
-                    ToolButton(def, selected || isDrag, palette, fg) { click(id) }
+                    ToolButton(def, selected || isDrag, palette, fg, btnW, iconSize) { click(id) }
                 }
             }
         }
@@ -841,17 +887,25 @@ internal fun ToolbarPill(state: KeyboardState, actions: KeyboardActions, setting
 }
 
 @Composable
-internal fun ToolButton(def: ToolDef, selected: Boolean, palette: KeyPalette, tint: Color, onClick: () -> Unit) {
+internal fun ToolButton(
+    def: ToolDef,
+    selected: Boolean,
+    palette: KeyPalette,
+    tint: Color,
+    width: Dp = 40.dp,
+    iconSize: Dp = 20.dp,
+    onClick: () -> Unit
+) {
     val color by animateColorAsState(if (selected) palette.onAccent else tint, tween(160), label = "toolFg")
     Box(
-        modifier = Modifier.toolHighlight(selected, palette.accent).clickable(onClick = onClick),
+        modifier = Modifier.toolHighlight(selected, palette.accent, width).clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         val slot = def.slot
         when {
-            slot != null && def.icon != null -> SlotIcon(slot, color, 20.dp) { Icon(def.icon, def.title, tint = color, modifier = Modifier.size(20.dp)) }
-            def.spec != null -> SpecIcon(def.spec, color, 20.dp)
-            def.icon != null -> Icon(def.icon, def.title, tint = color, modifier = Modifier.size(20.dp))
+            slot != null && def.icon != null -> SlotIcon(slot, color, iconSize) { Icon(def.icon, def.title, tint = color, modifier = Modifier.size(iconSize)) }
+            def.spec != null -> SpecIcon(def.spec, color, iconSize)
+            def.icon != null -> Icon(def.icon, def.title, tint = color, modifier = Modifier.size(iconSize))
         }
     }
 }
@@ -868,14 +922,14 @@ internal fun ToolIcon(icon: ImageVector, selected: Boolean, palette: KeyPalette,
 }
 
 /**
- * Кнопка панели 40×36 в «таблетке» 44 dp: подсветка выбранной — тоже таблетка с отступом 4 dp, то есть повторяет
+ * Кнопка панели в «таблетке» 44 dp: подсветка выбранной — тоже таблетка с отступом 4 dp, то есть повторяет
  * скругление панели и у краёв не торчит квадратом. Появляется пружинкой из центра, а не скачком.
  */
 @Composable
-private fun Modifier.toolHighlight(selected: Boolean, accent: Color): Modifier {
+private fun Modifier.toolHighlight(selected: Boolean, accent: Color, width: Dp = 40.dp): Modifier {
     val t by animateFloatAsState(if (selected) 1f else 0f, spring(dampingRatio = 0.55f, stiffness = 700f), label = "toolSel")
     return this
-        .size(width = 40.dp, height = 36.dp)
+        .size(width = width, height = 36.dp)
         .clip(CircleShape)
         .drawBehind {
             if (t > 0.01f) {
@@ -910,10 +964,10 @@ private fun chipWeight(chip: SuggestionChipModel): Float =
  * Раньше длинные подсказки просто обрезались.
  */
 @Composable
-private fun FitText(text: String, color: Color, font: FontFamily, maxSize: Float, weight: FontWeight) {
+private fun FitText(text: String, color: Color, font: FontFamily, maxSize: Float, weight: FontWeight, shadow: Shadow? = null) {
     androidx.compose.foundation.text.BasicText(
         text = text,
-        style = androidx.compose.ui.text.TextStyle(color = color, fontFamily = font, fontWeight = weight, fontSize = maxSize.sp),
+        style = androidx.compose.ui.text.TextStyle(color = color, fontFamily = font, fontWeight = weight, fontSize = maxSize.sp, shadow = shadow),
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
         autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 10.sp, maxFontSize = maxSize.sp, stepSize = 0.5.sp)
