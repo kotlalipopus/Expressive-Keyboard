@@ -23,8 +23,8 @@ android {
         applicationId = "com.expressive.keyboard"
         minSdk = 26
         targetSdk = 35
-        versionCode = 43
-        versionName = "11.3.1"
+        versionCode = 44
+        versionName = "11.3.2"
         vectorDrawables {
             useSupportLibrary = true
         }
@@ -96,6 +96,10 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+
+    androidResources {
+        noCompress += listOf("onnx", "bin")
     }
 
     testOptions {
@@ -272,6 +276,9 @@ dependencies {
 
     // ставит baseline-профили Compose при установке: быстрее первый показ клавиатуры и прокрутка
     implementation("androidx.profileinstaller:profileinstaller:1.3.1")
+
+    // Локальный нейросетевой движок ONNX Runtime для T9 (ruBERT-tiny2 INT8: русский + английский)
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
 
     testImplementation("junit:junit:4.13.2")
 }

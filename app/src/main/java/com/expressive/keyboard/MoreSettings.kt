@@ -154,6 +154,18 @@ internal fun MyanmarOrderSection(settings: KeyboardSettings) {
 }
 
 @Composable
+internal fun SinhalaOrderSection(settings: KeyboardSettings) {
+    val context = LocalContext.current
+    SettingsSection("Сингальский") {
+        ToggleItem(
+            Icons.Rounded.Language, "ෙ перед согласной",
+            "Как на машинке Wijesekara: ෙ, потом ව — получится වෙ. Выключите, если набираете согласную первой: тогда ෙ ждёт согласную только в начале слова",
+            settings.sinhalaVisual
+        ) { KeyboardPrefs.edit(context) { putBoolean("sinhala_visual", it) } }
+    }
+}
+
+@Composable
 internal fun LanguagesPage(settings: KeyboardSettings) {
     val context = LocalContext.current
     val cs = MaterialTheme.colorScheme
@@ -216,6 +228,7 @@ internal fun LanguagesPage(settings: KeyboardSettings) {
         }
     }
     if (enabled.any { it.id == "my" }) MyanmarOrderSection(settings)
+    if (enabled.any { it.id == "si" }) SinhalaOrderSection(settings)
     SettingsSection("Добавить язык") {
         GroupItem {
             OutlinedTextField(
@@ -323,6 +336,8 @@ internal fun DefaultSlotIcon(slot: String, tint: Color, size: Dp) {
         "translate" -> Icons.Rounded.Translate
         "gif" -> Icons.Rounded.GifBox
         "clipboard" -> Icons.Rounded.ContentPaste
+        "undo" -> Icons.AutoMirrored.Rounded.Undo
+        "redo" -> Icons.AutoMirrored.Rounded.Redo
         "emoji" -> Icons.Rounded.EmojiEmotions
         "one_handed" -> Icons.Rounded.SwapHoriz
         "incognito" -> Icons.Rounded.VisibilityOff
@@ -530,19 +545,16 @@ internal fun ToolbarPage(settings: KeyboardSettings) {
         "Порядок кнопок на панели инструментов (кнопка с сеткой слева вверху). На самой клавиатуре порядок тоже " +
             "меняется: удерживайте кнопку и перетащите её влево или вправо."
     )
-    SettingsSection("Размер") {
+    SettingsSection("Верхняя панель") {
         SliderItem(
             icon = Icons.Rounded.Height, title = "Толщина верхней панели",
             value = settings.headerHeightDp, range = 40f..60f,
             format = { "${it.roundToInt()} dp" },
             onCommit = { v -> KeyboardPrefs.edit(context) { putFloat("header_height_dp", v) } }
         )
-    }
-    SettingsSection("Кнопка панели") {
         ToggleItem(
             Icons.Rounded.Apps, "Кнопка панели функций",
-            if (!settings.showHeader) "Верхняя панель выключена"
-            else if (settings.toolsButton) "Кнопка с сеткой слева от подсказок"
+            if (settings.toolsButton) "Кнопка с сеткой слева от подсказок"
             else if (settings.showSuggestions) "Скрыта: панель функций появляется, когда поле пустое"
             else "Скрыта: подсказки выключены, поэтому панель функций видна всегда",
             settings.toolsButton

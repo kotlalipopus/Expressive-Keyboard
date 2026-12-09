@@ -189,17 +189,24 @@ object ClipStore {
 
     fun hasPhotoAccess(context: Context): Boolean {
         fun granted(p: String) = androidx.core.content.ContextCompat.checkSelfPermission(context, p) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        // Для автоматического обнаружения новых скриншотов в MediaStore нужен полный доступ READ_MEDIA_IMAGES
+        // (частичный READ_MEDIA_VISUAL_USER_SELECTED на Android 14+ не видит новые скриншоты).
         return if (android.os.Build.VERSION.SDK_INT >= 33) {
-            granted(android.Manifest.permission.READ_MEDIA_IMAGES) ||
-                (android.os.Build.VERSION.SDK_INT >= 34 && granted("android.permission.READ_MEDIA_VISUAL_USER_SELECTED"))
+            granted(android.Manifest.permission.READ_MEDIA_IMAGES)
         } else granted(android.Manifest.permission.READ_EXTERNAL_STORAGE)
     }
 
+    fun hasLimitedPhotoAccess(context: Context): Boolean {
+        if (android.os.Build.VERSION.SDK_INT < 34) return false
+        fun granted(p: String) = androidx.core.content.ContextCompat.checkSelfPermission(context, p) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        return !granted(android.Manifest.permission.READ_MEDIA_IMAGES) && granted("android.permission.READ_MEDIA_VISUAL_USER_SELECTED")
+    }
+
     /** Разрешения для «скриншотов в буфере» — их просит экран настроек. */
-    fun photoPermissions(): Array<String> = when {
-        android.os.Build.VERSION.SDK_INT >= 34 -> arrayOf(android.Manifest.permission.READ_MEDIA_IMAGES, "android.permission.READ_MEDIA_VISUAL_USER_SELECTED")
-        android.os.Build.VERSION.SDK_INT >= 33 -> arrayOf(android.Manifest.permission.READ_MEDIA_IMAGES)
-        else -> arrayOf(android.Manifest.permission.READ_EXTERNAL_STORAGE)
+    fun photoPermissions(): Array<String> = if (android.os.Build.VERSION.SDK_INT >= 33) {
+        arrayOf(android.Manifest.permission.READ_MEDIA_IMAGES)
+    } else {
+        arrayOf(android.Manifest.permission.READ_EXTERNAL_STORAGE)
     }
 
     /**
@@ -268,13 +275,15 @@ object ClipStore {
                     n++
                     val id = c.getLong(0)
                     if (id > maxId) maxId = id
-                    // первый запуск: старые скриншоты не тащим, только запоминаем, докуда видели
-                    if (last < 0 || id <= last) break
+                    val added = c.getLong(3) * 1000L
+                    // первый запуск: старые скриншоты не тащим, но совсем свежий (за последнюю минуту) подхватываем сразу
+                    if (last < 0) {
+                        if (System.currentTimeMillis() - added > 60_000L) break
+                    } else if (id <= last) break
                     val name = c.getString(1).orEmpty()
                     val path = c.getString(4).orEmpty()
                     val shot = "screenshot" in path.lowercase() || "screenshot" in name.lowercase() || "скриншот" in path.lowercase()
                     if (!shot) continue
-                    val added = c.getLong(3) * 1000L
                     if (System.currentTimeMillis() - added > 86_400_000L) continue
                     found += Triple(android.content.ContentUris.withAppendedId(images, id), c.getString(2) ?: "image/png", added)
                     if (found.size >= 5) break

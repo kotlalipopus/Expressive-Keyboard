@@ -197,46 +197,102 @@ internal fun SkinMiniPreview(
 ) {
     val shown = remember(skin, settings) { skin?.applyColors(settings) ?: settings }
     val darkPreview = keyboardIsDark(shown)
-    // оборачиваем в ExpressiveTheme(shown), чтобы превью Светлой / Тёмной / AMOLED темы
-    // точно совпадало с реальной клавиатурой (особенно у Material 3 Expressive и Google)
-    ExpressiveTheme(shown) {
+    val lightweightCard = compact && !interactive && !showLabels
+    if (lightweightCard) {
+        SkinMiniPreviewCanvas(skin, shown, settings, darkPreview, modifier, compact, interactive, showHeader, showLabels, clipShape, media)
+    } else {
+        // оборачиваем в ExpressiveTheme(shown), чтобы интерактивное превью точно совпадало с реальной клавиатурой
+        ExpressiveTheme(shown) {
+            SkinMiniPreviewCanvas(skin, shown, settings, darkPreview, modifier, compact, interactive, showHeader, showLabels, clipShape, media)
+        }
+    }
+}
+
+@Composable
+private fun SkinMiniPreviewCanvas(
+    skin: KeyboardSkin?,
+    shown: KeyboardSettings,
+    settings: KeyboardSettings,
+    darkPreview: Boolean,
+    modifier: Modifier,
+    compact: Boolean,
+    interactive: Boolean,
+    showHeader: Boolean,
+    showLabels: Boolean,
+    clipShape: Shape,
+    media: ImageBitmap?
+) {
+    val lightweightCard = compact && !interactive && !showLabels
     val palette = rememberKeyPalette(shown)
     val baseFont = LocalKeyFont.current
     val font = remember(skin, baseFont) { skin?.fontFamily(baseFont) ?: baseFont }
-    val measurer = rememberTextMeasurer(cacheSize = 96)
+    val measurer = if (showLabels) rememberTextMeasurer(cacheSize = 96) else null
     val density = LocalDensity.current
     SideEffect { PatternTiles.density = density.density }
     val rows = remember(compact, I18n.isEnglish, settings, PluginRepository.active, ScriptHost.layoutOverrides) {
         if (compact) compactRows(I18n.isEnglish) else miniRows(settings)
     }
-    var previewSize by remember { mutableStateOf(IntSize.Zero) }
-    val backdrop = remember(skin) { Backdrop() }
-    LaunchedEffect(previewSize, skin, media, palette.background, settings.photoFrame, settings.bgDim, density) {
-        if (skin?.usesGlass == true && previewSize.width > 0 && previewSize.height > 0) {
-            val (bitmap, scale) = withContext(Dispatchers.Default) {
-                renderBackdrop(previewSize.width, previewSize.height, density, skin, palette.background,
-                    media, settings.photoFrame, settings.bgDim)
+    // Предвычисляем стили клавиш вне draw-цикла, чтобы не аллоцировать списки и KeyStyle на каждый кадр прокрутки
+    val resolvedStyles = remember(skin, rows, settings.keyBackground, lightweightCard) {
+        val out = ArrayList<KeyStyle?>(48)
+        for (row in rows) {
+            for (k in row) {
+                if (k.type == KeyType.SPACER) continue
+                val raw = skin?.styleFor(k.type, k.label)
+                val showPlate = settings.keyBackground || k.type == KeyType.ENTER
+                val st0 = if (!showPlate) raw?.withoutPlate() else raw
+                // В компактных карточках галереи отключаем тяжёлый живой LiquidShader (117+ шейдеров при скролле),
+                // сохраняя тонировку, блик, ободок и матовость — карточка рисуется мгновенно и кэшируется в GPU-слой.
+                val st = if (lightweightCard && st0?.glass != null && st0.glass.liquid > 0.01f) {
+                    st0.copy(glass = st0.glass.copy(liquid = 0f))
+                } else st0
+                out += st
             }
-            backdrop.bitmap = bitmap
-            backdrop.scale = scale
+        }
+        out
+    }
+    var previewSize by remember { mutableStateOf(IntSize.Zero) }
+    val backdrop = remember { Backdrop() }
+    val backdropBg = skin?.background
+    val backdropOrbs = skin?.orbs
+    val backdropBlur = skin?.glassBlur
+    val backdropUsesGlass = !lightweightCard && skin?.usesGlass == true
+    if (backdropUsesGlass) {
+        LaunchedEffect(previewSize, backdropUsesGlass, backdropBg, backdropOrbs, backdropBlur, media, palette.background, settings.photoFrame, settings.bgDim, density) {
+            if (skin != null && previewSize.width > 0 && previewSize.height > 0) {
+                val (bitmap, scale) = withContext(Dispatchers.Default) {
+                    renderBackdrop(previewSize.width, previewSize.height, density, skin, palette.background,
+                        media, settings.photoFrame, settings.bgDim)
+                }
+                backdrop.bitmap = bitmap
+                backdrop.scale = scale
+            }
         }
     }
-    val caches = remember(skin) { HashMap<Int, SkinKeyCache>() }
-    val textCache = remember(font, skin, settings.fontWeight, settings.keyLabelScale, density) { HashMap<Long, TextLayoutResult>() }
-    val rects = remember { ArrayList<Pair<Int, Rect>>() }
+    val caches = remember { HashMap<Int, SkinKeyCache>() }
+    val textCache = if (showLabels) remember(font, settings.fontWeight, settings.keyLabelScale, density) { HashMap<Long, TextLayoutResult>() } else null
+    val rects = if (interactive) remember { ArrayList<Pair<Int, Rect>>() } else null
     var pressedIdx by remember { mutableIntStateOf(-1) }
-    val press = remember { Animatable(0f) }
-    val scope = rememberCoroutineScope()
-    val pressAnim = remember(skin, settings.animPress, settings.customAnims) { Anims.forKey(settings, skin?.styleFor(KeyType.CHARACTER, "a")) }
+    val press = if (interactive) remember { Animatable(0f) } else null
+    val scope = if (interactive) rememberCoroutineScope() else null
+    val pressAnim = if (interactive) remember(skin, settings.animPress, settings.customAnims) { Anims.forKey(settings, skin?.styleFor(KeyType.CHARACTER, "a")) } else PressAnim("none", "Нет")
     val accentSpec = remember(settings.shapePreset, settings.waveCount, settings.waveAmplitudePercent, settings.shapeAmount) {
         settings.accentSpec().accent(settings)
     }
     val headerPath = remember { Path() }
     val offscreenPaint = remember { Paint() }
+    val bridgePreview = if (interactive && settings.glassMerge && skin?.usesGlass == true && Build.VERSION.SDK_INT >= 33) {
+        remember { GlassBridgeRenderer() }
+    } else null
     Canvas(
-        modifier.clip(clipShape).onSizeChanged { previewSize = it }
+        modifier
+            .graphicsLayer {
+                if (lightweightCard) compositingStrategy = CompositingStrategy.Offscreen
+            }
+            .clip(clipShape)
+            .then(if (backdropUsesGlass) Modifier.onSizeChanged { previewSize = it } else Modifier)
             .then(
-                if (!interactive) Modifier else Modifier.pointerInput(skin) {
+                if (!interactive || rects == null || press == null || scope == null) Modifier else Modifier.pointerInput(skin) {
                     awaitEachGesture {
                         val down = awaitFirstDown()
                         val hit = rects.firstOrNull { it.second.contains(down.position) } ?: return@awaitEachGesture
@@ -297,17 +353,48 @@ internal fun SkinMiniPreview(
                 else if (pillNeumorph) (skin.chips?.fill?.primary ?: palette.func)
                 else palette.panel.copy(alpha = 0.72f)
             val pillDot = (skin?.chips?.text ?: if (skin == null) palette.onFunc else palette.onLetter).copy(alpha = if (skin?.plainChips == true || pillNeumorph) 0.55f else 0.28f)
+            val headerOutline = if (skin?.usesGlass == true) glassOutline(palette.background) else palette.outline
+            val btnExplicitZero = btnStyle?.borderWidth != null && btnStyle.borderWidth <= 0.001f
+            val userBtnBorder = if (btnExplicitZero) null else (btnBorder ?: headerOutline.takeIf { settings.showKeyBorders })
+            val btnBorderStroke = Stroke(
+                width = if (btnExplicitZero) 0f else ((btnStyle?.borderWidth ?: 1f) * scale).coerceAtLeast(0.75f).dp.toPx(),
+                join = StrokeJoin.Round
+            )
             fun drawHeaderBtn(cx: Float) {
                 if (skin == null) {
                     buildWavyPath(accentSpec, cx, cy, badgeR, headerPath)
                     drawPath(headerPath, palette.accent)
+                    if (settings.showKeyBorders) {
+                        drawPath(
+                            headerPath,
+                            headerOutline,
+                            style = Stroke((0.8f * scale).coerceAtLeast(0.6f) * density.density, join = StrokeJoin.Round)
+                        )
+                    }
+                } else if (accentSpec.profile != ShapeProfile.CIRCLE &&
+                    (btnStyle == null || btnStyle.shape == null || btnStyle.shape == SkinShape.PILL || btnStyle.shape == SkinShape.WAVY)
+                ) {
+                    if (btnNeumorph) {
+                        val off = (1.6f * scale).dp.toPx()
+                        val dCol = btnStyle?.shadowColor ?: if (darkPreview) Color(0xCC15181F) else Color(0x88B2B9C5)
+                        val lCol = if (darkPreview) Color(0x784A5366) else Color(0xE0FFFFFF)
+                        buildWavyPath(accentSpec, cx + off, cy + off, badgeR, headerPath)
+                        drawPath(headerPath, dCol.copy(alpha = dCol.alpha * 0.65f))
+                        buildWavyPath(accentSpec, cx - off, cy - off, badgeR, headerPath)
+                        drawPath(headerPath, lCol.copy(alpha = lCol.alpha * 0.75f))
+                    }
+                    buildWavyPath(accentSpec, cx, cy, badgeR, headerPath)
+                    drawPath(headerPath, btnFill)
+                    if (userBtnBorder != null) {
+                        drawPath(headerPath, userBtnBorder, style = btnBorderStroke)
+                    }
                 } else if (btnRectCorner != null) {
                     val tl = Offset(cx - badgeR, cy - badgeR)
                     val sz = Size(badgeR * 2f, badgeR * 2f)
                     val cr = CornerRadius(btnRectCorner, btnRectCorner)
                     drawRoundRect(btnFill, tl, sz, cr)
-                    if (btnBorder != null) {
-                        drawRoundRect(btnBorder, tl, sz, cr, style = Stroke(((btnStyle?.borderWidth ?: 1f) * scale).coerceAtLeast(0.75f).dp.toPx()))
+                    if (userBtnBorder != null) {
+                        drawRoundRect(userBtnBorder, tl, sz, cr, style = btnBorderStroke)
                     }
                 } else {
                     if (btnNeumorph) {
@@ -318,8 +405,8 @@ internal fun SkinMiniPreview(
                         drawCircle(lCol.copy(alpha = lCol.alpha * 0.75f), badgeR, Offset(cx - off, cy - off))
                     }
                     drawCircle(btnFill, badgeR, Offset(cx, cy))
-                    if (btnBorder != null) {
-                        drawCircle(btnBorder, badgeR, Offset(cx, cy), style = Stroke(((btnStyle?.borderWidth ?: 1f) * scale).coerceAtLeast(0.75f).dp.toPx()))
+                    if (userBtnBorder != null) {
+                        drawCircle(userBtnBorder, badgeR, Offset(cx, cy), style = btnBorderStroke)
                     }
                 }
             }
@@ -397,7 +484,31 @@ internal fun SkinMiniPreview(
         val availH = (size.height - keysTop - padY).coerceAtLeast(1f)
         val rowH = (availH - rowGap * (rows.size - 1)) / rows.size
         val corner = settings.cornerRadiusDp.dp.toPx() * scale
-        rects.clear()
+        val pressVal = press?.value ?: 0f
+        if (Build.VERSION.SDK_INT >= 33 && bridgePreview != null && pressVal > 0.24f && settings.keyBackground) {
+            val shapes = ArrayList<GlassMergeShape>()
+            var j = 0
+            rows.forEachIndexed { ri, row ->
+                val unit = (size.width - padX * 2 - gap * (row.size - 1)) / row.sumOf { it.w.toDouble() }.toFloat()
+                var left = padX
+                val top = keysTop + ri * (rowH + rowGap)
+                for (k in row) {
+                    val w = unit * k.w
+                    if (k.type != KeyType.SPACER) {
+                        val st = resolvedStyles.getOrNull(j)
+                        if (st?.material == SkinMaterial.GLASS) {
+                            val rect = skinKeyRect(Size(w, rowH), st, density.density).translate(Offset(left, top))
+                            if (rect.minDimension > 1f) shapes += GlassMergeShape(rect, st, k.type, settings.cornerRadiusDp * scale, if (j == pressedIdx) pressVal else 0f)
+                        }
+                        j++
+                    }
+                    left += w + gap
+                }
+            }
+            bridgePreview.draw(this, shapes, palette.background)
+        }
+        rects?.clear()
+        val outline = if (skin?.usesGlass == true) glassOutline(palette.background) else palette.outline
         var idx = 0
         rows.forEachIndexed { ri, row ->
             val total = row.sumOf { it.w.toDouble() }.toFloat()
@@ -412,41 +523,45 @@ internal fun SkinMiniPreview(
                 }
                 val i = idx++
                 val rect = Rect(x, y, x + w, y + rowH)
-                rects += i to rect
+                if (rects != null) rects += i to rect
                 x += w + gap
-                val p = if (i == pressedIdx) press.value.coerceIn(0f, 1f) else 0f
-                val a = if (i == pressedIdx) press.value else 0f
-                val stRaw = skin?.styleFor(k.type, k.label)
-                val st = if (!settings.keyBackground && k.type == KeyType.CHARACTER && p < 0.01f) stRaw?.withoutPlate() else stRaw
-                val colors = keyColors(k.type, ShiftState.OFF, palette)
+                val p = if (i == pressedIdx) pressVal.coerceIn(0f, 1f) else 0f
+                val a = if (i == pressedIdx) pressVal else 0f
+                val st = resolvedStyles.getOrNull(i)
+                val showPlate = settings.keyBackground || k.type == KeyType.ENTER
+                val colors0 = keyColors(k.type, ShiftState.OFF, palette)
+                val colors = if (showPlate) colors0 else colors0.copy(bg = Color.Transparent)
                 val cache = caches.getOrPut(i) { SkinKeyCache() }
-                val center = rect.center
-                withTransform({
-                    val k2 = a * settings.pressAnimation
-                    scale(1f + (pressAnim.scaleX - 1f) * k2, 1f + (pressAnim.scaleY - 1f) * k2, center)
-                    translate(0f, pressAnim.lift * density.density * scale * k2)
-                    rotate(pressAnim.rotate * k2, center)
-                }) {
+                val drawOneKey: DrawScope.() -> Unit = {
                     inset(rect.left, rect.top, size.width - rect.right, size.height - rect.bottom) {
                         val m = min(this.size.width, this.size.height)
                         val fr = shapeFractions(k.type)
                         var rest = fr.first * m
                         if (k.type == KeyType.CHARACTER) rest = min(rest, corner)
-                        val showPlate = settings.keyBackground || k.type != KeyType.CHARACTER || p > 0.01f
                         if (st != null) {
-                            drawSkinKey(st, colors, p, rest, fr.second * m, cache, backdrop, canvasDark = darkPreview) { rect.topLeft }
-                        } else if (showPlate) {
+                            val stScaled = if (scale < 0.98f) st.copy(
+                                radius = st.radius?.times(scale),
+                                pressedRadius = st.pressedRadius?.times(scale),
+                                radiusTL = st.radiusTL?.times(scale),
+                                radiusTR = st.radiusTR?.times(scale),
+                                radiusBL = st.radiusBL?.times(scale),
+                                radiusBR = st.radiusBR?.times(scale)
+                            ) else st
+                            drawSkinKey(stScaled, colors, p, rest, fr.second * m, cache, if (backdropUsesGlass) backdrop else null, canvasDark = darkPreview,
+                                userOutline = outline.takeIf { settings.showKeyBorders },
+                                mergeStrength = if (bridgePreview != null) p else 0f) { rect.topLeft }
+                        } else {
                             val r = rest + (fr.second * m - rest) * p
                             drawRoundRect(lerp(colors.bg, colors.activeBg, p), cornerRadius = CornerRadius(r, r))
                             if (settings.showKeyBorders) {
                                 drawRoundRect(
-                                    palette.outline.copy(alpha = 0.65f),
+                                    outline,
                                     cornerRadius = CornerRadius(r, r),
-                                    style = Stroke((0.8f * scale).coerceAtLeast(0.6f) * density.density)
+                                    style = Stroke((0.8f * scale).coerceAtLeast(0.6f) * density.density, join = StrokeJoin.Round)
                                 )
                             }
                         }
-                        if (showLabels) {
+                        if (showLabels && measurer != null && textCache != null) {
                             val fg = pressedLabelColor(st, colors, p > 0.5f)
                             val customLabel = st?.label?.takeIf { k.type != KeyType.CHARACTER }
                             val glyph: Glyph? = if (customLabel != null) null else when (k.type) {
@@ -530,12 +645,22 @@ internal fun SkinMiniPreview(
                         }
                     }
                 }
+                if (a != 0f) {
+                    val center = rect.center
+                    val k2 = if (bridgePreview != null && st?.material == SkinMaterial.GLASS) 0f else a * settings.pressAnimation
+                    withTransform({
+                        scale(1f + (pressAnim.scaleX - 1f) * k2, 1f + (pressAnim.scaleY - 1f) * k2, center)
+                        translate(0f, pressAnim.lift * density.density * scale * k2)
+                        rotate(pressAnim.rotate * k2, center)
+                    }, drawOneKey)
+                } else {
+                    drawOneKey()
+                }
             }
         }
         skin?.edge?.let { edge ->
             drawTopEdge(edge, (skin.corner ?: 16f).coerceAtMost(20f).dp.toPx())
         }
-    }
     }
 }
 
@@ -631,7 +756,7 @@ private fun ThemeCard(
 
 /** Оформление темы для предпросмотра — с её настройками и акцентом, как на клавиатуре. */
 private fun previewSkin(p: KeyboardPlugin?, settings: KeyboardSettings, dark: Boolean): KeyboardSkin? =
-    if (p == null) null else runCatching { ThemeOptions.build(p, p.skin ?: return null, ThemeOptions.values(settings, p.id), settings, dark) }.getOrNull()
+    ThemeOptions.withLiquidEffect(p?.let { ThemeOptions.resolve(it, settings, dark) }, settings)
 
 @Composable
 internal fun ThemesPage(settings: KeyboardSettings, onNavigate: (SettingsPage) -> Unit) {
@@ -649,6 +774,57 @@ internal fun ThemesPage(settings: KeyboardSettings, onNavigate: (SettingsPage) -
                 if (p.skin != null) ThemeEditor.apply(context, p.id)
                 Toast.makeText(context, tr("Тема «{0}» установлена", tr(p.name)), Toast.LENGTH_SHORT).show()
             }.onFailure { Toast.makeText(context, tr("Ошибка: {0}", it.message), Toast.LENGTH_LONG).show() }
+        }
+    }
+
+    val current = PluginRepository.skinPlugin(settings)
+    val currentPalette = rememberKeyPalette(settings)
+    val openCreateTheme = {
+        ThemeStudio.start(ThemeEditor.draftFrom(current, settings, currentPalette, dark), ThemeEditor.copyOptions(current, settings), initialDark = dark)
+        onNavigate(SettingsPage.THEME_EDITOR)
+    }
+    Surface(
+        onClick = openCreateTheme,
+        shape = CircleShape,
+        color = cs.primaryContainer,
+        contentColor = cs.onPrimaryContainer,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 22.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text(
+                    text = tr("Создать свою тему"),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = cs.onPrimaryContainer,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = tr("Настройте цвета, стекло, шрифт и формы"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onPrimaryContainer.copy(alpha = 0.78f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Button(
+                onClick = openCreateTheme,
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = cs.primary,
+                    contentColor = cs.onPrimary
+                ),
+                contentPadding = PaddingValues(horizontal = 22.dp, vertical = 12.dp)
+            ) {
+                Text(tr("Создать"), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+            }
         }
     }
 
@@ -698,17 +874,27 @@ internal fun ThemesPage(settings: KeyboardSettings, onNavigate: (SettingsPage) -
     }
 
     // настройки выбранной темы
-    val current = PluginRepository.skinPlugin(settings)
-    val currentPalette = rememberKeyPalette(settings)
+    if (Build.VERSION.SDK_INT >= 33) SettingsSection("Жидкое стекло") {
+        ToggleItem(
+            Icons.Rounded.BlurOn, "Жидкое стекло на любой теме",
+            "Клавиши — стеклянные линзы: гнут и размазывают фон, с объёмными бликами. Размытие приложения под клавиатурой включается само",
+            settings.liquidGlass
+        ) { KeyboardPrefs.edit(context) { putBoolean("liquid_glass", it) } }
+        ToggleItem(
+            Icons.Rounded.BlurOn, "Слияние клавиш",
+            "Нажатая стеклянная клавиша сливается с соседними, как капли",
+            settings.glassMerge
+        ) { KeyboardPrefs.edit(context) { putBoolean("glass_merge", it) } }
+    }
     if (current?.skin != null) ThemeOptionsSections(current, settings, dark)
 
     SettingsSection("Свои темы") {
         ActionItem(Icons.Rounded.Brush, "Создать тему на основе текущей", "Меняйте всё: фон, каждую группу клавиш, форму, тени, шрифт, подсказки", onClick = {
-            ThemeEditor.start(ThemeEditor.draftFrom(current, settings, currentPalette, dark), ThemeEditor.copyOptions(current, settings))
+            ThemeStudio.start(ThemeEditor.draftFrom(current, settings, currentPalette, dark), ThemeEditor.copyOptions(current, settings), initialDark = dark)
             onNavigate(SettingsPage.THEME_EDITOR)
         })
         ActionItem(Icons.Rounded.AddCircleOutline, "Создать тему с нуля", "Простая светлая и тёмная основа", onClick = {
-            ThemeEditor.start(ThemeEditor.blank())
+            ThemeStudio.start(ThemeEditor.blank(), initialDark = dark)
             onNavigate(SettingsPage.THEME_EDITOR)
         })
         ActionItem(Icons.Rounded.FileOpen, "Импорт темы", "Файл .json, которым с вами поделились", onClick = {
@@ -720,7 +906,7 @@ internal fun ThemesPage(settings: KeyboardSettings, onNavigate: (SettingsPage) -
             }, trailing = {
                 Row {
                     IconButton(onClick = {
-                        ThemeEditor.start(ThemeEditor.load(context, p) ?: return@IconButton)
+                        ThemeStudio.start(ThemeEditor.load(context, p) ?: return@IconButton, initialDark = dark)
                         onNavigate(SettingsPage.THEME_EDITOR)
                     }) { Icon(Icons.Rounded.Edit, tr("Изменить")) }
                     IconButton(onClick = { ThemeEditor.share(context, p) }) { Icon(Icons.Rounded.Share, tr("Поделиться")) }
@@ -752,13 +938,25 @@ internal fun ThemesPage(settings: KeyboardSettings, onNavigate: (SettingsPage) -
 private fun ThemeOptionsSections(plugin: KeyboardPlugin, settings: KeyboardSettings, dark: Boolean) {
     val context = LocalContext.current
     val values = ThemeOptions.values(settings, plugin.id)
-    val declared = remember(plugin) { ThemeOptions.declared(plugin.skinJson) }
-    val common = remember(plugin) { ThemeOptions.common(plugin.skin!!) }
+    val legacy = ThemeOptions.isLegacy(plugin, values)
+    val source = ThemeOptions.source(plugin, values)
+    val declared = remember(source) { ThemeOptions.declared(source) }
+    val declaredValues = ThemeOptions.declaredValues(plugin, values)
     // ползунок двигают — предпросмотр меняется сразу, в настройки значение пишется при отпускании
-    var dragging by remember { mutableStateOf<Pair<String, Float>?>(null) }
+    var dragging by remember(plugin.id, legacy) { mutableStateOf<Pair<String, Float>?>(null) }
     val live = dragging?.let { values + (it.first to it.second) } ?: values
-    val skin = remember(plugin, live, settings.userAccent, settings.colorAccentText, settings.keyOpacity, dark) {
-        runCatching { ThemeOptions.build(plugin, plugin.skin!!, live, settings, dark) }.getOrNull()
+    val skin = remember(
+        plugin, live, settings.userAccent, settings.colorAccentText, settings.keyOpacity,
+        settings.fontStyleExplicit, settings.liquidGlass, settings.cornerRadiusUser, settings.cornerRadiusDp,
+        settings.colorBackground, settings.colorKey, settings.colorKeyText, settings.colorFunc, settings.colorFuncText, dark
+    ) {
+        ThemeOptions.withLiquidEffect(runCatching { ThemeOptions.build(plugin, plugin.skin!!, live, settings, dark) }.getOrNull(), settings)
+    }
+    val forceGlass = settings.liquidGlass && Build.VERSION.SDK_INT >= 33
+    val common = remember(plugin, source, legacy, values, dark, forceGlass) {
+        val patched = runCatching { ThemeOptions.build(plugin, plugin.skin!!, values, settings, dark) }.getOrNull()
+            ?: (if (legacy && source != null) SkinParser.parse(JSONObject(source)) else plugin.skin!!).forMode(dark)
+        ThemeOptions.common(patched, forceGlass = forceGlass)
     }
     if (settings.showKeyboardPreview) {
         Surface(
@@ -776,13 +974,17 @@ private fun ThemeOptionsSections(plugin: KeyboardPlugin, settings: KeyboardSetti
                     .padding(8.dp),
                 interactive = true,
                 showHeader = settings.showHeader,
-                showLabels = false,
+                showLabels = true,
                 clipShape = RoundedCornerShape(18.dp)
             )
         }
     }
     SettingsSection(tr("Настройки темы «{0}»", tr(plugin.name))) {
-        declared.forEach { OptionItem(plugin.id, it, values, settings) { id, v -> dragging = id to v } }
+        if (plugin.legacySkinJson != null) OptionItem(plugin.id, ThemeOptions.glassVersion, values, settings) { _, _ -> }
+        declared.forEach { option ->
+            val key = if (legacy) "legacy.${option.id}" else option.id
+            OptionItem(plugin.id, option, declaredValues, settings, optionKey = key) { id, v -> dragging = id to v }
+        }
         if (declared.isEmpty()) {
             GroupItem {
                 Text(
@@ -800,7 +1002,7 @@ private fun ThemeOptionsSections(plugin: KeyboardPlugin, settings: KeyboardSetti
 }
 
 @Composable
-private fun OptionItem(skinId: String, opt: SkinOption, values: Map<String, Any>, settings: KeyboardSettings, onDrag: (String, Float) -> Unit) {
+private fun OptionItem(skinId: String, opt: SkinOption, values: Map<String, Any>, settings: KeyboardSettings, optionKey: String = opt.id, onDrag: (String, Float) -> Unit) {
     val context = LocalContext.current
     val v = ThemeOptions.valueOf(opt, values)
     when (opt.type) {
@@ -808,14 +1010,14 @@ private fun OptionItem(skinId: String, opt: SkinOption, values: Map<String, Any>
             icon = Icons.Rounded.Tune, title = opt.title,
             value = (v as? Number)?.toFloat() ?: 1f, range = opt.min..opt.max,
             format = { ThemeOptions.format(opt, it) },
-            onCommit = { ThemeOptions.set(context, settings, skinId, opt.id, it.toDouble()) },
-            onDrag = { onDrag(opt.id, it) }
+            onCommit = { ThemeOptions.set(context, settings, skinId, optionKey, it.toDouble()) },
+            onDrag = { onDrag(optionKey, it) }
         )
         OptionType.TOGGLE -> ToggleItem(Icons.Rounded.ToggleOn, opt.title, null, v == true || v.toString() == "true") {
-            ThemeOptions.set(context, settings, skinId, opt.id, it)
+            ThemeOptions.set(context, settings, skinId, optionKey, it)
         }
         OptionType.CHOICE -> ChoiceItem(Icons.Rounded.Style, opt.title, null, opt.choices.map { it.id to it.title }, v.toString()) {
-            ThemeOptions.set(context, settings, skinId, opt.id, it)
+            ThemeOptions.set(context, settings, skinId, optionKey, it)
         }
     }
 }
@@ -915,10 +1117,12 @@ object ThemeEditor {
                 keys.put("enter", JSONObject().put("background", colorString(palette.accent.toArgb())).put("text", colorString(palette.onAccent.toArgb())))
             }
         }
-        var skin = JSONObject(p.skinJson)
-        val values = ThemeOptions.values(settings, p.id)
-        for (opt in ThemeOptions.declared(p.skinJson)) {
-            val v = values[opt.id] ?: opt.default
+        val saved = ThemeOptions.values(settings, p.id)
+        val source = ThemeOptions.source(p, saved) ?: p.skinJson
+        var skin = JSONObject(source)
+        val values = ThemeOptions.declaredValues(p, saved)
+        for (opt in ThemeOptions.declared(source)) {
+            val v = ThemeOptions.valueOf(opt, values)
             val patch = when (opt.type) {
                 OptionType.CHOICE -> opt.choices.firstOrNull { it.id == v.toString() }?.patch
                 OptionType.TOGGLE -> if (v == true || v.toString() == "true") opt.on else opt.off
@@ -944,6 +1148,13 @@ object ThemeEditor {
             .put("version", "1.0").put("author", "").put("description", p.description)
             .put("icon", p.icon.takeIf { !it.startsWith("data:") } ?: "🎨")
             .put("skin", skin)
+            .apply {
+                if (p.files.isNotEmpty()) {
+                    val filesObj = JSONObject()
+                    p.files.forEach { (k, v) -> filesObj.put(k, v) }
+                    put("files", filesObj)
+                }
+            }
     }
 
     fun copyOptions(p: KeyboardPlugin?, settings: KeyboardSettings): Map<String, Any> {
@@ -957,14 +1168,49 @@ object ThemeEditor {
 
     fun apply(context: Context, id: String) {
         if (!PluginRepository.isEnabled(id)) PluginRepository.setEnabled(context, id, true)
+        val plugin = PluginRepository.plugins.firstOrNull { it.id == id }
+        val skin = plugin?.skin
+        val clearedSkinOptions = runCatching {
+            val raw = KeyboardPrefs.prefs(context).getString(ThemeOptions.PREF, "").orEmpty()
+            val o = JSONObject(raw.ifBlank { "{}" })
+            val inner = o.optJSONObject(id)
+            if (inner != null && inner.has("font")) {
+                inner.remove("font")
+                if (inner.length() == 0) o.remove(id) else o.put(id, inner)
+                o.toString()
+            } else null
+        }.getOrNull()
         KeyboardPrefs.edit(context) {
             putString("skin_plugin", id)
             putString("design_style", "CUSTOM")
+            putBoolean("font_style_user", false)
+            putBoolean("corner_radius_user", false)
+            if (skin?.font != null) {
+                ThemeOptions.skinFontToPref(skin.font)?.let { putString("font_style", it) }
+            }
+            val buttons = skin?.buttons
+            val preset = if (buttons?.shape == SkinShape.WAVY && buttons.shapePreset != null) {
+                ExpressiveShapePreset.entries.firstOrNull {
+                    it.id.equals(buttons.shapePreset, ignoreCase = true) ||
+                        it.name.equals(buttons.shapePreset, ignoreCase = true)
+                }
+            } else null
+            if (preset != null) {
+                putString("accent_shape_preset", preset.id)
+                putInt("wave_count", buttons?.waveCount ?: preset.defaultWaves)
+                putFloat("wave_amplitude_percent", ((buttons?.waveAmplitude ?: (preset.defaultAmplitude / 100f)) * 100f))
+            } else {
+                putString("accent_shape_preset", ExpressiveShapePreset.CIRCLE.id)
+            }
+            skin?.styles?.get("*")?.radius?.let { putFloat("corner_radius_dp", it.coerceIn(6f, 30f)) }
+            if (clearedSkinOptions != null) putString(ThemeOptions.PREF, clearedSkinOptions)
             remove("color_background")
             remove("color_key")
             remove("color_key_text")
             remove("color_func")
             remove("color_func_text")
+            remove("color_accent")
+            remove("color_accent_text")
         }
     }
 
@@ -1024,405 +1270,13 @@ object ThemeEditor {
     }
 }
 
-private val GROUPS = listOf(
-    "*" to "Все клавиши", "letter" to "Буквы", "digit" to "Цифры", "func" to "Служебные", "shift" to "Shift",
-    "backspace" to "Стереть", "mode" to "?123", "globe" to "Язык", "emoji" to "Эмодзи", "space" to "Пробел", "enter" to "Enter"
-)
-
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ThemeEditorPage(settings: KeyboardSettings, onNavigate: (SettingsPage) -> Unit) {
-    val context = LocalContext.current
-    val cs = MaterialTheme.colorScheme
-    val json = ThemeEditor.json
-    if (json.isEmpty()) {
-        Text(tr("Откройте редактор из раздела «Темы»"), color = cs.onSurfaceVariant)
-        return
-    }
-    val root = remember(json) { ThemeEditor.root() }
-    val skin = remember(json, ThemeEditor.editDark, settings) { ThemeEditor.preview(settings) }
-    val error = remember(json) { ThemeEditor.error() }
-    var keyInput by remember { mutableStateOf(false) }
-    var section by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("base") }
-
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(24.dp),
-        color = cs.surfaceBright,
-        border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.28f))
-    ) {
-        Column {
-            SkinMiniPreview(
-                skin = skin,
-                settings = settings,
-                modifier = Modifier.fillMaxWidth().height(if (settings.showHeader) 196.dp else 168.dp),
-                interactive = true,
-                showHeader = settings.showHeader,
-                showLabels = false,
-                clipShape = RectangleShape
-            )
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (error != null) Text(error, color = cs.error, style = MaterialTheme.typography.bodySmall)
-                ButtonGroup(listOf("light" to "Светлая", "dark" to "Тёмная"), if (ThemeEditor.editDark) "dark" else "light") {
-                    ThemeEditor.editDark = it == "dark"
-                }
-                Text(
-                    tr(if (ThemeEditor.editDark) "Правки тёмной версии ложатся поверх светлой: что не задано, берётся из светлой." else "Светлая версия — основа темы."),
-                    style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant
-                )
-            }
-        }
-    }
-    Button(
-        onClick = {
-            ThemeEditor.save(context)
-                .onSuccess {
-                    Toast.makeText(context, tr("Тема «{0}» сохранена и применена", it.name), Toast.LENGTH_SHORT).show()
-                    onNavigate(SettingsPage.THEMES)
-                }
-                .onFailure { Toast.makeText(context, tr("Ошибка: {0}", it.message), Toast.LENGTH_LONG).show() }
-        }, enabled = error == null, modifier = Modifier.fillMaxWidth()
-    ) { Text(tr("Сохранить и применить")) }
-    ButtonGroup(listOf("base" to "Основное", "colors" to "Фон", "keys" to "Клавиши", "panels" to "Панели"), section) { section = it }
-    if (section == "base") SettingsSection("Основное") {
-        GroupItem {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = root.optString("name"), onValueChange = { v -> ThemeEditor.update { it.put("name", v.take(40)) } },
-                    label = { Text(tr("Название")) }, singleLine = true, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = root.optString("icon"), onValueChange = { v -> ThemeEditor.update { it.put("icon", v.take(4)) } },
-                    label = { Text(tr("Значок (эмодзи)")) }, singleLine = true, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()
-                )
-            }
-        }
-        EChoice(listOf("keyboard"), "font", "Шрифт", listOf("" to "Из настроек", "sans" to "Системный", "inter" to "Inter", "geist" to "Geist", "pixel" to "Пиксели", "tektur" to "Tektur", "nothing" to "Matrix", "nothing_sc" to "Matrix SC", "mono" to "Моно", "serif" to "Serif", "cursive" to "Курсив"))
-        ESlider(listOf("keyboard"), "corner", "Скругление углов клавиатуры", 0f..48f, "dp")
-        EColor(listOf("keyboard"), "trail", "След свайп-набора")
-        EColor(listOf("keyboard"), "edge", "Контур по верхнему краю")
-    }
-    if (section == "colors") SettingsSection("Фон") {
-        EFill(listOf("keyboard"), "background", "Фон клавиатуры")
-        EToggleNum(listOf("keyboard"), "windowBlur", "Размытие приложения под клавиатурой", 32.0)
-        if (ThemeEditor.effective(listOf("keyboard"), "windowBlur") != null) {
-            ESlider(listOf("keyboard"), "windowBlur", "Сила размытия", 4f..140f, "dp")
-            EColor(listOf("keyboard"), "blurTint", "Дымка поверх размытия")
-        }
-    }
-    if (section == "colors") SettingsSection("Цвета темы") {
-        listOf(
-            "background" to "Фон (для панелей)", "key" to "Клавиши", "keyText" to "Текст клавиш", "func" to "Служебные клавиши",
-            "funcText" to "Текст служебных", "accent" to "Акцент", "accentText" to "Текст на акценте"
-        ).forEach { (k, t) -> EColor(listOf("colors"), k, t) }
-    }
-    if (section == "keys") SettingsSection("Клавиши") {
-        GroupItem {
-            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(tr("Что настраиваем: сначала «Все клавиши», потом отличия групп"), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    val light = ThemeEditor.target(root, listOf("keys"), false, dark = false)
-                    val dark = ThemeEditor.target(root, listOf("keys"), false, dark = true)
-                    val own = listOfNotNull(light, dark).flatMap {
-                        it.keys().asSequence().filter { key -> key.startsWith("key:") }.toList()
-                    }.distinct()
-                    (GROUPS + own.map { it to it.removePrefix("key:") }).forEach { (id, title) ->
-                        FilterChip(selected = ThemeEditor.group == id, onClick = { ThemeEditor.group = id }, label = { Text(tr(title)) })
-                    }
-                    AssistChip(onClick = { keyInput = true }, label = { Text(tr("Одна клавиша…")) }, leadingIcon = { Icon(Icons.Rounded.Add, null, Modifier.size(18.dp)) })
-                }
-            }
-        }
-        StyleEditor(listOf("keys", ThemeEditor.group), full = true)
-    }
-    if (section == "panels") {
-        SettingsSection("Подсказка над клавишей") { StyleEditor(listOf("popup"), full = false) }
-        SettingsSection("Подсказки слов") { StyleEditor(listOf("chips"), full = false) }
-        SettingsSection("Круглые кнопки сверху") { StyleEditor(listOf("buttons"), full = false) }
-        SettingsSection("Панели (эмодзи, буфер, переводчик)") { StyleEditor(listOf("panel"), full = false) }
-    }
-    SettingsSection(null) {
-        GroupItem {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { ThemeEditor.shareText(context, root.toString(2), root.optString("name")) }, modifier = Modifier.fillMaxWidth()) {
-                    Icon(Icons.Rounded.Share, null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(tr("Поделиться файлом темы"))
-                }
-                TextButton(onClick = { onNavigate(SettingsPage.THEMES) }, modifier = Modifier.fillMaxWidth()) { Text(tr("Выйти без сохранения")) }
-            }
-        }
-    }
-    if (keyInput) {
-        TextInputDialog("Своя клавиша", "", "Буква или символ на клавише, например «я»", onDismiss = { keyInput = false }) { t ->
-            keyInput = false
-            val k = t.trim().lowercase().take(4)
-            if (k.isNotEmpty()) {
-                ThemeEditor.update { o -> ThemeEditor.target(o, listOf("keys", "key:$k"), true) }
-                ThemeEditor.group = "key:$k"
-            }
-        }
-    }
-}
-
-/** Все свойства стиля группы клавиш (или подсказки, кнопок, панели). */
-@Composable
-private fun StyleEditor(path: List<String>, full: Boolean) {
-    val material = (ThemeEditor.get(path, "material") ?: ThemeEditor.inherited(path, "material"))?.toString()
-    EChoice(
-        path, "material", "Материал",
-        listOf("" to "Как у всех", "solid" to "Сплошной", "glass" to "Стекло", "outline" to "Контур", "neumorph" to "Неоморфизм", "bevel" to "Пиксельный", "none" to "Без фона")
+    ThemeStudioScreen(
+        settings = settings,
+        onBack = { onNavigate(SettingsPage.THEMES) },
+        onNavigate = onNavigate
     )
-    EFill(path, "background", "Заливка")
-    if (path.first() != "panel") EFill(path, "pressedBackground", "Заливка при нажатии")
-    EColor(path, "text", "Цвет текста")
-    if (full || path.first() == "popup") EColor(path, "pressedText", "Текст при нажатии")
-    EColor(path, "border", "Цвет контура")
-    ESlider(path, "borderWidth", "Толщина контура", 0f..6f, "dp1")
-    EChoice(path, "borderStyle", "Вид контура", listOf("" to "Как у всех", "solid" to "Сплошной", "dots" to "Точки", "dashed" to "Пунктир"))
-    ESlider(path, "radius", "Скругление", 0f..40f, "dp")
-    if (full) {
-        ESlider(path, "pressedRadius", "Скругление при нажатии", 0f..40f, "dp")
-        EChoice(path, "shape", "Форма", listOf("" to "Как у всех", "rounded" to "Скруглённая", "pill" to "Капсула", "cut" to "Срезанные углы", "squircle" to "Сквиркл", "wavy" to "Волна"))
-        ESlider(path, "shadow", "Тень", 0f..16f, "dp")
-        ESlider(path, "shadowY", "Сдвиг тени", -8f..8f, "dp")
-        EColor(path, "shadowColor", "Цвет тени")
-        EColor(path, "glow", "Свечение")
-        EColor(path, "textGlow", "Свечение текста")
-        EColor(path, "textShadow", "Тень букв (без размытия)")
-        ESlider(path, "fontScale", "Размер букв", 0.5f..1.6f, "x")
-        ESlider(path, "fontWeight", "Толщина букв", 100f..900f, "int", steps = 7)
-        EToggle(path, "italic", "Курсив")
-        EChoice(path, "labelEffect", "Буквы", listOf("" to "Как у всех", "none" to "Обычные", "dots" to "Из точек"))
-        EText(path, "label", "Своя подпись (служебные клавиши)")
-        EChoice(path, "press", "Анимация нажатия", listOf("" to "Как у всех", "scale" to "Сжатие", "jelly" to "Желе", "bounce" to "Пружина", "sink" to "Вдавливание", "none" to "Нет"))
-        ESlider(path, "pressScale", "Масштаб при нажатии", 0.8f..1.2f, "x")
-        ESlider(path, "inset", "Отступ внутри ячейки", 0f..8f, "dp1")
-        if (material == "bevel") ESlider(path, "bevel", "Объём кромки", 0f..6f, "dp1")
-        EToggle(path, "hideHint", "Скрыть символ-подсказку в углу")
-    }
-    if (material == "glass") {
-        val g = path + "glass"
-        ESlider(g, "frost", "Размытие (матовость)", 0f..1f, "pct")
-        ESlider(g, "grain", "Зерно", 0f..1f, "pct")
-        ESlider(g, "refraction", "Преломление", 0f..1f, "pct")
-        ESlider(g, "highlight", "Блик", 0f..1f, "pct")
-        ESlider(g, "rim", "Ободок", 0f..1f, "pct")
-        ESlider(g, "dispersion", "Радужная кайма", 0f..1f, "pct")
-        ESlider(g, "blur", "Размытие фона под стеклом", 0f..40f, "dp")
-        EColor(g, "tint", "Оттенок стекла")
-    }
-    ActionItem(Icons.Rounded.RestartAlt, "Сбросить эту группу", null, onClick = {
-        ThemeEditor.update { o ->
-            val parent = ThemeEditor.target(o, path.dropLast(1), false)
-            parent?.remove(path.last())
-        }
-    })
 }
-
-// ----------------------------------------------------------------------- поля редактора
 
 private fun colorString(argb: Int): String = String.format("#%08X", argb)
-
-private fun parseColorAny(v: Any?): Int? = (v as? String)?.let { PluginParser.parseColor(it) }
-
-@Composable
-private fun EColor(path: List<String>, field: String, title: String) {
-    var open by remember { mutableStateOf(false) }
-    val own = parseColorAny(ThemeEditor.get(path, field))
-    val inh = parseColorAny(ThemeEditor.inherited(path, field))
-    val cs = MaterialTheme.colorScheme
-    GroupItem(onClick = { open = true }) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            ColorSwatch(own ?: inh)
-            Column(Modifier.weight(1f)) {
-                Text(tr(title), style = MaterialTheme.typography.titleSmall, color = cs.onSurface)
-                Text(
-                    when {
-                        own != null -> colorString(own)
-                        inh != null -> tr("Как в светлой")
-                        else -> tr("Не задан")
-                    },
-                    style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant
-                )
-            }
-            if (own != null) IconButton(onClick = { ThemeEditor.set(path, field, null) }) { Icon(Icons.Rounded.Close, tr("Сбросить")) }
-        }
-    }
-    if (open) {
-        ColorPickerDialog(title, own ?: inh ?: 0xFF4F6BFF.toInt(), allowAuto = true, onDismiss = { open = false }, withAlpha = true, autoLabel = "Не задавать") { c ->
-            ThemeEditor.set(path, field, if (c == 0) null else colorString(c))
-            open = false
-        }
-    }
-}
-
-@Composable
-private fun ColorSwatch(argb: Int?) {
-    val cs = MaterialTheme.colorScheme
-    Box(
-        Modifier.size(36.dp).clip(RoundedCornerShape(12.dp))
-            .background(Brush.linearGradient(listOf(Color(0xFFCCCCCC), Color.White, Color(0xFFCCCCCC))))
-            .background(if (argb != null) Color(argb) else Color.Transparent)
-            .border(1.dp, cs.outlineVariant, RoundedCornerShape(12.dp)),
-        contentAlignment = Alignment.Center
-    ) { if (argb == null) Icon(Icons.Rounded.FormatColorReset, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(18.dp)) }
-}
-
-/** Заливка: цвет, градиент или узор (пиксели, точки, доски). */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun EFill(path: List<String>, field: String, title: String) {
-    val cs = MaterialTheme.colorScheme
-    val own = ThemeEditor.get(path, field)
-    val v = own ?: ThemeEditor.inherited(path, field)
-    val obj = v as? JSONObject
-    val kind = when {
-        v == null -> ""
-        v is String -> "solid"
-        obj?.has("pattern") == true -> "pattern"
-        obj?.has("colors") == true -> "gradient"
-        else -> "solid"
-    }
-    val colors: List<Int> = when {
-        v is String -> listOfNotNull(PluginParser.parseColor(v))
-        obj != null -> obj.optJSONArray("colors")?.let { a -> (0 until a.length()).mapNotNull { PluginParser.parseColor(a.optString(it)) } } ?: emptyList()
-        else -> emptyList()
-    }
-    var picking by remember { mutableStateOf<Int?>(null) }
-    fun write(k: String, cols: List<Int>, extra: (JSONObject) -> Unit = {}) {
-        val value: Any? = when (k) {
-            "" -> null
-            "solid" -> colorString(cols.firstOrNull() ?: 0xFFFFFFFF.toInt())
-            else -> JSONObject().apply {
-                put("colors", JSONArray(cols.map(::colorString)))
-                if (k == "gradient") put("angle", obj?.optDouble("angle", 90.0) ?: 90.0)
-                if (k == "pattern") {
-                    put("pattern", obj?.optString("pattern")?.ifEmpty { null } ?: "pixels")
-                    put("cell", obj?.optDouble("cell", 3.0) ?: 3.0)
-                }
-                extra(this)
-            }
-        }
-        ThemeEditor.set(path, field, value)
-    }
-    GroupItem {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(tr(title), style = MaterialTheme.typography.titleSmall, color = cs.onSurface)
-            ButtonGroup(listOf("" to "Нет", "solid" to "Цвет", "gradient" to "Градиент", "pattern" to "Узор"), kind) { k ->
-                val base = colors.ifEmpty { listOf(0xFFFFFFFF.toInt()) }
-                write(k, if (k == "solid") base.take(1) else if (base.size < 2) base + base.first() else base)
-            }
-            if (own != null && ThemeEditor.editDark) {
-                TextButton(onClick = { ThemeEditor.set(path, field, null) }) { Text(tr("Как в светлой версии")) }
-            }
-            if (kind.isNotEmpty()) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    colors.forEachIndexed { i, c ->
-                        Box(Modifier.clickable { picking = i }) { ColorSwatch(c) }
-                    }
-                    if (kind != "solid" && colors.size < 6) {
-                        Box(Modifier.size(36.dp).clip(RoundedCornerShape(12.dp)).background(cs.secondaryContainer).clickable {
-                            write(kind, colors + (colors.lastOrNull() ?: 0xFFFFFFFF.toInt()))
-                        }, contentAlignment = Alignment.Center) { Icon(Icons.Rounded.Add, null, tint = cs.onSecondaryContainer) }
-                    }
-                    if (kind != "solid" && colors.size > 2) {
-                        Box(Modifier.size(36.dp).clip(RoundedCornerShape(12.dp)).background(cs.secondaryContainer).clickable {
-                            write(kind, colors.dropLast(1))
-                        }, contentAlignment = Alignment.Center) { Icon(Icons.Rounded.Remove, null, tint = cs.onSecondaryContainer) }
-                    }
-                }
-            }
-            if (kind == "gradient") {
-                val angle = obj?.optDouble("angle", 90.0)?.toFloat() ?: 90f
-                Text(tr("Направление") + " · ${angle.roundToInt()}°", style = MaterialTheme.typography.labelLarge, color = cs.onSurfaceVariant)
-                Slider(value = angle, onValueChange = { a -> write(kind, colors) { it.put("angle", a.roundToInt()) } }, valueRange = 0f..360f)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = obj?.optString("type") == "radial", onCheckedChange = { r -> write(kind, colors) { it.put("type", if (r) "radial" else "linear") } })
-                    Text(tr("Из центра"))
-                }
-            }
-            if (kind == "pattern") {
-                val pk = obj?.optString("pattern") ?: "pixels"
-                ButtonGroup(listOf("pixels" to "Пиксели", "planks" to "Доски", "dots" to "Точки"), pk) { k -> write(kind, colors) { it.put("pattern", k) } }
-                val cell = obj?.optDouble("cell", 3.0)?.toFloat() ?: 3f
-                Text(tr("Размер клетки") + " · ${cell.roundToInt()} dp", style = MaterialTheme.typography.labelLarge, color = cs.onSurfaceVariant)
-                Slider(value = cell, onValueChange = { c -> write(kind, colors) { it.put("cell", c.roundToInt()) } }, valueRange = 1f..16f)
-            }
-        }
-    }
-    picking?.let { i ->
-        ColorPickerDialog(title, colors.getOrElse(i) { 0xFFFFFFFF.toInt() }, allowAuto = false, onDismiss = { picking = null }, withAlpha = true) { c ->
-            write(kind, colors.toMutableList().also { if (i < it.size) it[i] = c else it += c })
-            picking = null
-        }
-    }
-}
-
-@Composable
-private fun ESlider(path: List<String>, field: String, title: String, range: ClosedFloatingPointRange<Float>, unit: String, steps: Int = 0) {
-    val own = (ThemeEditor.get(path, field) as? Number)?.toFloat()
-    val inh = (ThemeEditor.inherited(path, field) as? Number)?.toFloat()
-    val shown = own ?: inh
-    val cs = MaterialTheme.colorScheme
-    GroupItem {
-        Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 4.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(tr(title), Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, color = cs.onSurface)
-                Text(
-                    if (shown == null) tr("Не задано") else when (unit) {
-                        "dp" -> "${shown.roundToInt()} dp"
-                        "dp1" -> String.format("%.1f dp", shown)
-                        "x" -> String.format("×%.2f", shown)
-                        "pct" -> "${(shown * 100).roundToInt()}%"
-                        else -> "${shown.roundToInt()}"
-                    },
-                    style = MaterialTheme.typography.labelLarge, color = if (own != null) cs.primary else cs.onSurfaceVariant
-                )
-                if (own != null) IconButton(onClick = { ThemeEditor.set(path, field, null) }) { Icon(Icons.Rounded.Close, tr("Сбросить"), Modifier.size(18.dp)) }
-                else Spacer(Modifier.width(12.dp))
-            }
-            var local by remember(path, field, ThemeEditor.editDark, shown) { mutableFloatStateOf(shown ?: range.start) }
-            Slider(
-                value = local.coerceIn(range.start, range.endInclusive),
-                onValueChange = { local = it },
-                onValueChangeFinished = {
-                    val v: Any = if (unit == "int" || unit == "dp") local.roundToInt() else (local * 100).roundToInt() / 100.0
-                    ThemeEditor.set(path, field, v)
-                },
-                valueRange = range, steps = steps
-            )
-        }
-    }
-}
-
-@Composable
-private fun EChoice(path: List<String>, field: String, title: String, options: List<Pair<String, String>>) {
-    val v = (ThemeEditor.get(path, field) ?: "").toString().lowercase()
-    ChoiceItem(Icons.Rounded.Style, title, null, options, v) { ThemeEditor.set(path, field, it.ifEmpty { null }) }
-}
-
-@Composable
-private fun EToggle(path: List<String>, field: String, title: String) {
-    val v = ThemeEditor.get(path, field) == true
-    ToggleItem(Icons.Rounded.ToggleOn, title, null, v) { ThemeEditor.set(path, field, if (it) true else null) }
-}
-
-/** Переключатель, который включает числовое поле со значением по умолчанию. */
-@Composable
-private fun EToggleNum(path: List<String>, field: String, title: String, default: Double) {
-    val v = ThemeEditor.get(path, field) != null
-    ToggleItem(Icons.Rounded.BlurOn, title, "Android 12+", v) { ThemeEditor.set(path, field, if (it) default else null) }
-}
-
-@Composable
-private fun EText(path: List<String>, field: String, title: String) {
-    val v = ThemeEditor.get(path, field)?.toString().orEmpty()
-    GroupItem {
-        OutlinedTextField(
-            value = v, onValueChange = { t -> ThemeEditor.set(path, field, t.take(12).ifEmpty { null }) },
-            label = { Text(tr(title)) }, singleLine = true, shape = RoundedCornerShape(16.dp),
-            modifier = Modifier.fillMaxWidth().padding(12.dp)
-        )
-    }
-}

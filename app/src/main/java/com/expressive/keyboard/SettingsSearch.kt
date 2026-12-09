@@ -34,6 +34,8 @@ object SettingsSearch {
         // Темы
         add(SettingsPage.THEMES, "Темы", "оформление дизайн скин theme skin style", target = "")
         add(SettingsPage.THEMES, "Жидкое стекло", "liquid glass apple ios iphone прозрачный стекло блик")
+        add(SettingsPage.THEMES, "Версия Liquid Glass", "старый классический v11.3.0 legacy classic liquid glass")
+        add(SettingsPage.THEMES, "Слияние клавиш", "перемычки капли стекло key merging glass")
         add(SettingsPage.THEMES, "Стиль стекла", "стекло прозрачное матовое холодный лёд дымчатое tint glass")
         add(SettingsPage.THEMES, "Матовость клавиш", "frost frosted матовое стекло клавиши")
         add(SettingsPage.THEMES, "Внутренний блик", "highlight блик тень стекло")
@@ -93,6 +95,7 @@ object SettingsSearch {
         add(SettingsPage.ANIMATIONS, "Сила анимации нажатия", "амплитуда масштаб нажатия")
         add(SettingsPage.ANIMATIONS, "Скорость нажатия клавиш", "быстро медленно speed")
         add(SettingsPage.ANIMATIONS, "Скорость переходов панелей", "скорость анимаций panel speed")
+        add(SettingsPage.ANIMATIONS, "Анимация открытия клавиатуры", "появление открытие пружина open show animation")
         add(SettingsPage.ANIMATIONS, "Подсказка над клавишей", "анимация всплывающей буквы popup animation")
         add(SettingsPage.ANIMATIONS, "Переход между панелями", "волна каскад переключение панелей panel transition")
         add(SettingsPage.ANIMATIONS, "Свои анимации", "создать импорт экспорт анимаций custom animations")
@@ -131,6 +134,8 @@ object SettingsSearch {
         add(SettingsPage.KEYS, "Клавиша слева от пробела", "запятая символ у пробела space left")
         add(SettingsPage.KEYS, "Клавиша справа от пробела", "точка символ у пробела space right")
         add(SettingsPage.KEYS, "Запятая и точка на странице ?123", "пунктуация punctuation")
+        add(SettingsPage.KEYS, "Возврат к буквам со страницы ?123", "символы оставаться на странице keep symbols open return")
+        add(SettingsPage.KEYS, "Раздельная клавиатура на широких экранах", "альбомная складной планшет split foldable landscape")
         add(SettingsPage.KEYS, "Удержание кнопки панели функций", "закрепить панель редактирование tools long press")
 
         // Раскладка и удержание
@@ -138,7 +143,7 @@ object SettingsSearch {
         add(SettingsPage.LONG_PRESS, "Символы при удержании", "свои символы долгое нажатие клавиши long press variants", target = "")
 
         // Панель функций и эмодзи
-        add(SettingsPage.TOOLBAR, "Панель функций", "инструменты порядок кнопок меню toolbar", target = "")
+        add(SettingsPage.TOOLBAR, "Панель функций", "инструменты порядок кнопок меню отменить повторить toolbar undo redo", target = "")
         add(SettingsPage.EMOJI_STYLE, "Эмодзи и иконки", "смайлы стиль иконки emoji icons", target = "")
         add(SettingsPage.EMOJI_STYLE, "Стиль эмодзи", "twemoji noto blob openmoji ios шрифт эмодзи")
         add(SettingsPage.EMOJI_STYLE, "Размер эмодзи", "крупные мелкие смайлы emoji size")
@@ -190,6 +195,7 @@ object SettingsSearch {
 
         // Буфер обмена
         add(SettingsPage.CLIPBOARD, "Буфер обмена и GIF", "история скопированное вставка гифки clipboard gif", target = "")
+        add(SettingsPage.CLIPBOARD, "Быстрая вставка кнопкой буфера", "быстрая вставка клик буфер quick paste clipboard")
         add(SettingsPage.CLIPBOARD, "История буфера", "сохранять скопированное clipboard history")
         add(SettingsPage.CLIPBOARD, "Сколько хранить", "автоудаление время хранения записей clipboard keep")
         add(SettingsPage.CLIPBOARD, "Сколько записей", "лимит размер буфера clipboard size")

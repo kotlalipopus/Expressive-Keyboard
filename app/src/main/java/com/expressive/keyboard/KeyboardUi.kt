@@ -151,36 +151,320 @@ import kotlin.math.sqrt
 // 8. UI КЛАВИАТУРЫ (MATERIAL 3 EXPRESSIVE ПО МАКЕТУ)
 // ============================================================================
 
+internal val LocalThemeCustomFont = staticCompositionLocalOf<FontFamily?> { null }
+internal val LocalKeyboardIsolated = staticCompositionLocalOf { false }
+internal val LocalStudioBounds = staticCompositionLocalOf<StudioBoundsRegistry?> { null }
+internal val LocalOpenReveal = staticCompositionLocalOf<Pair<String, State<Float>>?> { null }
+
+internal fun resolveOpenAnimMode(mode: String): String = when (mode) {
+    "NONE", "SPRING", "DOMINO", "RIPPLE", "CASCADE", "CURTAIN", "ORIGAMI", "MATRIX" -> mode
+    "WAVE" -> "DOMINO"
+    "CENTER" -> "RIPPLE"
+    "UNFOLD" -> "ORIGAMI"
+    "RISE", "POP", "FADE" -> "SPRING"
+    else -> "NONE"
+}
+
+internal fun expressiveOvershoot(t: Float, tension: Float = 1.6f): Float {
+    val x = t.coerceIn(0f, 1f) - 1f
+    return x * x * ((tension + 1f) * x + tension) + 1f
+}
+
+internal fun openAnimUsesPerKey(mode: String): Boolean = when (mode) {
+    "SPRING", "DOMINO", "RIPPLE", "CASCADE", "CURTAIN", "MATRIX" -> true
+    else -> false
+}
+
+internal fun androidx.compose.ui.graphics.GraphicsLayerScope.applyOpenSurfaceLayer(
+    mode: String,
+    spatial: Float,
+    alphaVal: Float,
+    floating: Boolean,
+    densityScale: Float
+) {
+    val a = alphaVal.coerceIn(0f, 1f)
+    alpha = a
+    when (mode) {
+        "SPRING" -> {
+            transformOrigin = if (floating) TransformOrigin(0.5f, 0.5f) else TransformOrigin(0.5f, 1f)
+            val lift = (if (floating) 54.dp else 110.dp).toPx()
+            translationY = (1f - spatial) * lift
+            scaleX = 0.88f + 0.12f * spatial
+            scaleY = 0.68f + 0.32f * spatial
+        }
+        "ORIGAMI" -> {
+            transformOrigin = if (floating) TransformOrigin(0.5f, 0.5f) else TransformOrigin(0.5f, 1f)
+            cameraDistance = 14f * densityScale
+            rotationX = (1f - spatial) * 72f
+            translationY = (1f - spatial) * 80.dp.toPx()
+            scaleX = 0.86f + 0.14f * spatial
+            scaleY = 0.42f + 0.58f * spatial
+        }
+        "DOMINO", "RIPPLE", "CASCADE", "CURTAIN", "MATRIX" -> {
+            translationY = (1f - spatial) * 18.dp.toPx()
+        }
+    }
+}
+
+internal fun androidx.compose.ui.graphics.GraphicsLayerScope.applyOpenKeyLayer(
+    mode: String,
+    t: Float,
+    rowNorm: Float,
+    colNorm: Float,
+    colIndex: Int,
+    densityScale: Float
+) {
+    if (t >= 0.999f) return
+    when (mode) {
+        "SPRING" -> {
+            val start = 0.04f + 0.24f * (1f - rowNorm)
+            val raw = ((t - start) / 0.56f).coerceIn(0f, 1f)
+            val p = expressiveOvershoot(raw, 1.7f)
+            val rem = 1f - p
+            alpha = (raw / 0.25f).coerceIn(0f, 1f)
+            translationY = 26.dp.toPx() * rem
+            val sc = 0.82f + 0.18f * p
+            scaleX = sc; scaleY = sc
+        }
+        "DOMINO" -> {
+            val start = 0.02f + 0.24f * rowNorm + 0.24f * colNorm
+            val raw = ((t - start) / 0.48f).coerceIn(0f, 1f)
+            val p = expressiveOvershoot(raw, 1.3f)
+            val rem = 1f - p
+            cameraDistance = 12f * densityScale
+            alpha = (raw / 0.28f).coerceIn(0f, 1f)
+            rotationX = -82f * rem
+            rotationY = 26f * rem
+            val sc = 0.55f + 0.45f * p
+            scaleX = sc; scaleY = sc
+        }
+        "RIPPLE" -> {
+            val dx = colNorm * 2f - 1f
+            val dy = rowNorm * 2f - 1f
+            val dist = (sqrt(dx * dx + dy * dy) / 1.42f).coerceIn(0f, 1f)
+            val start = 0.02f + 0.40f * dist
+            val raw = ((t - start) / 0.48f).coerceIn(0f, 1f)
+            val p = expressiveOvershoot(raw, 1.9f)
+            val rem = 1f - p
+            alpha = (raw / 0.25f).coerceIn(0f, 1f)
+            translationX = -dx * 42.dp.toPx() * rem
+            translationY = -dy * 30.dp.toPx() * rem
+            rotationZ = dx * 12f * rem
+            val sc = 0.24f + 0.76f * p
+            scaleX = sc; scaleY = sc
+        }
+        "CASCADE" -> {
+            val start = 0.02f + 0.40f * (1f - rowNorm) + 0.06f * colNorm
+            val raw = ((t - start) / 0.48f).coerceIn(0f, 1f)
+            val p = expressiveOvershoot(raw, 1.5f)
+            val rem = 1f - p
+            cameraDistance = 14f * densityScale
+            alpha = (raw / 0.30f).coerceIn(0f, 1f)
+            translationY = 66.dp.toPx() * rem
+            rotationX = 48f * rem
+            scaleX = 0.72f + 0.28f * p
+            scaleY = 0.65f + 0.35f * p
+        }
+        "CURTAIN" -> {
+            val side = if (colNorm < 0.5f) -1f else 1f
+            val edgeDist = if (colNorm < 0.5f) colNorm * 2f else (1f - colNorm) * 2f
+            val start = 0.02f + 0.28f * edgeDist + 0.14f * rowNorm
+            val raw = ((t - start) / 0.48f).coerceIn(0f, 1f)
+            val p = expressiveOvershoot(raw, 1.4f)
+            val rem = 1f - p
+            alpha = (raw / 0.28f).coerceIn(0f, 1f)
+            translationX = side * 90.dp.toPx() * rem
+            rotationZ = side * 14f * rem
+            scaleX = 0.68f + 0.32f * p
+            scaleY = 0.75f + 0.25f * p
+        }
+        "MATRIX" -> {
+            val colPhase = ((colIndex * 7 + 3) % 10) / 10f
+            val start = 0.02f + 0.32f * colPhase + 0.16f * rowNorm
+            val raw = ((t - start) / 0.46f).coerceIn(0f, 1f)
+            val p = expressiveOvershoot(raw, 1.6f)
+            val rem = 1f - p
+            alpha = (raw / 0.25f).coerceIn(0f, 1f)
+            translationY = -56.dp.toPx() * rem
+            val sc = 0.55f + 0.45f * p
+            scaleX = sc; scaleY = sc
+        }
+    }
+}
+
+data class StudioKeyCoord(
+    val key: KeyModel,
+    val label: String,
+    val rowIndex: Int,
+    val holder: CoordsHolder
+)
+
+@Stable
+class StudioBoundsRegistry {
+    val keys = mutableStateListOf<StudioKeyCoord>()
+    val leftButton = CoordsHolder()
+    val rightButton = CoordsHolder()
+    val chips = CoordsHolder()
+    val panel = CoordsHolder()
+    val layer = CoordsHolder()
+    var popupRect by mutableStateOf<Rect?>(null)
+
+    fun registerKey(coord: StudioKeyCoord) {
+        keys.removeAll { it.holder === coord.holder }
+        keys.add(coord)
+    }
+
+    fun unregisterKey(holder: CoordsHolder) {
+        keys.removeAll { it.holder === holder }
+    }
+}
+
+private fun DrawScope.drawStudioAtmosphericBackdrop(dark: Boolean) {
+    drawRect(
+        Brush.linearGradient(
+            colors = if (dark) listOf(Color(0xFF1E2433), Color(0xFF121620), Color(0xFF231B2E))
+            else listOf(Color(0xFFDCE4F4), Color(0xFFEDF1F8), Color(0xFFE6DCF2)),
+            start = Offset.Zero,
+            end = Offset(size.width, size.height)
+        )
+    )
+    val c1 = Offset(size.width * 0.22f, size.height * 0.25f)
+    val r1 = max(size.width, size.height) * 0.55f
+    drawCircle(
+        Brush.radialGradient(
+            colors = listOf(
+                if (dark) Color(0x555E82F6) else Color(0x667B9CFF),
+                Color.Transparent
+            ),
+            center = c1,
+            radius = r1
+        ),
+        radius = r1,
+        center = c1
+    )
+    val c2 = Offset(size.width * 0.80f, size.height * 0.78f)
+    val r2 = max(size.width, size.height) * 0.50f
+    drawCircle(
+        Brush.radialGradient(
+            colors = listOf(
+                if (dark) Color(0x48C268E8) else Color(0x55D48EF2),
+                Color.Transparent
+            ),
+            center = c2,
+            radius = r2
+        ),
+        radius = r2,
+        center = c2
+    )
+}
+
 /** onBackground(цвет, прозрачная навигация) — фон под системной панелью навигации. */
 @Composable
 fun KeyboardRoot(
     state: KeyboardState,
     actions: KeyboardActions,
     voice: VoiceInput,
-    onBackground: (Color, Boolean) -> Unit,
+    onBackground: (Color, Boolean) -> Unit = { _, _ -> },
     onWindowBlur: (Int, Color, Float) -> Unit = { _, _, _ -> },
     /** Плавающая клавиатура: её границы в окне (только там окно ловит касания); null — обычная, внизу. */
     onFloatBounds: (android.graphics.Rect?) -> Unit = {},
-    onModBounds: (android.graphics.Rect?, android.graphics.Rect?) -> Unit = { _, _ -> }
+    onModBounds: (android.graphics.Rect?, android.graphics.Rect?) -> Unit = { _, _ -> },
+    embedded: Boolean = false,
+    settingsOverride: KeyboardSettings? = null,
+    skinOverride: KeyboardSkin? = null,
+    themeImageOverride: ImageBitmap? = null,
+    themeFontOverride: FontFamily? = null,
+    darkModeOverride: Boolean? = null,
+    popupController: PopupController? = null,
+    glideController: GlideController? = null,
+    studioBounds: StudioBoundsRegistry? = null,
+    overlayContent: (@Composable BoxScope.(LayoutCoordinates?, IntSize) -> Unit)? = null
 ) {
+    val context = LocalContext.current
     val prefs by KeyboardPrefs.observe()
-    val raw = remember(prefs, PowerState.saver) { prefs.forPower(PowerState.saver) }
     val systemDark = isSystemInDarkTheme()
-    val dark = when (raw.themeMode) {
+    val baseRaw = if (embedded) (settingsOverride ?: prefs) else remember(prefs, PowerState.saver) { prefs.forPower(PowerState.saver) }
+    val dark = darkModeOverride ?: when (baseRaw.themeMode) {
         "DARK", "AMOLED" -> true
         "LIGHT" -> false
         else -> systemDark
     }
-    val activePlugins = PluginRepository.active
-    val scriptSkin = ScriptHost.skinOverride
+    val raw = if (embedded) {
+        remember(baseRaw, dark) {
+            baseRaw.copy(
+                themeMode = if (dark) "DARK" else "LIGHT",
+                floating = false,
+                oneHanded = "OFF",
+                keyboardWidth = 1f,
+                windowBlur = "OFF",
+                bgTransparency = 0f,
+                bottomOffsetDp = 0f,
+                bgImageVersion = 0L,
+                bgIsVideo = false,
+                dynamicShadows = false
+            )
+        }
+    } else baseRaw
+    val activePlugins = if (embedded) emptyList() else PluginRepository.active
+    val scriptSkin = if (embedded) null else ScriptHost.skinOverride
     // тема с её настройками и в акцентном цвете пользователя; пересчёт — только когда что-то из этого меняется
-    val skin = remember(activePlugins, scriptSkin, raw.skinPlugin, raw.skinOptions, raw.userAccent, raw.colorAccentText, raw.keyOpacity, raw.liquidGlass, dark) {
+    val skin = if (embedded) skinOverride else remember(
+        activePlugins, scriptSkin, raw.skinPlugin, raw.skinOptions, raw.userAccent, raw.colorAccentText,
+        raw.keyOpacity, raw.liquidGlass, raw.fontStyleExplicit, raw.cornerRadiusUser, raw.cornerRadiusDp,
+        raw.colorBackground, raw.colorKey, raw.colorKeyText, raw.colorFunc, raw.colorFuncText, dark
+    ) {
         PluginRepository.resolvedSkin(raw, dark)
     }
+    val activeSkinPlugin = if (embedded) null else remember(raw.skinPlugin, PluginRepository.plugins, activePlugins) {
+        PluginRepository.skinPlugin(raw)
+    }
+    val themeCustomFont by produceState<FontFamily?>(
+        if (embedded) themeFontOverride else null,
+        embedded,
+        themeFontOverride,
+        activeSkinPlugin?.id,
+        activeSkinPlugin?.files,
+        skin?.customFont
+    ) {
+        if (embedded) {
+            value = themeFontOverride
+            return@produceState
+        }
+        val asset = skin?.customFont
+        val p = activeSkinPlugin
+        value = if (asset != null && p != null) {
+            withContext(Dispatchers.IO) { ThemeAssets.decodeFont(context, p.id, p.files, asset) }
+        } else null
+    }
+    val themeBgImage by produceState<ImageBitmap?>(
+        if (embedded) themeImageOverride else null,
+        embedded,
+        themeImageOverride,
+        activeSkinPlugin?.id,
+        activeSkinPlugin?.files,
+        skin?.image?.asset,
+        skin?.image?.blur
+    ) {
+        if (embedded) {
+            val blur = skin?.image?.blur ?: 0f
+            value = if (themeImageOverride != null && blur > 0.5f) {
+                withContext(Dispatchers.Default) { blurThemeImage(themeImageOverride, blur) }
+            } else themeImageOverride
+            return@produceState
+        }
+        val img = skin?.image
+        val p = activeSkinPlugin
+        value = if (img != null && p != null) {
+            withContext(Dispatchers.Default) {
+                val decoded = ThemeAssets.decodeImage(context, p.id, p.files, img.asset)
+                if (decoded != null && img.blur > 0.5f) blurThemeImage(decoded, img.blur) else decoded
+            }
+        } else null
+    }
     val configuration = LocalConfiguration.current
-    val modScreen = ScriptHost.modScreen
-    val landscape = configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
-    val floating = raw.floating
+    val modScreen = if (embedded) null else ScriptHost.modScreen
+    val landscape = if (embedded) false else configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+    val floating = if (embedded) false else raw.floating
     val settings = remember(raw, skin, landscape, configuration.screenHeightDp) {
         val s0 = skin?.applyColors(raw) ?: raw
         val s = if (landscape) s0.forLandscape(configuration.screenHeightDp) else s0
@@ -190,12 +474,13 @@ fun KeyboardRoot(
             oneHanded = "OFF", keyboardWidth = 1f
         ) else s
     }
+    val rootContent: @Composable () -> Unit = {
     ExpressiveTheme(settings) {
         val palette = rememberKeyPalette(settings)
         val baseFont = LocalKeyFont.current
-        val font = remember(baseFont, skin) { skin?.fontFamily(baseFont) ?: baseFont }
-        val video = settings.hasBackgroundVideo
-        val image = if (settings.hasBackgroundImage && (!video || skin?.usesGlass == true)) {
+        val font = remember(skin, baseFont, themeCustomFont) { skin?.fontFamily(baseFont, themeCustomFont) ?: baseFont }
+        val video = !embedded && settings.hasBackgroundVideo
+        val image = if (!embedded && settings.hasBackgroundImage && (!video || skin?.usesGlass == true)) {
             rememberBackgroundBitmap(settings.bgImageVersion, video)
         } else null
         val hasMedia = video || image != null
@@ -204,53 +489,110 @@ fun KeyboardRoot(
         val backdrop = remember { Backdrop() }
         var rootSize by remember { mutableStateOf(IntSize.Zero) }
         // настоящее стекло: окно клавиатуры размывает приложение под собой (Android 12+, если система разрешает)
-        val blurSupported = rememberWindowBlurSupported()
+        val blurSupported = if (embedded) false else rememberWindowBlurSupported()
         // размытие: как в оформлении, или включено/выключено для любой темы
-        val wantBlur = when (settings.windowBlur) {
+        val wantBlur = if (embedded) null else when (settings.windowBlur) {
             "ON" -> settings.windowBlurDp
             "OFF" -> null
             else -> skin?.windowBlur?.let { if (raw.windowBlurDp != 32f) raw.windowBlurDp else it }
         }
         // размытие окна плавающей клавиатуре не подходит: окно во весь экран, размылось бы всё приложение
-        val blurDp = wantBlur?.takeIf { it > 0f && blurSupported && !hasMedia && !floating && modScreen == null }
+        val blurDp = if (embedded) null else wantBlur?.takeIf { it > 0f && blurSupported && !hasMedia && !floating && modScreen == null }
         // дымка поверх размытия: у темы своя, иначе — полупрозрачный фон клавиатуры
         val blurTint0 = skin?.blurTint ?: palette.background.copy(alpha = if (palette.background.luminance() < 0.5f) 0.62f else 0.55f)
         // прозрачный фон: сквозь клавиатуру видно приложение, остаются только клавиши
-        val bgAlpha = 1f - settings.bgTransparency
+        val bgAlpha = if (embedded) 1f else 1f - settings.bgTransparency
         val blurTint = blurTint0.copy(alpha = blurTint0.alpha * bgAlpha)
+        val hostView = LocalView.current
+        var belowViewPx by remember(hostView) { mutableIntStateOf(0) }
+        if (!embedded) {
+            DisposableEffect(hostView) {
+                fun updateBelow() {
+                    val rootH = hostView.rootView.height
+                    val viewH = hostView.height
+                    if (rootH > 0 && viewH > 0) {
+                        var top = hostView.top
+                        var p = hostView.parent
+                        while (p is View && p !== hostView.rootView) {
+                            top += p.top
+                            p = p.parent
+                        }
+                        val gapPx = (rootH - (top + viewH)).coerceAtLeast(0)
+                        if (gapPx <= rootH / 2 && gapPx != belowViewPx) belowViewPx = gapPx
+                    }
+                }
+                updateBelow()
+                val listener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateBelow() }
+                hostView.addOnLayoutChangeListener(listener)
+                hostView.rootView.addOnLayoutChangeListener(listener)
+                onDispose {
+                    hostView.removeOnLayoutChangeListener(listener)
+                    hostView.rootView.removeOnLayoutChangeListener(listener)
+                }
+            }
+        }
         val navigation = WindowInsets.navigationBars.union(WindowInsets.tappableElement).union(WindowInsets.captionBar)
         val safeEdges = WindowInsets.displayCutout.union(navigation)
-        val navigationBottom = with(density) { navigation.getBottom(this).toDp() }
-        val bottom = with(density) {
-            val baseGap = BOTTOM_OFFSET_BASE_GAP_DP.dp
-            val cutout = if (floating) 0.dp else WindowInsets.displayCutout.getBottom(this).toDp()
-            val reference = if (floating) baseGap else maxOf(
-                WindowInsets.navigationBars.getBottom(this).toDp(),
-                WindowInsets.captionBar.getBottom(this).toDp(),
-                WindowInsets.tappableElement.getBottom(this).toDp() + baseGap,
-                cutout + baseGap
+        val baseGap = if (settings.landscape) 4.dp else 8.dp
+        val effectiveNavBottom = if (embedded) 0.dp else with(density) {
+            val rawNav = maxOf(
+                WindowInsets.navigationBars.getBottom(this),
+                WindowInsets.captionBar.getBottom(this),
+                WindowInsets.tappableElement.getBottom(this)
             )
-            (reference + settings.bottomOffsetDp.dp).coerceAtLeast(cutout)
+            if (floating) 0.dp else (rawNav - belowViewPx).coerceAtLeast(0).toDp()
         }
-        val overlapsNavigation = !floating && bottom < navigationBottom
+        val (bottom, screenBottomGap) = if (embedded) {
+            0.dp to 6.dp
+        } else with(density) {
+            if (floating) {
+                0.dp to baseGap
+            } else {
+                val rawCutout = WindowInsets.displayCutout.getBottom(this)
+                val effectiveCutout = (rawCutout - belowViewPx).coerceAtLeast(0).toDp()
+                // Ограничиваем минимум только вырезом экрана, чтобы ползунок «Отступ снизу» реально уменьшал нижнюю полосу до минимума
+                val safeFloor = effectiveCutout
+                val totalBottom = (effectiveNavBottom + baseGap + settings.bottomOffsetDp.dp).coerceAtLeast(safeFloor)
+                val outer = (totalBottom - baseGap).coerceAtLeast(safeFloor)
+                outer to (totalBottom - outer).coerceAtLeast(0.dp)
+            }
+        }
+        val overlapsNavigation = !embedded && !floating && bottom < effectiveNavBottom
         val decorated = hasMedia || skin?.hasBackground == true || blurDp != null || bgAlpha < 0.99f || floating
         val transparentNavigation = decorated || overlapsNavigation
-        LaunchedEffect(palette.background, transparentNavigation) {
-            onBackground(palette.background, transparentNavigation)
+        if (!embedded) {
+            LaunchedEffect(palette.background, transparentNavigation) {
+                onBackground(palette.background, transparentNavigation)
+            }
         }
-        val hasTopBar = settings.showHeader || state.panel != ActivePanel.KEYBOARD || state.toolbarOpen ||
-            (settings.editBar && !settings.landscape) || settings.pinnedTools
+        val hasToolbarItems = Toolbar.hasVisibleItems(settings)
+        val showHeaderBar by remember(state, settings, hasToolbarItems) {
+            derivedStateOf { shouldShowHeaderBar(state, settings, hasToolbarItems) }
+        }
+        val hasTopBar = showHeaderBar ||
+            (settings.editBar && !settings.landscape) ||
+            (settings.pinnedTools && hasToolbarItems && state.panel == ActivePanel.KEYBOARD && !state.toolbarOpen)
         val corner = when {
+            embedded -> skin?.corner ?: 24f
             floating -> min(skin?.corner ?: 24f, 24f)
             hasTopBar -> skin?.corner ?: 28f
             settings.roundTopWithoutHeader -> min(skin?.corner ?: 24f, 24f)
             else -> 0f
         }
-        LaunchedEffect(blurDp, blurTint, corner) {
-            onWindowBlur(if (blurDp == null) 0 else with(density) { blurDp.dp.roundToPx() }, blurTint, corner)
+        if (!embedded) {
+            LaunchedEffect(blurDp, blurTint, corner) {
+                onWindowBlur(if (blurDp == null) 0 else with(density) { blurDp.dp.roundToPx() }, blurTint, corner)
+            }
         }
-        // подложку для стекла считаем в фоне и только когда оформление стеклянное (при размытии окна она не нужна)
-        LaunchedEffect(skin, image, palette.background, settings.bgDim, settings.photoFrame, rootSize, blurDp) {
+        // подложку для стекла считаем в фоне и только когда меняется именно фон/размер (а не радиус или цвет клавиш в редакторе тем)
+        val backdropKey = remember(skin, image, themeBgImage, palette.background, settings.bgDim, settings.photoFrame, rootSize, blurDp) {
+            if (skin == null || !skin.usesGlass) null
+            else listOf(
+                skin.background, skin.image, skin.orbs, skin.grain, skin.windowBlur, skin.usesLiquid,
+                image, themeBgImage, palette.background, settings.bgDim, settings.photoFrame, rootSize, blurDp
+            )
+        }
+        LaunchedEffect(backdropKey) {
             val needsBackdrop = skin != null && skin.usesGlass && (blurDp == null || (skin.usesLiquid && Build.VERSION.SDK_INT >= 33))
             backdrop.overWindowBlur = blurDp != null
             if (skin == null || !needsBackdrop || rootSize.width == 0 || rootSize.height == 0) {
@@ -258,19 +600,98 @@ fun KeyboardRoot(
                 return@LaunchedEffect
             }
             // окно раскладывается за несколько кадров: пауза не даёт перерисовывать подложку на каждый промежуточный размер
-            delay(50L)
+            delay(if (embedded) 110L else 50L)
             val (bmp, s) = withContext(Dispatchers.Default) {
-                renderBackdrop(rootSize.width, rootSize.height, density, skin, palette.background, image, settings.photoFrame, settings.bgDim)
+                renderBackdrop(rootSize.width, rootSize.height, density, skin, palette.background, image, settings.photoFrame, settings.bgDim, themeBgImage)
             }
             backdrop.scale = s
             backdrop.bitmap = bmp
         }
-        CompositionLocalProvider(LocalSkin provides skin, LocalBackdrop provides backdrop) {
-          ModScreenFrame(modScreen, palette, font, onModBounds, normal = {
-          FloatingFrame(floating, settings, safeEdges, palette, corner, onFloatBounds) { keyHeight ->
+        val openMode = if (embedded) "NONE" else resolveOpenAnimMode(settings.animOpen)
+        val openAnimOn = openMode != "NONE"
+        val openSpatial = remember { Animatable(if (!openAnimOn || !state.windowVisible) 1f else 0f) }
+        val openAlpha = remember { Animatable(if (!openAnimOn || !state.windowVisible) 1f else 0f) }
+        val openReveal = remember { Animatable(if (!openAnimOn || !state.windowVisible) 1f else 0f) }
+        LaunchedEffect(state.windowVisible, state.openGeneration, openMode, settings.panelAnimSpeed) {
+            if (!openAnimOn) {
+                openSpatial.snapTo(1f)
+                openAlpha.snapTo(1f)
+                openReveal.snapTo(1f)
+            } else if (!state.windowVisible) {
+                openSpatial.snapTo(0f)
+                openAlpha.snapTo(0f)
+                openReveal.snapTo(0f)
+            } else {
+                val spd = settings.panelAnimSpeed.coerceIn(0.5f, 2f)
+                openSpatial.snapTo(0f)
+                openAlpha.snapTo(0f)
+                openReveal.snapTo(0f)
+                // Ждём первый кадр композиции и момент появления окна IME на экране,
+                // иначе системный выезд окна полностью «съедает» анимацию
+                androidx.compose.runtime.withFrameNanos {}
+                delay((90f / spd).roundToInt().coerceIn(40, 140).toLong())
+                val alphaMs = when (openMode) {
+                    "ORIGAMI", "SPRING" -> (160f / spd).roundToInt().coerceAtLeast(70)
+                    else -> (130f / spd).roundToInt().coerceAtLeast(60)
+                }
+                launch {
+                    openAlpha.animateTo(1f, tween(alphaMs, easing = LinearOutSlowInEasing))
+                }
+                if (openAnimUsesPerKey(openMode)) {
+                    val revealMs = when (openMode) {
+                        "SPRING" -> (520f / spd).roundToInt().coerceIn(220, 950)
+                        "DOMINO", "RIPPLE" -> (580f / spd).roundToInt().coerceIn(240, 1050)
+                        "CASCADE", "CURTAIN", "MATRIX" -> (540f / spd).roundToInt().coerceIn(220, 1000)
+                        else -> (520f / spd).roundToInt().coerceIn(220, 950)
+                    }
+                    launch {
+                        openReveal.animateTo(1f, tween(revealMs, easing = LinearEasing))
+                    }
+                    val spatialSpec: AnimationSpec<Float> = if (openMode == "SPRING") {
+                        spring(dampingRatio = 0.48f, stiffness = 260f * spd * spd)
+                    } else {
+                        spring(dampingRatio = 0.80f, stiffness = 340f * spd * spd)
+                    }
+                    openSpatial.animateTo(1f, spatialSpec)
+                } else {
+                    openReveal.snapTo(1f)
+                    val spatialSpec: AnimationSpec<Float> = when (openMode) {
+                        "ORIGAMI" -> spring(dampingRatio = 0.56f, stiffness = 230f * spd * spd)
+                        else -> spring(dampingRatio = 0.52f, stiffness = 260f * spd * spd)
+                    }
+                    openSpatial.animateTo(1f, spatialSpec)
+                }
+            }
+        }
+        val openTransform: Modifier = if (!openAnimOn) Modifier else Modifier.graphicsLayer {
+            applyOpenSurfaceLayer(
+                mode = openMode,
+                spatial = openSpatial.value,
+                alphaVal = openAlpha.value,
+                floating = floating,
+                densityScale = density.density
+            )
+        }
+        val animateOnSurface = openAnimOn && !floating && blurDp == null
+        val animateOnContent = openAnimOn && (floating || blurDp != null)
+        val openRevealPair = remember(openMode, openReveal) {
+            if (openAnimUsesPerKey(openMode)) openMode to openReveal.asState() else null
+        }
+        CompositionLocalProvider(
+            LocalKeyFont provides font,
+            LocalThemeCustomFont provides themeCustomFont,
+            LocalSkin provides skin,
+            LocalBackdrop provides backdrop,
+            LocalOpenReveal provides openRevealPair
+        ) {
+          val renderKeyboardSurface: @Composable (Float) -> Unit = { keyHeight ->
             Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = if (floating) RectangleShape else RoundedCornerShape(topStart = corner.dp, topEnd = corner.dp),
+                modifier = Modifier.fillMaxWidth().then(if (animateOnSurface) openTransform else Modifier),
+                shape = when {
+                    embedded -> RoundedCornerShape(corner.dp)
+                    floating -> RectangleShape
+                    else -> RoundedCornerShape(topStart = corner.dp, topEnd = corner.dp)
+                },
                 // при размытии окна фон рисует само окно (дымка поверх размытия)
                 // размытие просили, но система его не даёт — фон «матовый»: почти непрозрачный, а не прозрачный
                 color = if (blurDp != null) Color.Transparent
@@ -282,18 +703,41 @@ fun KeyboardRoot(
                         if (it.size != rootSize) rootSize = it.size
                     }
                 ) {
-                    if (skin != null && skin.hasBackground && blurDp == null && bgAlpha > 0.01f) {
-                        Canvas(Modifier.matchParentSize().graphicsLayer { alpha = bgAlpha }) { drawSkinBackground(skin, size) }
-                    }
-                    if (hasMedia && bgAlpha > 0.01f) {
-                        if (video) KeyboardVideo(settings, Modifier.matchParentSize(), bgAlpha)
-                        else if (image != null) KeyboardPhoto(image, settings, Modifier.matchParentSize(), bgAlpha)
-                        if (settings.bgDim > 0f) Box(Modifier.matchParentSize().background(palette.background.copy(alpha = settings.bgDim * bgAlpha)))
+                    if (embedded) {
+                        val hasWindowBlurPreview = (skin?.windowBlur ?: 0f) > 0.5f
+                        val needsGlassWallpaper = !hasWindowBlurPreview &&
+                            skin?.usesGlass == true &&
+                            themeBgImage == null &&
+                            skin.background == null &&
+                            skin.orbs.isEmpty()
+                        if (hasWindowBlurPreview || needsGlassWallpaper || (skin != null && skin.hasBackground)) {
+                            Canvas(Modifier.matchParentSize()) {
+                                if (hasWindowBlurPreview) {
+                                    drawStudioAtmosphericBackdrop(dark)
+                                    val tint = skin?.blurTint ?: palette.background.copy(alpha = 0.58f)
+                                    drawRect(tint)
+                                } else if (needsGlassWallpaper) {
+                                    drawStudioAtmosphericBackdrop(dark)
+                                }
+                                if (skin != null && skin.hasBackground) {
+                                    drawSkinBackground(skin, size, themeBgImage)
+                                }
+                            }
+                        }
+                    } else {
+                        if (skin != null && skin.hasBackground && blurDp == null && bgAlpha > 0.01f) {
+                            Canvas(Modifier.matchParentSize().graphicsLayer { alpha = bgAlpha }) { drawSkinBackground(skin, size, themeBgImage) }
+                        }
+                        if (hasMedia && bgAlpha > 0.01f) {
+                            if (video) KeyboardVideo(settings, Modifier.matchParentSize(), bgAlpha)
+                            else if (image != null) KeyboardPhoto(image, settings, Modifier.matchParentSize(), bgAlpha)
+                            if (settings.bgDim > 0f) Box(Modifier.matchParentSize().background(palette.background.copy(alpha = settings.bgDim * bgAlpha)))
+                        }
                     }
                     // фон — до самых краёв экрана, клавиши — в стороне от выреза камеры, боковой панели навигации
                     // и скруглённых углов экрана; отступы одинаковые с обеих сторон, иначе в альбомной одна
                     // половина упиралась в край, а у другой был пустой вырез
-                    val side = with(density) {
+                    val side = if (embedded) 0.dp else with(density) {
                         val l = safeEdges.getLeft(this, LayoutDirection.Ltr)
                         val r = safeEdges.getRight(this, LayoutDirection.Ltr)
                         max(max(l, r).toDp(), if (settings.landscape) 20.dp else 0.dp)
@@ -302,30 +746,63 @@ fun KeyboardRoot(
                         Modifier.fillMaxWidth()
                             // плавающая не стоит у края экрана: отступы под панель навигации и вырез ей не нужны
                             .then(
-                                if (floating) Modifier
+                                if (floating || embedded) Modifier
                                 else Modifier.padding(horizontal = side)
                             )
                             .padding(bottom = bottom)
+                            .then(if (animateOnContent) openTransform else Modifier)
                     ) {
                         val screenSettings = remember(settings, keyHeight) {
                             if (settings.keyHeightDp == keyHeight) settings else settings.copy(keyHeightDp = keyHeight)
                         }
-                        KeyboardScreen(state, actions, voice, screenSettings, palette, font)
+                        KeyboardScreen(
+                            state = state,
+                            actions = actions,
+                            voice = voice,
+                            settings = screenSettings,
+                            palette = palette,
+                            font = font,
+                            bottomGap = screenBottomGap,
+                            isolated = embedded || LocalKeyboardIsolated.current,
+                            externalPopup = popupController,
+                            externalGlide = glideController
+                        )
                     }
                     // ободок стеклянного листа: светлая линия по верхнему краю, по скруглениям уходит в ничто
                     skin?.edge?.let { edge ->
                         Canvas(Modifier.matchParentSize()) { drawTopEdge(edge, corner.dp.toPx()) }
                     }
                     // улучшение текста: плашка с индикатором поверх клавиатуры
-                    AiGlowOverlay(state.aiBusy, state.aiDone, palette, font)
+                    if (!embedded) AiGlowOverlay(state.aiBusy, state.aiDone, palette, font)
+                    overlayContent?.invoke(this, backdrop.coords, rootSize)
                 }
             }
           }
-          }) { screen, rotated ->
-              val screenSettings = if (rotated) settings.forLandscape(configuration.screenWidthDp) else settings
-              KeyboardScreen(state, actions, voice, screenSettings, palette, font, screen)
+          if (embedded) {
+              renderKeyboardSurface(settings.keyHeightDp)
+          } else {
+              ModScreenFrame(modScreen, palette, font, onModBounds, normal = {
+                  FloatingFrame(floating, settings, safeEdges, palette, corner, onFloatBounds) { keyHeight ->
+                      renderKeyboardSurface(keyHeight)
+                  }
+              }) { screen, rotated ->
+                  val screenSettings = if (rotated) settings.forLandscape(configuration.screenWidthDp) else settings
+                  KeyboardScreen(state, actions, voice, screenSettings, palette, font, screen)
+              }
           }
         }
+    }
+    }
+    if (embedded) {
+        CompositionLocalProvider(
+            LocalLayoutDirection provides LayoutDirection.Ltr,
+            LocalKeyboardIsolated provides true,
+            LocalStudioBounds provides studioBounds
+        ) {
+            rootContent()
+        }
+    } else {
+        rootContent()
     }
 }
 
@@ -350,6 +827,7 @@ internal fun FloatingFrame(
         return
     }
     val context = LocalContext.current
+    val isolated = LocalKeyboardIsolated.current
     BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(safeEdges)) {
         val density = LocalDensity.current
         val conf = LocalConfiguration.current
@@ -380,6 +858,7 @@ internal fun FloatingFrame(
             return Offset(p.x.coerceIn(0f, freeX), p.y.coerceIn(0f, freeY))
         }
         fun save() {
+            if (isolated) return
             val p = place()
             val freeX = (maxW * (1f - liveWidth.value)).coerceAtLeast(1f)
             val freeY = (maxH - kbH.intValue).coerceAtLeast(1f)
@@ -426,9 +905,11 @@ internal fun FloatingFrame(
                                 anchorRight.value = null
                                 anchorBottom.value = null
                                 pos.value = p
-                                KeyboardPrefs.edit(context) {
-                                    putFloat("float_width", liveWidth.value)
-                                    putFloat("float_key_height_dp", liveHeight.value)
+                                if (!isolated) {
+                                    KeyboardPrefs.edit(context) {
+                                        putFloat("float_width", liveWidth.value)
+                                        putFloat("float_key_height_dp", liveHeight.value)
+                                    }
                                 }
                                 save()
                             }
@@ -463,7 +944,7 @@ internal fun FloatingFrame(
                 // вернуть клавиатуру вниз, на обычное место
                 Box(
                     Modifier.align(Alignment.CenterEnd).padding(end = 8.dp).size(22.dp).clip(CircleShape).background(palette.func)
-                        .clickable { KeyboardPrefs.edit(context) { putBoolean("floating_keyboard", false) } },
+                        .clickable { if (!isolated) KeyboardPrefs.edit(context) { putBoolean("floating_keyboard", false) } },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(Icons.Rounded.VerticalAlignBottom, tr("Закрепить внизу"), tint = palette.onFunc, modifier = Modifier.size(15.dp))
@@ -482,16 +963,26 @@ internal fun KeyboardScreen(
     settings: KeyboardSettings,
     palette: KeyPalette,
     font: FontFamily,
-    modScreen: ModScreen? = null
+    modScreen: ModScreen? = null,
+    bottomGap: Dp? = null,
+    isolated: Boolean = LocalKeyboardIsolated.current,
+    externalPopup: PopupController? = null,
+    externalGlide: GlideController? = null
 ) {
-    val popup = remember { PopupController() }
-    val glide = remember { GlideController() }
+    val popup = externalPopup ?: remember { PopupController() }
+    val glide = externalGlide ?: remember { GlideController() }
     val layer = remember { CoordsHolder() }
+    val studioBounds = LocalStudioBounds.current
+    val merge = if (settings.glassMerge && Build.VERSION.SDK_INT >= 33 && LocalSkin.current?.usesGlass == true) {
+        remember(layer) { GlassMerge(layer) }
+    } else null
     val popupBackdrop = rememberGraphicsLayer()
     val glassPopup = LocalSkin.current?.popup?.material == SkinMaterial.GLASS
-    DisposableEffect(settings.dynamicShadows) {
-        ScriptHost.setDynamicShadows(settings.dynamicShadows)
-        onDispose { if (settings.dynamicShadows) ScriptHost.setDynamicShadows(false) }
+    if (!isolated) {
+        DisposableEffect(settings.dynamicShadows) {
+            ScriptHost.setDynamicShadows(settings.dynamicShadows)
+            onDispose { if (settings.dynamicShadows) ScriptHost.setDynamicShadows(false) }
+        }
     }
     val spec = remember(settings.shapePreset, settings.waveCount, settings.waveAmplitudePercent, settings.shapeAmount) { settings.accentSpec().accent(settings) }
     val panel = state.panel
@@ -505,20 +996,37 @@ internal fun KeyboardScreen(
     val rowWeight = letters + if (numbers) settings.numberRowScale else 0f
     val rowGaps = letters - if (numbers) 0 else 1
     val bodyHeight = (settings.keyHeightDp * rowWeight + settings.rowSpacingDp * rowGaps).dp
-    val trailColor = LocalSkin.current?.trail ?: palette.accent.copy(alpha = 0.85f)
+    val skin = LocalSkin.current
+    val trailColor = skin?.trail ?: palette.accent.copy(alpha = 0.85f)
+    val trailWidth = skin?.trailWidth ?: 7f
+    val trailGlow = skin?.trailGlow
+    val effectiveAnimPanel = if (settings.animPress == "THEME" && settings.animPanel == "WAVE") {
+        skin?.animPanel ?: settings.animPanel
+    } else settings.animPanel
+    val effectiveAnimPopup = if (settings.animPress == "THEME" && settings.animPopup == "POP") {
+        skin?.animPopup ?: settings.animPopup
+    } else settings.animPopup
     val density = LocalDensity.current
-    SideEffect {
-        KeyboardGeometry.layer = layer
-        KeyboardGeometry.density = density
-        KeyboardGeometry.actions = actions
-        KeyboardGeometry.palette = palette
-    }
-    DisposableEffect(layer) {
-        onDispose { if (KeyboardGeometry.layer === layer) KeyboardGeometry.layer = null }
+    if (!isolated) {
+        SideEffect {
+            KeyboardGeometry.layer = layer
+            KeyboardGeometry.density = density
+            KeyboardGeometry.actions = actions
+            KeyboardGeometry.palette = palette
+        }
+        DisposableEffect(layer) {
+            onDispose { if (KeyboardGeometry.layer === layer) KeyboardGeometry.layer = null }
+        }
     }
     val gap = if (settings.landscape) 4.dp else 8.dp
-    val hasTopBar = settings.showHeader || panel != ActivePanel.KEYBOARD || state.toolbarOpen ||
-        (settings.editBar && !settings.landscape) || settings.pinnedTools
+    val effectiveBottomGap = bottomGap ?: gap
+    val hasToolbarItems = Toolbar.hasVisibleItems(settings)
+    val showHeaderBar by remember(state, settings, hasToolbarItems) {
+        derivedStateOf { shouldShowHeaderBar(state, settings, hasToolbarItems) }
+    }
+    val hasTopBar = showHeaderBar ||
+        (settings.editBar && !settings.landscape) ||
+        (settings.pinnedTools && hasToolbarItems && panel == ActivePanel.KEYBOARD && !state.toolbarOpen)
     val skinCorner = LocalSkin.current?.corner ?: 24f
     // При скруглённых верхних углах без шапки даём небольшой верхний отступ, чтобы угловые клавиши
     // (Q / P) гармонично вписывались в дугу и никогда не обрезались
@@ -528,8 +1036,11 @@ internal fun KeyboardScreen(
     var keyAreaHeight by remember(modScreen) { mutableIntStateOf(0) }
 
     Box(
-        (if (modScreen == null) Modifier.fillMaxWidth() else Modifier.fillMaxSize()).onGloballyPositioned { layer.coords = it }
-            .then(if (ModFx.wantsPointer) Modifier.modPointerWatch() else Modifier)
+        (if (modScreen == null) Modifier.fillMaxWidth() else Modifier.fillMaxSize()).onGloballyPositioned {
+            layer.coords = it
+            studioBounds?.layer?.coords = it
+        }
+            .then(if (!isolated && ModFx.wantsPointer) Modifier.modPointerWatch() else Modifier)
     ) {
         Box(
             (if (modScreen == null) Modifier.fillMaxWidth() else Modifier.fillMaxSize()).drawWithContent {
@@ -542,79 +1053,131 @@ internal fun KeyboardScreen(
             }
         ) {
         // слой мода под клавишами — первым, чтобы клавиши легли поверх
-        ScriptBackgroundLayer()
+        if (!isolated) ScriptBackgroundLayer()
         modScreen?.panel?.let {
             ScriptPanelView(it, palette, font, Modifier.fillMaxSize().padding(
                 top = 52.dp, bottom = with(density) { keyAreaHeight.toDp() }
             ))
         }
+        if (merge != null) GlassMergeLayer(merge, palette.background)
         if (modScreen?.keys != false) Column(
             modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter)
                 .then(if (modScreen?.panel != null) Modifier.onSizeChanged { keyAreaHeight = it.height } else Modifier)
-                .then(if (ModFx.layerActive) Modifier.modKeyboardLayer() else Modifier)
-                .padding(start = settings.sidePaddingDp.dp, end = settings.sidePaddingDp.dp, top = topPad, bottom = gap),
+                .then(if (!isolated && ModFx.layerActive) Modifier.modKeyboardLayer() else Modifier)
+                .padding(start = settings.sidePaddingDp.dp, end = settings.sidePaddingDp.dp, top = topPad, bottom = effectiveBottomGap),
             verticalArrangement = Arrangement.spacedBy(gap)
         ) {
             if (settings.editBar && !settings.landscape) EditBar(state, actions, palette)
-            // закреплённая панель функций — одна: если строку инструментов открыли в заголовке, вторая не нужна
-            if (settings.pinnedTools && panel == ActivePanel.KEYBOARD && !state.toolbarOpen) {
+            // закреплённая панель функций — одна: если строку инструментов открыли в заголовке или все кнопки скрыты, она не нужна
+            if (settings.pinnedTools && hasToolbarItems && panel == ActivePanel.KEYBOARD && !state.toolbarOpen) {
                 Box(Modifier.fillMaxWidth().height((if (settings.landscape) settings.headerHeightDp - 8f else settings.headerHeightDp).dp), contentAlignment = Alignment.Center) {
                     ToolbarPill(state, actions, settings, palette)
                 }
             }
-            // верхнюю панель можно убрать совсем; в панелях она остаётся ради кнопки «назад»,
-            // а панель инструментов показывается, если её открыли вручную
-            if (settings.showHeader || panel != ActivePanel.KEYBOARD || state.toolbarOpen) {
+            // верхнюю панель можно убрать совсем; если скрыты все кнопки панели инструментов и нет подсказок, строка сворачивается
+            if (showHeaderBar) {
                 HeaderBar(state, actions, settings, palette, font, spec)
             }
-            if (panel == ActivePanel.TRANSLATE) TranslatorBar(state, actions, settings, palette, font)
-            if (panel == ActivePanel.EMOJI_SEARCH) EmojiSearchBar(state, actions, settings, palette, font)
-            if (panel == ActivePanel.GIF_SEARCH) GifSearchBar(state, actions, palette, font)
-            if (panel == ActivePanel.AI_WRITE || panel == ActivePanel.AI_PROMPT) AiWriteBar(state, actions, palette, font)
-            if (panel == ActivePanel.SCRIPT_INPUT) ScriptInputBar(actions, palette, font)
-            Box(Modifier.fillMaxWidth().height(bodyHeight)) {
-                val targetBody = when (panel) {
-                    ActivePanel.EMOJI, ActivePanel.GIF, ActivePanel.CLIPBOARD, ActivePanel.VOICE, ActivePanel.PLUGINS ->
-                        KeyboardBody(panel)
-                    else -> KeyboardBody(panel, state.symbolsPage, lang)
+            // Вспомогательные панели (Переводчик, ИИ, поиск эмодзи/GIF) никогда не анимируют высоту окна
+            // через expandVertically — иначе WRAP_CONTENT IME-окно и приложение под ним переразмечаются каждый кадр и дёргаются.
+            // Вместо этого панель сразу занимает финальную высоту и плавно появляется только через GPU graphicsLayer.
+            val barAnim = settings.panelAnimations && !state.instantUi
+            val barSpeed = settings.panelAnimSpeed.coerceIn(0.5f, 2f)
+            val activeAuxBar: ActivePanel? = when (panel) {
+                ActivePanel.TRANSLATE,
+                ActivePanel.EMOJI_SEARCH,
+                ActivePanel.GIF_SEARCH,
+                ActivePanel.AI_WRITE,
+                ActivePanel.AI_PROMPT,
+                ActivePanel.SCRIPT_INPUT -> panel
+                else -> null
+            }
+            if (activeAuxBar != null) {
+                val auxKey = if (activeAuxBar == ActivePanel.AI_PROMPT) ActivePanel.AI_WRITE else activeAuxBar
+                val auxProgress = remember(auxKey) { Animatable(if (barAnim) 0f else 1f) }
+                LaunchedEffect(auxKey, barAnim, barSpeed) {
+                    if (!barAnim) {
+                        auxProgress.snapTo(1f)
+                    } else {
+                        auxProgress.snapTo(0f)
+                        auxProgress.animateTo(
+                            1f,
+                            spring(dampingRatio = 0.86f, stiffness = 580f * barSpeed * barSpeed)
+                        )
+                    }
                 }
-                if (settings.panelAnimations && settings.animPanel != "NONE") {
-                    val motion = remember(settings.animPanel, settings.panelAnimSpeed) {
-                        KeyboardBodyMotion(settings.animPanel, settings.panelAnimSpeed)
-                    }
-                    AnimatedContent(
-                        targetState = targetBody,
-                        transitionSpec = {
-                            val instant = state.instantUi
-                            val enter = if (instant || (motion.staggersKeys && targetState.language != null)) {
-                                EnterTransition.None
-                            } else motion.enter()
-                            val exit = if (instant || (motion.staggersKeys && initialState.language != null)) {
-                                ExitTransition.None
-                            } else motion.exit()
-                            (enter togetherWith exit).using(null)
-                        },
-                        modifier = Modifier.fillMaxSize(),
-                        label = "Keyboard body"
-                    ) { target ->
-                        val active = target == targetBody
-                        val keyMotion = motion.takeIf { it.staggersKeys && !state.instantUi }
-                        Box(Modifier.fillMaxSize().then(if (active) Modifier else Modifier.inactiveBody())) {
-                            PanelBody(target, state, actions, voice, settings, palette, font, spec, popup, layer, glide,
-                                active = active, keyMotion = keyMotion, animationScope = this@AnimatedContent)
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer {
+                            val p = auxProgress.value.coerceIn(0f, 1.05f)
+                            alpha = p.coerceIn(0f, 1f)
+                            transformOrigin = TransformOrigin(0.5f, 1f)
+                            translationY = (1f - p) * 10.dp.toPx()
+                            scaleY = 0.95f + 0.05f * p
                         }
+                ) {
+                    when (activeAuxBar) {
+                        ActivePanel.TRANSLATE -> TranslatorBar(state, actions, settings, palette, font)
+                        ActivePanel.EMOJI_SEARCH -> EmojiSearchBar(state, actions, settings, palette, font)
+                        ActivePanel.GIF_SEARCH -> GifSearchBar(state, actions, palette, font)
+                        ActivePanel.AI_WRITE, ActivePanel.AI_PROMPT -> AiWriteBar(state, actions, palette, font)
+                        ActivePanel.SCRIPT_INPUT -> ScriptInputBar(actions, palette, font)
+                        else -> Unit
                     }
-                } else {
-                    PanelBody(targetBody, state, actions, voice, settings, palette, font, spec, popup, layer, glide)
+                }
+            }
+            CompositionLocalProvider(LocalGlassMerge provides merge) {
+                Box(Modifier.fillMaxWidth().height(bodyHeight)) {
+                    val bodyPanel = when (panel) {
+                        ActivePanel.EMOJI, ActivePanel.GIF, ActivePanel.CLIPBOARD, ActivePanel.VOICE, ActivePanel.PLUGINS -> panel
+                        else -> ActivePanel.KEYBOARD
+                    }
+                    val targetBody = if (bodyPanel == ActivePanel.KEYBOARD) {
+                        KeyboardBody(bodyPanel, state.symbolsPage, lang)
+                    } else {
+                        KeyboardBody(bodyPanel)
+                    }
+                    if (settings.panelAnimations && effectiveAnimPanel != "NONE") {
+                        val motion = remember(effectiveAnimPanel, settings.panelAnimSpeed) {
+                            KeyboardBodyMotion(effectiveAnimPanel, settings.panelAnimSpeed)
+                        }
+                        AnimatedContent(
+                            targetState = targetBody,
+                            transitionSpec = {
+                                val instant = state.instantUi
+                                val enter = if (instant || (motion.staggersKeys && targetState.language != null)) {
+                                    EnterTransition.None
+                                } else motion.enter()
+                                val exit = if (instant || (motion.staggersKeys && initialState.language != null)) {
+                                    ExitTransition.None
+                                } else motion.exit()
+                                (enter togetherWith exit).using(null)
+                            },
+                            modifier = Modifier.fillMaxSize(),
+                            label = "Keyboard body"
+                        ) { target ->
+                            val active = target == targetBody
+                            val keyMotion = motion.takeIf { it.staggersKeys && !state.instantUi }
+                            Box(Modifier.fillMaxSize().then(if (active) Modifier else Modifier.inactiveBody())) {
+                                PanelBody(target, state, actions, voice, settings, palette, font, spec, popup, layer, glide,
+                                    active = active, keyMotion = keyMotion, animationScope = this@AnimatedContent)
+                            }
+                        }
+                    } else {
+                        PanelBody(targetBody, state, actions, voice, settings, palette, font, spec, popup, layer, glide)
+                    }
                 }
             }
         }
         }
-        GlideTrailLayer(glide, trailColor, settings.glideTrail)
-        ScriptOverlayLayer()
-        PopupLayer(popup, palette, font, spec.decor(settings), settings.animPopup, settings.pressAnimSpeed, settings.popupStyle, popupBackdrop)
-        ScriptFrameTicker()
-        ModFxTicker()
+        GlideTrailLayer(glide, trailColor, settings.glideTrail, widthDp = trailWidth, glowColor = trailGlow)
+        if (!isolated) ScriptOverlayLayer()
+        PopupLayer(popup, palette, font, spec.decor(settings), effectiveAnimPopup, settings.pressAnimSpeed, settings.popupStyle, popupBackdrop)
+        if (!isolated) {
+            ScriptFrameTicker()
+            ModFxTicker()
+        }
     }
 }
 
@@ -632,24 +1195,28 @@ private class KeyboardBodyMotion(private val style: String, private val speed: F
 
     fun enter(delay: Int = 0): EnterTransition {
         val fade = fadeIn(tween(ms(145), ms(delay)))
+        val sp = spring<Float>(dampingRatio = 0.82f, stiffness = 520f * speed * speed)
         return when (style) {
-            "FADE", "WAVE" -> fade
+            "FADE" -> fade
+            "WAVE", "WAVE_SCALE", "CENTER" -> fade + scaleIn(sp, initialScale = 0.94f) + slideInVertically(
+                spring(dampingRatio = 0.82f, stiffness = 520f * speed * speed)
+            ) { it / 14 }
             "SPLIT" -> fade + slideInHorizontally(tween(ms(215), ms(delay))) { it / 8 }
             "FOLD" -> fade + slideInVertically(tween(ms(215), ms(delay))) { it / 10 }
             "SWEEP" -> fade + slideInHorizontally(tween(ms(195), ms(delay), easing = LinearOutSlowInEasing)) { it / 15 }
             "CASCADE" -> fade + slideInVertically(tween(ms(195), ms(delay), easing = LinearOutSlowInEasing)) { it / 7 }
             "SLIDE" -> fade + slideInVertically(tween(ms(175), ms(delay), easing = FastOutSlowInEasing)) { it / 5 }
-            else -> fade + scaleIn(tween(ms(175), ms(delay), easing = FastOutSlowInEasing), initialScale = 0.94f)
+            else -> fade + scaleIn(sp, initialScale = 0.94f)
         }
     }
 
     fun exit(delay: Int = 0): ExitTransition {
-        val fade = fadeOut(tween(ms(75), ms(delay), easing = FastOutLinearInEasing))
+        val fade = fadeOut(tween(ms(95), ms(delay), easing = FastOutLinearInEasing))
         return when (style) {
-            "SWEEP" -> fade + slideOutHorizontally(tween(ms(80), ms(delay))) { -it / 20 }
-            "CASCADE", "SLIDE" -> fade + slideOutVertically(tween(ms(80), ms(delay))) { -it / 10 }
-            "SCALE" -> fade + scaleOut(tween(ms(100), ms(delay)), targetScale = 0.97f)
-            else -> fade
+            "SWEEP" -> fade + slideOutHorizontally(tween(ms(85), ms(delay))) { -it / 20 }
+            "CASCADE", "SLIDE" -> fade + slideOutVertically(tween(ms(85), ms(delay))) { -it / 10 }
+            "FADE" -> fade
+            else -> fade + scaleOut(tween(ms(105), ms(delay)), targetScale = 0.96f)
         }
     }
 
@@ -678,10 +1245,10 @@ private class KeyWaveProgress(
         val y = row * 2f - 1f
         val distance = max(abs(x), abs(y))
         val start = when (style) {
-            "CENTER" -> 0.17f + 0.41f * distance
-            "SPLIT" -> 0.19f + 0.27f * (1f - abs(x)) + 0.08f * row
-            "FOLD" -> 0.16f + 0.39f * (1f - row)
-            else -> 0.23f + 0.26f * row + 0.17f * column
+            "CENTER" -> 0.03f + 0.32f * distance
+            "SPLIT" -> 0.03f + 0.24f * (1f - abs(x)) + 0.07f * row
+            "FOLD" -> 0.03f + 0.30f * (1f - row)
+            else -> 0.02f + 0.22f * row + 0.14f * column
         }
         val leaveStart = if (style == "CENTER") (1f - distance) * 0.39f else
             0.24f * (1f - row) + 0.16f * (1f - column)
@@ -745,13 +1312,35 @@ private fun PanelBody(
     keyMotion: KeyboardBodyMotion? = null,
     animationScope: AnimatedVisibilityScope? = null
 ) {
-    when (target.panel) {
-        ActivePanel.EMOJI -> EmojiPanel(state.emojiRecents, actions, settings, palette, font)
-        ActivePanel.GIF -> GifPanel(state, actions, settings, palette, font)
-        ActivePanel.CLIPBOARD -> ClipboardPanel(state, actions, settings, palette, font)
-        ActivePanel.VOICE -> VoicePanel(state, actions, voice, palette, font, spec)
-        ActivePanel.PLUGINS -> PluginsPanel(state, actions, palette, font)
-        else -> target.language?.let { lang ->
+    val studioBounds = LocalStudioBounds.current
+    val isPanel = target.panel == ActivePanel.EMOJI ||
+        target.panel == ActivePanel.GIF ||
+        target.panel == ActivePanel.CLIPBOARD ||
+        target.panel == ActivePanel.VOICE ||
+        target.panel == ActivePanel.PLUGINS
+    if (isPanel) {
+        if (studioBounds != null && active) {
+            DisposableEffect(studioBounds, target.panel) {
+                onDispose { studioBounds.panel.coords = null }
+            }
+        }
+        Box(
+            Modifier.fillMaxSize().then(
+                if (studioBounds != null && active) Modifier.onGloballyPositioned { studioBounds.panel.coords = it }
+                else Modifier
+            )
+        ) {
+            when (target.panel) {
+                ActivePanel.EMOJI -> EmojiPanel(state.emojiRecents, actions, settings, palette, font)
+                ActivePanel.GIF -> GifPanel(state, actions, settings, palette, font)
+                ActivePanel.CLIPBOARD -> ClipboardPanel(state, actions, settings, palette, font)
+                ActivePanel.VOICE -> VoicePanel(state, actions, voice, palette, font, spec)
+                ActivePanel.PLUGINS -> PluginsPanel(state, actions, palette, font)
+                else -> Unit
+            }
+        }
+    } else {
+        target.language?.let { lang ->
             KeyArea(target.page, state, lang, actions, settings, palette, font, popup, layer, glide,
                 active, keyMotion, animationScope)
         } ?: Unit
@@ -800,6 +1389,7 @@ private fun KeyArea(
 
 @Composable
 internal fun OneHandRail(modifier: Modifier, palette: KeyPalette, mode: String, context: Context) {
+    val isolated = LocalKeyboardIsolated.current
     Column(
         modifier.fillMaxHeight(),
         verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
@@ -807,12 +1397,12 @@ internal fun OneHandRail(modifier: Modifier, palette: KeyPalette, mode: String, 
     ) {
         Box(
             Modifier.size(44.dp).clip(RoundedCornerShape(16.dp)).background(palette.func)
-                .clickable { KeyboardPrefs.edit(context) { putString("one_handed", if (mode == "LEFT") "RIGHT" else "LEFT") } },
+                .clickable { if (!isolated) KeyboardPrefs.edit(context) { putString("one_handed", if (mode == "LEFT") "RIGHT" else "LEFT") } },
             contentAlignment = Alignment.Center
         ) { Icon(Icons.Rounded.SwapHoriz, "Перенести", tint = palette.onFunc) }
         Box(
             Modifier.size(44.dp).clip(CircleShape).background(palette.accentSoft)
-                .clickable { KeyboardPrefs.edit(context) { putString("one_handed", "OFF") } },
+                .clickable { if (!isolated) KeyboardPrefs.edit(context) { putString("one_handed", "OFF") } },
             contentAlignment = Alignment.Center
         ) { Icon(Icons.Rounded.OpenInFull, "Развернуть", tint = palette.onAccentSoft) }
     }
@@ -839,7 +1429,7 @@ private fun KeyGrid(
     val pluginLayouts = PluginRepository.layouts
     val scriptLayouts = ScriptHost.layoutOverrides
     val langLabels = remember(settings.languages, Languages.extra) { Languages.enabled(settings).map { it.label } }
-    val split = !state.numberPad && !settings.floating && settings.landscape && settings.landscapeSplit
+    val split = settings.isSplitActive(LocalConfiguration.current, state.numberPad)
     val letterRows = remember(
         lang, lang.rows, page, settings.showNumberRow, settings.showGlobeKey, settings.showEmojiKey, settings.punctuationKeys,
         settings.spaceLeftKey, settings.spaceRightKey, langLabels, pluginLayouts, scriptLayouts, settings.userLayouts
@@ -862,6 +1452,7 @@ private fun KeyGrid(
     val dense = remember(page, rows) { page == 0 && rows.any { r -> r.keys.count { it.type == KeyType.CHARACTER } >= 11 } }
     val hSpace = (if (dense) min(settings.keySpacingDp, 4f) else settings.keySpacingDp).dp
     val wave = if (keyMotion?.byKey == true && animationScope != null) keyMotion.progress(animationScope) else null
+    val openReveal = LocalOpenReveal.current
 
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(settings.rowSpacingDp.dp)) {
         rows.forEachIndexed { index, row ->
@@ -872,10 +1463,23 @@ private fun KeyGrid(
             } else rowModifier
             // Layout definitions list keys in physical left-to-right order, including Arabic.
             Row(animatedRow, horizontalArrangement = Arrangement.Absolute.spacedBy(hSpace)) {
+                val rowNorm = index.toFloat() / rows.lastIndex.coerceAtLeast(1)
                 for ((column, key) in row.keys.withIndex()) {
                     if (key.type == KeyType.SPACER) {
                         Spacer(Modifier.weight(key.weight))
                         continue
+                    }
+                    val colNorm = column.toFloat() / row.keys.lastIndex.coerceAtLeast(1)
+                    val openKeyMod = if (openReveal == null) Modifier else Modifier.graphicsLayer {
+                        val (mode, stateVal) = openReveal
+                        applyOpenKeyLayer(
+                            mode = mode,
+                            t = stateVal.value,
+                            rowNorm = rowNorm,
+                            colNorm = colNorm,
+                            colIndex = column,
+                            densityScale = density
+                        )
                     }
                     val isChar = key.type == KeyType.CHARACTER
                     KeyView(
@@ -901,17 +1505,80 @@ private fun KeyGrid(
                         numberRow = isNumberRow,
                         modifier = Modifier.weight(if (key.type == KeyType.ENTER && !state.numberPad) key.weight * settings.enterWidth else key.weight)
                             .fillMaxHeight()
-                            .then(wave?.modifier(index.toFloat() / rows.lastIndex.coerceAtLeast(1),
-                                column.toFloat() / row.keys.lastIndex.coerceAtLeast(1)) ?: Modifier),
+                            .then(openKeyMod)
+                            .then(wave?.modifier(rowNorm, colNorm) ?: Modifier),
                         holdSymbol = if (isChar) holdSymbols[key] else null,
                         translatorSpace = state.panel == ActivePanel.TRANSLATE,
                         editorEnter = state.panel == ActivePanel.KEYBOARD,
                         liveUpper = { state.shift != ShiftState.OFF && state.symbolsPage == 0 },
                         gapX = hSpace,
-                        gapY = settings.rowSpacingDp.dp
+                        gapY = settings.rowSpacingDp.dp,
+                        rowIndex = index,
+                        enterActionName = if (key.type == KeyType.ENTER) enterActionSelector(enter) else null
                     )
                 }
             }
         }
     }
+}
+
+internal fun blurThemeImage(image: ImageBitmap, strength: Float): ImageBitmap {
+    val bitmap = image.asAndroidBitmap()
+    val scale = (144f / max(bitmap.width, bitmap.height)).coerceAtMost(1f)
+    val width = (bitmap.width * scale).roundToInt().coerceAtLeast(1)
+    val height = (bitmap.height * scale).roundToInt().coerceAtLeast(1)
+    val sampled = android.graphics.Bitmap.createBitmap(width, height, android.graphics.Bitmap.Config.ARGB_8888)
+    val copied = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && bitmap.config == android.graphics.Bitmap.Config.HARDWARE) {
+        bitmap.copy(android.graphics.Bitmap.Config.ARGB_8888, false) ?: return image
+    } else null
+    val readable = copied ?: bitmap
+    try {
+        android.graphics.Canvas(sampled).drawBitmap(
+            readable, null, android.graphics.Rect(0, 0, width, height),
+            android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
+        )
+    } finally {
+        copied?.recycle()
+    }
+    val pixels = IntArray(width * height)
+    val scratch = IntArray(pixels.size)
+    sampled.getPixels(pixels, 0, width, 0, 0, width, height)
+    val radius = (strength / 24f * 9f).roundToInt().coerceIn(1, 18)
+    val count = 2 * radius + 1
+    fun pass(source: IntArray, target: IntArray, horizontal: Boolean) {
+        val lines = if (horizontal) height else width
+        val len = if (horizontal) width else height
+        for (line in 0 until lines) {
+            fun idx(i: Int): Int {
+                val c = i.coerceIn(0, len - 1)
+                return if (horizontal) line * width + c else c * width + line
+            }
+            var sa = 0
+            var sr = 0
+            var sg = 0
+            var sb = 0
+            for (i in -radius..radius) {
+                val p = source[idx(i)]
+                sa += p ushr 24
+                sr += (p ushr 16) and 255
+                sg += (p ushr 8) and 255
+                sb += p and 255
+            }
+            for (i in 0 until len) {
+                target[idx(i)] = ((sa / count) shl 24) or ((sr / count) shl 16) or ((sg / count) shl 8) or (sb / count)
+                val out = source[idx(i - radius)]
+                val inp = source[idx(i + radius + 1)]
+                sa += (inp ushr 24) - (out ushr 24)
+                sr += ((inp ushr 16) and 255) - ((out ushr 16) and 255)
+                sg += ((inp ushr 8) and 255) - ((out ushr 8) and 255)
+                sb += (inp and 255) - (out and 255)
+            }
+        }
+    }
+    repeat(2) {
+        pass(pixels, scratch, horizontal = true)
+        pass(scratch, pixels, horizontal = false)
+    }
+    sampled.setPixels(pixels, 0, width, 0, 0, width, height)
+    return sampled.asImageBitmap()
 }

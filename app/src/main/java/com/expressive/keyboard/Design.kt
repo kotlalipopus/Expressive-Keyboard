@@ -73,12 +73,16 @@ enum class DesignStyle(
     ),
     NEON("NEON", "Неон", "Почти чёрный фон, тонкие светящиеся контуры", "builtin.neon", ExpressiveShapePreset.CIRCLE, "TEKTUR", 7f, 500),
     NEUMORPH("NEUMORPH", "Неоморфизм", "Мягкие выпуклые клавиши из материала фона", "builtin.neumorph", ExpressiveShapePreset.CIRCLE, "ROUNDED", 14f, 600),
-    MINECRAFT("MINECRAFT", "Minecraft", "Каменные кнопки из пикселей, земля, пиксельный шрифт и зелёный Enter", "builtin.minecraft", ExpressiveShapePreset.CIRCLE, "SYSTEM", 0f, 500),
+    MINECRAFT("MINECRAFT", "Minecraft", "Каменные кнопки из пикселей, земля, пиксельный шрифт и зелёный Enter", "builtin.minecraft", ExpressiveShapePreset.CIRCLE, "PIXEL", 0f, 500),
     SAMSUNG("SAMSUNG", "Samsung One UI", "Плоские светлые клавиши и синий акцент, как у клавиатуры Samsung", "builtin.samsung", ExpressiveShapePreset.CIRCLE, "SYSTEM", 9f, 400),
     NOTHING("NOTHING", "Nothing", "Монохром, матричный шрифт MatrixMonoPrint и красный акцент Nothing", "builtin.nothing", ExpressiveShapePreset.CIRCLE, "MATRIX", 10f, 400);
 
     fun apply(context: Context) {
         if (skin.isNotEmpty() && !PluginRepository.isEnabled(skin)) PluginRepository.setEnabled(context, skin, true)
+        val currentSettings = KeyboardPrefs.current(context)
+        if (skin.isNotEmpty()) {
+            ThemeOptions.set(context, currentSettings, skin, "font", null)
+        }
         KeyboardPrefs.edit(context) {
             putString("design_style", id)
             putString("skin_plugin", skin)
@@ -86,6 +90,9 @@ enum class DesignStyle(
             putInt("wave_count", shape.defaultWaves)
             putFloat("wave_amplitude_percent", shape.defaultAmplitude)
             putFloat("corner_radius_dp", corner)
+            putBoolean("corner_radius_user", false)
+            putString("font_style", font)
+            putBoolean("font_style_user", false)
             // сбрасываем ручные переопределения фона/клавиш, чтобы цвета новой темы применялись чисто
             // (выбранный пользователем акцентный цвет и Monet сохраняются)
             remove("color_background")
@@ -93,10 +100,6 @@ enum class DesignStyle(
             remove("color_key_text")
             remove("color_func")
             remove("color_func_text")
-            if (this@DesignStyle == GLASS && KeyboardPrefs.current(context).windowBlur == "OFF") {
-                putString("window_blur", "THEME")
-            }
-            // шрифт и толщину букв тема не трогает — их выбирает сам пользователь (в том числе свой шрифт)
         }
     }
 
@@ -125,9 +128,7 @@ internal fun DesignPicker(settings: KeyboardSettings) {
                 settings.copy(skinPlugin = d.skin, designStyle = d.id, shapePreset = d.shape.id, cornerRadiusDp = d.corner)
             }
             val skin = remember(plugin, previewSettings, dark) {
-                plugin?.skin?.let { s ->
-                    runCatching { ThemeOptions.build(plugin, s, ThemeOptions.values(previewSettings, plugin.id), previewSettings, dark) }.getOrNull()
-                }
+                ThemeOptions.withLiquidEffect(plugin?.let { ThemeOptions.resolve(it, previewSettings, dark) }, previewSettings)
             }
             Column(
                 Modifier.width(168.dp).clip(RoundedCornerShape(corner)).background(bg)

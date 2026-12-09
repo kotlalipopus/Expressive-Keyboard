@@ -25,40 +25,34 @@ internal fun WhatsNewPage(onNavigate: (SettingsPage) -> Unit) {
     InfoCard(Icons.Rounded.NewReleases, tr("В версии {0}", BuildConfig.VERSION_NAME.substringBefore('-')))
     SettingsSection("В этом обновлении") {
         ActionItem(
-            Icons.Rounded.Style,
-            "Обновлённые темы и автосинхронизация",
-            "Переработаны Liquid Glass, Nothing, Неон, Неоморфизм, Классика и Samsung One UI; добавлены шрифты Inter, Geist, Tektur и Matrix, минималистичные превью без букв и автообновление изменённых настроек темы.",
+            Icons.Rounded.Palette,
+            "Полноценная студия тем",
+            "Настоящая живая клавиатура в редакторе, слои клавиш, умный генератор палитры из фото, переменные \$var, стекло, орбы, встроенные шрифты (.ttf/.otf), экспорт .zip/.json и синхронизация шрифтов и форм.",
             onClick = { onNavigate(SettingsPage.THEMES) }
         )
         ActionItem(
-            Icons.Rounded.Apps,
-            "Новая иконка приложения",
-            "Чёрно-белая адаптивная иконка, аккуратно вписанная в круг, и выбор между «Новой» и «Старой» в настройках приложения.",
-            onClick = { onNavigate(SettingsPage.ABOUT) }
+            Icons.Rounded.Animation,
+            "Анимации открытия клавиатуры",
+            "7 выразительных стилей появления (Пружинный взлёт, Домино 3D, Ударная волна, Каскад рядов, Шторка, Оригами 3D, Цифровой дождь) с живым превью и быстрой проверкой (по умолчанию выключено).",
+            onClick = { onNavigate(SettingsPage.ANIMATIONS) }
         )
         ActionItem(
-            Icons.Rounded.RoundedCorner,
-            "Скруглённые верхние углы без шапки",
-            "Верхние два края клавиатуры остаются скруглёнными даже при выключенной верхней панели (можно переключить в «Клавишах и кнопках»).",
-            onClick = { onNavigate(SettingsPage.KEYS) }
+            Icons.Rounded.MusicNote,
+            "Свой звук для каждой клавиши",
+            "Назначайте синтезированный звук или свой аудиофайл (.mp3, .ogg, .wav) для пробела, Enter, Backspace, Shift и отдельных букв — как в настройках, так и внутри своей темы.",
+            onClick = { onNavigate(SettingsPage.FEEDBACK) }
         )
         ActionItem(
-            Icons.Rounded.Search,
-            "Умный поиск сразу показывает опцию",
-            "При выборе результата поиска нужный раздел плавно прокручивается к самой опции и подсвечивает её.",
-            onClick = { onNavigate(SettingsPage.HOME) }
-        )
-        ActionItem(
-            Icons.Rounded.EmojiEmotions,
-            "Подсказки эмодзи и новые раскладки",
-            "Подсказки подходящих эмодзи по набранному слову, фонетический бенгальский (Avro), урду (Индия), исправление RTL-символов в персидском и точнее свайп-набор.",
-            onClick = { onNavigate(SettingsPage.TYPING) }
-        )
-        ActionItem(
-            Icons.Rounded.Spellcheck,
-            "Исправлено красное подчёркивание слов",
-            "Расширены подтипы ввода и языковые теги для системной проверки правописания, чтобы слова на выбранном языке не помечались ошибочными.",
+            Icons.Rounded.Gesture,
+            "Нейросетевой свайп-набор и языки",
+            "Более точный свайп-набор с контекстной языковой моделью, поддержка сингальского ввода, улучшенный Telex, обновлённый русский словарь и исправленное переключение языков.",
             onClick = { onNavigate(SettingsPage.LANGUAGES) }
+        )
+        ActionItem(
+            Icons.Rounded.AutoAwesome,
+            "Обновлённый интерфейс M3 Expressive",
+            "Баннер новых обновлений сверху вкладок, адаптивная векторная иконка в заголовке, улучшенная анимация нижней навигации, кнопки «Отменить» и «Повторить действие» и полная английская локализация редактора.",
+            onClick = { onNavigate(SettingsPage.ABOUT) }
         )
     }
 }

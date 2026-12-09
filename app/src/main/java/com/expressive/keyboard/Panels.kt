@@ -158,8 +158,15 @@ internal fun PillButton(text: String, bg: Color, fg: Color, font: FontFamily, on
 }
 
 @Composable
-internal fun RepeatingBackspace(palette: KeyPalette, onDelete: () -> Unit) {
+internal fun RepeatingBackspace(
+    palette: KeyPalette,
+    onDown: () -> Unit = {},
+    onTick: () -> Unit = {},
+    onDelete: () -> Unit
+) {
     val cb by rememberUpdatedState(onDelete)
+    val cDown by rememberUpdatedState(onDown)
+    val cTick by rememberUpdatedState(onTick)
     Box(
         modifier = Modifier
             .size(width = 64.dp, height = 44.dp)
@@ -168,11 +175,13 @@ internal fun RepeatingBackspace(palette: KeyPalette, onDelete: () -> Unit) {
             .pointerInput(Unit) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
+                    cDown()
                     cb()
                     var interval = 420L
                     while (true) {
                         val ended = withTimeoutOrNull(interval) { awaitPressEnd(down.id) }
                         if (ended != null) break
+                        cTick()
                         cb()
                         interval = 55L
                     }
@@ -226,12 +235,15 @@ private fun TranslateHeader(title: String, palette: KeyPalette, font: FontFamily
 @Composable
 internal fun TranslatorBar(state: KeyboardState, actions: KeyboardActions, settings: KeyboardSettings, palette: KeyPalette, font: FontFamily) {
     val context = LocalContext.current
+    val isolated = LocalKeyboardIsolated.current
     val input = state.translatorInput
     val target = settings.translateTarget
-    val groups = remember(settings.languages, Languages.extra) { translateLanguages(settings) }
-    val targetName = remember(target, groups) {
-        (groups.second + groups.first + groups.third).firstOrNull { it.code == target }?.let { l ->
-            if (l.code.startsWith("en")) "EN" + l.code.removePrefix("en").uppercase() else l.name
+    // Быстрое определение названия выбранного языка без сортировки всех 207+ языков при открытии переводчика
+    val targetName = remember(target, Languages.extra) {
+        EnglishVariants.LIST.firstOrNull { it.first == target }?.let { (code, _) ->
+            "EN" + code.removePrefix("en").uppercase()
+        } ?: Languages.all.firstOrNull { it.id == target }?.let { l ->
+            if (l.id.startsWith("en")) "EN" + l.id.removePrefix("en").uppercase() else l.spaceLabel.substringBefore(" · ")
         } ?: target.uppercase()
     }
     var pick by remember { mutableStateOf(false) }
@@ -243,12 +255,14 @@ internal fun TranslatorBar(state: KeyboardState, actions: KeyboardActions, setti
             state.translatorLoading = false
             return@LaunchedEffect
         }
+        state.translatorResult = ""
         state.translatorLoading = true
         // региональный английский переводит ИИ по ключу пользователя: запросов меньше — ждём, пока допечатают
         val region = EnglishVariants.regionName(target)
         val keys = AiKeys.of(settings)
         val viaAi = region != null && AiFix.hasLlm(keys)
         delay(if (viaAi) 900L else 350L)
+        if (state.translatorInput != input) return@LaunchedEffect
         // нет сети в первый раз — ещё одна попытка, прежде чем сдаться
         // языки раскладок — подсказка, на каком языке набран текст (текущая — первой)
         val hints = (listOf(state.language.id) + Languages.enabled(settings).map { it.id }).map { it.substringBefore('-') }.distinct()
@@ -264,13 +278,17 @@ internal fun TranslatorBar(state: KeyboardState, actions: KeyboardActions, setti
         if (r.isFailure) r = Translator.translate(input, "auto", target, hints)
         if (r.isFailure) {
             delay(800L)
+            if (state.translatorInput != input) return@LaunchedEffect
             r = Translator.translate(input, "auto", target, hints)
         }
-        state.translatorResult = r.getOrElse { "" }
-        failed = r.isFailure
-        state.translatorLoading = false
+        if (state.translatorInput == input) {
+            state.translatorResult = r.getOrElse { "" }
+            failed = r.isFailure
+            state.translatorLoading = false
+        }
     }
     if (pick) {
+        val groups = remember(settings.languages, Languages.extra) { translateLanguages(settings) }
         Column(Modifier.fillMaxWidth().panelSurface(palette).padding(horizontal = 8.dp, vertical = 6.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -291,12 +309,12 @@ internal fun TranslatorBar(state: KeyboardState, actions: KeyboardActions, setti
             ) {
                 if (groups.first.isNotEmpty()) {
                     item(span = { GridItemSpan(maxLineSpan) }) { TranslateHeader(tr("Ваши языки"), palette, font) }
-                    gridItems(groups.first) { TranslatePill(it, target, palette, font) { code -> KeyboardPrefs.edit(context) { putString("translate_target", code) }; pick = false } }
+                    gridItems(groups.first) { TranslatePill(it, target, palette, font) { code -> if (!isolated) KeyboardPrefs.edit(context) { putString("translate_target", code) }; pick = false } }
                 }
                 item(span = { GridItemSpan(maxLineSpan) }) { TranslateHeader(tr("Английский"), palette, font) }
-                gridItems(groups.second) { TranslatePill(it, target, palette, font) { code -> KeyboardPrefs.edit(context) { putString("translate_target", code) }; pick = false } }
+                gridItems(groups.second) { TranslatePill(it, target, palette, font) { code -> if (!isolated) KeyboardPrefs.edit(context) { putString("translate_target", code) }; pick = false } }
                 item(span = { GridItemSpan(maxLineSpan) }) { TranslateHeader(tr("Все языки"), palette, font) }
-                gridItems(groups.third) { TranslatePill(it, target, palette, font) { code -> KeyboardPrefs.edit(context) { putString("translate_target", code) }; pick = false } }
+                gridItems(groups.third) { TranslatePill(it, target, palette, font) { code -> if (!isolated) KeyboardPrefs.edit(context) { putString("translate_target", code) }; pick = false } }
             }
         }
         return
@@ -322,7 +340,8 @@ internal fun TranslatorBar(state: KeyboardState, actions: KeyboardActions, setti
                 if (inputScroll.maxValue <= 0) return@LaunchedEffect
                 if (cursor >= input.length) inputScroll.scrollTo(inputScroll.maxValue)
                 else {
-                    val r = layout.getCursorRect(cursor)
+                    val safeCursor = cursor.coerceIn(0, layout.layoutInput.text.length)
+                    val r = layout.getCursorRect(safeCursor)
                     val viewport = inputScroll.viewportSize
                     when {
                         r.top < inputScroll.value -> inputScroll.scrollTo(r.top.toInt())
@@ -351,7 +370,8 @@ internal fun TranslatorBar(state: KeyboardState, actions: KeyboardActions, setti
                             drawContent()
                             val layout = textLayout
                             if (!empty && layout != null) {
-                                val r = layout.getCursorRect(cursor)
+                                val safeCursor = cursor.coerceIn(0, layout.layoutInput.text.length)
+                                val r = layout.getCursorRect(safeCursor)
                                 drawRect(
                                     color = palette.accent,
                                     topLeft = Offset(r.left, r.top),
@@ -363,6 +383,7 @@ internal fun TranslatorBar(state: KeyboardState, actions: KeyboardActions, setti
                 )
             }
             val result = when {
+                input.isBlank() -> ""
                 state.translatorLoading -> tr("Перевожу…")
                 failed -> tr("Не удалось перевести — проверьте интернет")
                 else -> state.translatorResult
@@ -374,20 +395,29 @@ internal fun TranslatorBar(state: KeyboardState, actions: KeyboardActions, setti
             }
         }
         if (input.isNotEmpty()) {
+            val canSend = !state.translatorLoading && state.translatorResult.isNotBlank()
             Box(
                 Modifier.size(40.dp).clip(CircleShape).clickable {
                     state.translatorInput = ""
                     state.translatorCursor = 0
+                    state.translatorResult = ""
+                    state.translatorLoading = false
                 },
                 contentAlignment = Alignment.Center
             ) {
                 Icon(Icons.Rounded.Close, null, tint = palette.muted, modifier = Modifier.size(20.dp))
             }
             Box(
-                Modifier.size(44.dp).clip(CircleShape).background(palette.accent).clickable { actions.insertTranslation() },
+                Modifier.size(44.dp).clip(CircleShape)
+                    .background(if (canSend) palette.accent else palette.func)
+                    .clickable(enabled = canSend) { actions.insertTranslation() },
                 contentAlignment = Alignment.Center
             ) {
-                Icon(Icons.AutoMirrored.Rounded.Send, null, tint = palette.onAccent, modifier = Modifier.size(20.dp))
+                Icon(
+                    Icons.AutoMirrored.Rounded.Send, null,
+                    tint = if (canSend) palette.onAccent else palette.muted,
+                    modifier = Modifier.size(20.dp)
+                )
             }
         }
     }
@@ -549,7 +579,11 @@ internal fun EmojiPanel(recents: List<String>, actions: KeyboardActions, setting
                     EmojiTab(tab == i, palette, slot, section.icon, style, emojiFont) { openSection(i) }
                 }
             }
-            RepeatingBackspace(palette) { actions.deleteBackward() }
+            RepeatingBackspace(
+                palette,
+                onDown = { actions.keyDown(KeyModel("", KeyType.BACKSPACE)) },
+                onTick = { actions.keyTick() }
+            ) { actions.deleteBackward() }
         }
     }
 }
@@ -776,6 +810,8 @@ internal fun GifPanel(state: KeyboardState, actions: KeyboardActions, settings: 
 /** Нажатие — вставить, ✕ — удалить запись, 📌 (или долгое нажатие) — закрепить: закреплённые не стираются «Очистить». */
 @Composable
 internal fun ClipboardPanel(state: KeyboardState, actions: KeyboardActions, settings: KeyboardSettings, palette: KeyPalette, font: FontFamily) {
+    val context = LocalContext.current
+    val isolated = LocalKeyboardIsolated.current
     val pinned = state.pinnedClips.toList()
     var onlyPinned by remember { mutableStateOf(false) }
     val activeOnlyPinned = onlyPinned && pinned.isNotEmpty()
@@ -785,6 +821,7 @@ internal fun ClipboardPanel(state: KeyboardState, actions: KeyboardActions, sett
         settings.clipboardPinnedTop -> pinned + unpinned
         else -> unpinned + pinned
     }
+    val needPhotoPerm = !isolated && settings.clipScreenshots && !settings.clipScreenshotsBannerDismissed && !settings.incognito && !ClipStore.hasPhotoAccess(context)
     Column(
         modifier = Modifier.fillMaxSize().panelSurface(palette).padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -813,6 +850,43 @@ internal fun ClipboardPanel(state: KeyboardState, actions: KeyboardActions, sett
             }
             if (!activeOnlyPinned && items.size > pinned.size) {
                 PillButton(tr("Очистить"), palette.func, palette.onFunc, font) { actions.clearClipboard() }
+            }
+        }
+        if (needPhotoPerm) {
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(palette.func)
+                    .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    tr(if (ClipStore.hasLimitedPhotoAccess(context)) "Скриншоты: выберите «Все фото»" else "Скриншоты: нужен доступ к фото"),
+                    Modifier.weight(1f), color = palette.onFunc, fontFamily = font, fontSize = 12.sp, maxLines = 2
+                )
+                PillButton(tr("Разрешить"), palette.accent, palette.onAccent, font) {
+                    runCatching {
+                        context.startActivity(
+                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }
+                }
+                Box(
+                    Modifier
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .clickable {
+                            KeyboardPrefs.edit(context) { putBoolean("clip_screenshots_banner_dismissed", true) }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Rounded.Close,
+                        tr("Скрыть"),
+                        tint = palette.onFunc.copy(alpha = 0.72f),
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
         }
         if (items.isEmpty()) {
@@ -907,7 +981,7 @@ internal fun VoicePanel(
                     scaleY = s
                 }
                 .then(
-                    LocalSkin.current?.buttons?.let { b -> Modifier.skinButtonSurface(b, palette, listening) }
+                    LocalSkin.current?.buttons?.let { b -> Modifier.skinButtonSurface(b, palette, listening, spec = spec) }
                         ?: Modifier.wavyBackground(spec, if (listening) palette.accent else palette.func) { rotation.value % 360f }
                 )
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { actions.toggleVoice() },
@@ -1075,7 +1149,11 @@ internal fun PluginsPanel(state: KeyboardState, actions: KeyboardActions, palett
                 tr(state.pluginStatus), Modifier.weight(1f), color = palette.muted, fontFamily = font, fontSize = 12.sp,
                 maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center
             )
-            RepeatingBackspace(palette) { actions.deleteBackward() }
+            RepeatingBackspace(
+                palette,
+                onDown = { actions.keyDown(KeyModel("", KeyType.BACKSPACE)) },
+                onTick = { actions.keyTick() }
+            ) { actions.deleteBackward() }
         }
     }
 }

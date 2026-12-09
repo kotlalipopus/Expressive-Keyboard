@@ -170,8 +170,35 @@ object HapticsEngine {
         return if (hasMotor == true) v else null
     }
 
+    private val touchAttributes: Any by lazy {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            android.os.VibrationAttributes.Builder()
+                .setUsage(android.os.VibrationAttributes.USAGE_TOUCH)
+                .build()
+        } else {
+            android.media.AudioAttributes.Builder()
+                .setUsage(android.media.AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+        }
+    }
+
     private fun play(v: Vibrator, effect: VibrationEffect) {
-        worker.post { runCatching { v.vibrate(effect) } }
+        worker.post {
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    v.vibrate(effect, touchAttributes as android.os.VibrationAttributes)
+                } else {
+                    @Suppress("DEPRECATION")
+                    v.vibrate(effect, touchAttributes as android.media.AudioAttributes)
+                }
+            }
+        }
+    }
+
+    fun vibrateMs(context: Context, ms: Int) {
+        val v = motor(context) ?: return
+        play(v, VibrationEffect.createOneShot(ms.toLong().coerceIn(1L, 500L), VibrationEffect.DEFAULT_AMPLITUDE))
     }
 
     // ---------------------------------------------------------------- свой звук нажатия
@@ -249,6 +276,185 @@ object HapticsEngine {
         playSound(context, s.copy(soundEnabled = true), special)
     }
 
+    // ---------------------------------------------------------------- звуки отдельных клавиш
+
+    private var extraPool: android.media.SoundPool? = null
+    private val extraIds = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    private val extraLoaded = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
+    @Volatile private var pendingExtra: Triple<Int, Float, Long>? = null
+    @Volatile private var keySoundsRaw = ""
+    @Volatile private var keySoundsCache: Map<String, String> = emptyMap()
+
+    fun parseKeySounds(raw: String): Map<String, String> {
+        if (raw == keySoundsRaw) return keySoundsCache
+        val parsed = if (raw.isBlank()) emptyMap() else runCatching {
+            val o = org.json.JSONObject(raw)
+            val m = LinkedHashMap<String, String>()
+            o.keys().forEach { k ->
+                val v = o.optString(k).trim()
+                if (k.isNotBlank() && v.isNotEmpty()) m[k] = v
+            }
+            m
+        }.getOrDefault(emptyMap())
+        keySoundsCache = parsed
+        keySoundsRaw = raw
+        return parsed
+    }
+
+    fun keySoundSelectorChain(type: KeyType, label: String): List<String> {
+        val out = ArrayList<String>(4)
+        if (type == KeyType.CHARACTER && label.isNotEmpty()) {
+            out += "key:${label.lowercase()}"
+            if (label.length == 1) {
+                if (label[0].isDigit()) out += "digit"
+                else if (!label[0].isLetterOrDigit()) out += "punct"
+            }
+            out += "letter"
+        } else when (type) {
+            KeyType.SHIFT -> { out += "shift"; out += "func" }
+            KeyType.BACKSPACE -> { out += "backspace"; out += "func" }
+            KeyType.MODE_SYMBOLS, KeyType.SYMBOLS_PAGE -> { out += "mode"; out += "func" }
+            KeyType.GLOBE -> { out += "globe"; out += "func" }
+            KeyType.STICKERS -> { out += "emoji"; out += "func" }
+            KeyType.SPACE -> out += "space"
+            KeyType.ENTER -> out += "enter"
+            else -> Unit
+        }
+        out += "*"
+        return out
+    }
+
+    fun resolveUserKeySound(s: KeyboardSettings, type: KeyType, label: String): String? {
+        if (s.keySounds.isBlank()) return null
+        val map = parseKeySounds(s.keySounds)
+        if (map.isEmpty()) return null
+        for (sel in keySoundSelectorChain(type, label)) {
+            map[sel]?.let { return it }
+        }
+        return null
+    }
+
+    fun userKeySoundDir(context: Context): java.io.File =
+        java.io.File(context.filesDir, "user_key_sounds").apply { mkdirs() }
+
+    fun userKeySoundFile(context: Context, fileName: String): java.io.File? {
+        val safe = fileName.substringAfterLast('/').substringAfterLast('\\')
+        if (safe.isBlank() || safe.contains("..")) return null
+        return java.io.File(userKeySoundDir(context), safe).takeIf { it.isFile }
+    }
+
+    fun saveUserKeySoundFile(context: Context, selector: String, uri: android.net.Uri): Result<String> = runCatching {
+        val safeSel = selector.replace(Regex("[^A-Za-z0-9_]"), "_").take(24).ifBlank { "key" }
+        val fileName = "${safeSel}_${System.currentTimeMillis()}.aud"
+        val out = java.io.File(userKeySoundDir(context), fileName)
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            val bytes = input.readBytes()
+            require(bytes.size in 1..1_048_576) { "Нужен файл до 1 МБ" }
+            out.writeBytes(bytes)
+        } ?: error("Не удалось открыть аудиофайл")
+        fileName
+    }
+
+    fun deleteUserKeySoundFile(context: Context, spec: String?) {
+        if (spec == null || !spec.startsWith("file:")) return
+        val file = userKeySoundFile(context, spec.removePrefix("file:")) ?: return
+        extraIds.remove(file.absolutePath)
+        file.delete()
+    }
+
+    private fun ensureExtraPool(): android.media.SoundPool? {
+        extraPool?.let { return it }
+        return runCatching {
+            android.media.SoundPool.Builder()
+                .setMaxStreams(8)
+                .setAudioAttributes(
+                    android.media.AudioAttributes.Builder()
+                        .setUsage(android.media.AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
+                )
+                .build().also { sp ->
+                    sp.setOnLoadCompleteListener { pool, id, status ->
+                        if (status != 0) return@setOnLoadCompleteListener
+                        extraLoaded += id
+                        val p = pendingExtra
+                        if (p != null && p.first == id && android.os.SystemClock.uptimeMillis() - p.third < 700L) {
+                            pendingExtra = null
+                            runCatching { pool.play(id, p.second, p.second, 1, 0, 1f) }
+                        }
+                    }
+                    extraPool = sp
+                }
+        }.getOrNull()
+    }
+
+    fun playFileSound(context: Context, file: java.io.File, volume: Float, special: Boolean = false) {
+        if (!file.isFile) return
+        val sp = ensureExtraPool() ?: return
+        val path = file.absolutePath
+        if (extraIds.size > 40) {
+            extraIds.clear()
+            extraLoaded.clear()
+            runCatching { sp.release() }
+            extraPool = null
+            ensureExtraPool() ?: return
+        }
+        val activePool = extraPool ?: return
+        val id = extraIds.getOrPut(path) { activePool.load(path, 1) }
+        if (id != 0 && id in extraLoaded) {
+            val rate = (if (special) 0.94f else 1f) * (0.97f + jitter.nextFloat() * 0.06f)
+            runCatching { activePool.play(id, volume, volume, 1, 0, rate) }
+        } else if (id != 0) {
+            pendingExtra = Triple(id, volume, android.os.SystemClock.uptimeMillis())
+        }
+    }
+
+    fun playKeySoundSpec(
+        context: Context,
+        s: KeyboardSettings,
+        spec: String,
+        special: Boolean,
+        customFile: java.io.File? = null
+    ) {
+        val vol = s.soundVolume.coerceIn(0.05f, 1f)
+        if (customFile != null && customFile.isFile) {
+            playFileSound(context, customFile, vol, special)
+            return
+        }
+        val clean = spec.trim()
+        when {
+            clean.equals("NONE", true) -> return
+            clean.equals("SYSTEM", true) -> systemClick(context, s, special)
+            clean.startsWith("file:") -> {
+                val f = userKeySoundFile(context, clean.removePrefix("file:"))
+                if (f != null) playFileSound(context, f, vol, special)
+                else systemClick(context, s, special)
+            }
+            else -> {
+                val st = KeySoundStyle.entries.firstOrNull { it.id.equals(clean, true) }
+                val files = st?.let { KeySounds.files(context, it) }
+                val file = files?.getOrElse(if (special) 1 else 0) { files.firstOrNull() }
+                if (file != null) playFileSound(context, file, vol, special)
+                else playSound(context, s, special)
+            }
+        }
+    }
+
+    fun previewKeySound(
+        context: Context,
+        volume: Float,
+        spec: String?,
+        customFile: java.io.File? = null,
+        special: Boolean = false
+    ) {
+        val s = KeyboardSettings(soundEnabled = true, soundVolume = volume.coerceIn(0.35f, 1f))
+        if (customFile != null) {
+            playFileSound(context, customFile, s.soundVolume, special)
+        } else if (!spec.isNullOrBlank()) {
+            playKeySoundSpec(context, s, spec, special, null)
+        }
+    }
+
     private fun playSound(context: Context, s: KeyboardSettings, special: Boolean) {
         if (!s.soundEnabled) return
         if (ensurePool(context, s)) {
@@ -272,19 +478,49 @@ object HapticsEngine {
         worker.post { runCatching { audio?.playSoundEffect(fx, vol) } }
     }
 
-    fun keyPress(context: Context, view: View?, s: KeyboardSettings, special: Boolean) {
-        playSound(context, s, special)
+    fun keyPress(
+        context: Context,
+        view: View?,
+        s: KeyboardSettings,
+        special: Boolean,
+        keySoundOverride: String? = null,
+        keySoundFile: java.io.File? = null
+    ) {
+        if (s.soundEnabled) {
+            when {
+                keySoundFile != null -> playFileSound(context, keySoundFile, s.soundVolume, special)
+                !keySoundOverride.isNullOrBlank() -> playKeySoundSpec(context, s, keySoundOverride, special)
+                else -> playSound(context, s, special)
+            }
+        }
         if (!s.hapticsEnabled) return
         runCatching {
+            val mode = HapticMode.fromId(s.hapticMode)
+            val boost = s.strongSpecialKeys && special
+            if (mode == HapticMode.SYSTEM && view?.isAttachedToWindow == true) {
+                // HapticFeedbackConstants.CONFIRM часто игнорируется в IME на MIUI/HyperOS/OEM-прошивках,
+                // хотя performHapticFeedback возвращает true — из-за этого пробел/Enter/Shift/Backspace молчали.
+                if (boost) {
+                    val v = motor(context)
+                    if (v != null) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            play(v, VibrationEffect.createPredefined(VibrationEffect.EFFECT_HEAVY_CLICK))
+                        } else oneShot(v, 20L, 190)
+                        return
+                    }
+                }
+                if (view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING)) {
+                    return
+                }
+            }
             val v = motor(context)
             if (v == null) {
-                view?.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                view?.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP, HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING)
                 return
             }
-            val boost = s.strongSpecialKeys && special
             val q = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
-            when (HapticMode.fromId(s.hapticMode)) {
-                HapticMode.CLICK -> if (q) play(v,
+            when (mode) {
+                HapticMode.SYSTEM, HapticMode.CLICK -> if (q) play(v,
                     VibrationEffect.createPredefined(if (boost) VibrationEffect.EFFECT_HEAVY_CLICK else VibrationEffect.EFFECT_CLICK)
                 ) else oneShot(v, if (boost) 22L else 12L, if (boost) 200 else 140)
                 HapticMode.TICK -> if (q) play(v,
@@ -305,26 +541,47 @@ object HapticsEngine {
     fun tick(context: Context, view: View?, s: KeyboardSettings) {
         if (!s.hapticsEnabled) return
         runCatching {
+            if (HapticMode.fromId(s.hapticMode) == HapticMode.SYSTEM && view?.isAttachedToWindow == true) {
+                if (view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK, HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING)) {
+                    return
+                }
+            }
             val v = motor(context)
             if (v != null) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     play(v, VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK))
                 } else oneShot(v, 7L, 80)
-            } else view?.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            } else view?.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK, HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING)
         }
     }
 
-    fun release(context: Context, s: KeyboardSettings) {
+    fun release(context: Context, view: View?, s: KeyboardSettings) {
         if (!s.hapticsEnabled || !s.vibrateOnRelease) return
         runCatching {
+            if (HapticMode.fromId(s.hapticMode) != HapticMode.CUSTOM) {
+                if (HapticMode.fromId(s.hapticMode) == HapticMode.SYSTEM && view?.isAttachedToWindow == true) {
+                    val constant = if (Build.VERSION.SDK_INT >= 27) HapticFeedbackConstants.KEYBOARD_RELEASE
+                    else HapticFeedbackConstants.CLOCK_TICK
+                    if (view.performHapticFeedback(constant, HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING)) {
+                        return
+                    }
+                }
+                val v = motor(context)
+                if (v != null) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        play(v, VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK))
+                    } else oneShot(v, 7L, 80)
+                } else view?.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK, HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING)
+                return
+            }
             val v = motor(context) ?: return
             oneShot(v, (s.vibrationMs * 0.45f).toLong(), (s.vibrationAmplitude * 0.5f).toInt())
         }
     }
 
-    fun preview(context: Context, mode: HapticMode, durationMs: Float, amplitude: Float) {
+    fun preview(context: Context, view: View, mode: HapticMode, durationMs: Float, amplitude: Float) {
         keyPress(
-            context, null,
+            context, view,
             KeyboardSettings(hapticMode = mode.id, vibrationMs = durationMs, vibrationAmplitude = amplitude),
             false
         )

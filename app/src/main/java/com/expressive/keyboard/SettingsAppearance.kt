@@ -160,25 +160,44 @@ internal fun FontPage(settings: KeyboardSettings) {
             val name = withContext(Dispatchers.IO) { importCustomFont(context, uri) }
             if (name != null) {
                 KeyboardPrefs.saveCustomFont(context, name)
+                if (settings.skinPlugin.isNotEmpty()) {
+                    ThemeOptions.set(context, settings, settings.skinPlugin, "font", "app")
+                }
                 Toast.makeText(context, tr("Шрифт «{0}» применён", name), Toast.LENGTH_SHORT).show()
             } else Toast.makeText(context, tr("Нужен корректный файл .ttf или .otf"), Toast.LENGTH_LONG).show()
         }
     }
+    val activeSkin = remember(settings.skinPlugin, PluginRepository.plugins) {
+        PluginRepository.skinPlugin(settings)?.skin
+    }
+    val usingBundledThemeFont = activeSkin?.customFont != null && !settings.fontStyleUser
     SettingsSection("Шрифт") {
         if (settings.skinPlugin.isNotEmpty()) {
             GroupItem {
                 Text(
-                    tr("У темы может быть свой шрифт — выбрать, какой важнее, можно в «Темы» → «Шрифт в этой теме»."),
+                    tr("Выбранный здесь шрифт действует и в темах. При смене темы шрифт подстраивается под новую тему."),
                     Modifier.padding(horizontal = 16.dp, vertical = 10.dp), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant
                 )
             }
         }
         ChoiceItem(
             Icons.Rounded.TextFields, "Начертание",
-            if (settings.fontStyle == "CUSTOM") tr("Свой шрифт: {0}", settings.customFontName) else "Округлый — как на макете",
+            when {
+                usingBundledThemeFont -> tr("Используется встроенный шрифт темы")
+                settings.fontStyle == "CUSTOM" -> tr("Свой шрифт: {0}", settings.customFontName)
+                else -> "Округлый — как на макете"
+            },
             listOf("ROUNDED" to "Округлый", "SYSTEM" to "Системный", "INTER" to "Inter", "GEIST" to "Geist", "SERIF" to "Serif", "MONOSPACE" to "Mono", "PIXEL" to "Пиксели", "TEKTUR" to "Tektur", "MATRIX" to "Matrix", "MATRIX_SC" to "Matrix SC"),
             settings.fontStyle
-        ) { f -> KeyboardPrefs.edit(context) { putString("font_style", f) } }
+        ) { f ->
+            KeyboardPrefs.edit(context) {
+                putString("font_style", f)
+                putBoolean("font_style_user", true)
+            }
+            if (settings.skinPlugin.isNotEmpty()) {
+                ThemeOptions.set(context, settings, settings.skinPlugin, "font", "app")
+            }
+        }
         SliderItem(
             icon = Icons.Rounded.FormatBold, title = "Толщина букв",
             value = settings.fontWeight.toFloat(), range = 300f..900f, steps = 5,
@@ -312,7 +331,7 @@ internal fun ColorsPage(settings: KeyboardSettings) {
         if (settings.skinPlugin.isNotEmpty()) {
             GroupItem {
                 Text(
-                    tr("У темы свои цвета клавиш — здесь они меняются только там, где тема их не задаёт."),
+                    tr("Ручные цвета перекрывают выбранную тему. При смене темы или нажатии «Вернуть цвета темы» они сбрасываются."),
                     Modifier.padding(horizontal = 16.dp, vertical = 10.dp), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant
                 )
             }
@@ -529,7 +548,12 @@ internal fun KeyboardSizePage(settings: KeyboardSettings) {
             icon = Icons.Rounded.RoundedCorner, title = "Скругление клавиш",
             value = settings.cornerRadiusDp, range = 6f..30f,
             format = { "${it.roundToInt()} dp" },
-            onCommit = { v -> KeyboardPrefs.edit(context) { putFloat("corner_radius_dp", v) } }
+            onCommit = { v ->
+                KeyboardPrefs.edit(context) {
+                    putFloat("corner_radius_dp", v)
+                    putBoolean("corner_radius_user", true)
+                }
+            }
         )
         SliderItem(
             icon = Icons.Rounded.SpaceBar, title = "Промежуток между клавишами",
@@ -624,8 +648,8 @@ internal fun KeysPage(settings: KeyboardSettings, onNavigate: (SettingsPage) -> 
             listOf("VARIANTS" to "Варианты", "SYMBOLS" to "Как в Gboard"), settings.holdMode
         ) { v -> KeyboardPrefs.edit(context) { putString("hold_mode", v) } }
         ToggleItem(
-            Icons.Rounded.ScreenRotation, "Раздельная клавиатура в альбомной",
-            "Повернули телефон — клавиатура делится на две половины по краям, до всех букв легко дотянуться",
+            Icons.Rounded.ScreenRotation, "Раздельная клавиатура на широких экранах",
+            "В альбомной ориентации и на разложенных складных экранах клавиатура делится на две половины по краям",
             settings.landscapeSplit
         ) { KeyboardPrefs.edit(context) { putBoolean("landscape_split", it) } }
         ChoiceItem(
@@ -670,6 +694,11 @@ internal fun KeysPage(settings: KeyboardSettings, onNavigate: (SettingsPage) -> 
         ToggleItem(Icons.Rounded.MoreHoriz, "Запятая и точка на странице ?123", "По бокам пробела. Удержание — другие знаки: ; : ' \" ? ! …", settings.punctuationKeys) {
             KeyboardPrefs.edit(context) { putBoolean("punctuation_keys", it) }
         }
+        ToggleItem(
+            Icons.Rounded.Keyboard, "Возврат к буквам со страницы ?123",
+            "После пробела или апострофа на странице символов возвращаться к буквам",
+            settings.symbolsReturnToKeyboard
+        ) { KeyboardPrefs.edit(context) { putBoolean("symbols_return_keyboard", it) } }
         ToggleItem(Icons.Rounded.EmojiEmotions, "Кнопка эмодзи", null, settings.showEmojiKey) {
             KeyboardPrefs.edit(context) { putBoolean("show_emoji_key", it) }
         }

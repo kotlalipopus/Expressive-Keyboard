@@ -396,6 +396,60 @@ class BigramModel(lines: List<String>) {
     }
 }
 
+/** Сворачивает диакритику в базовую букву (румынские ă â î ș/ş ț/ţ, латиница, ё→е; кириллические й/ї не трогает). */
+internal fun foldChar(c: Char): Char = when (c) {
+    'ё' -> 'е'
+    'ă', 'â', 'á', 'à', 'ä', 'ã', 'å', 'ā', 'ą' -> 'a'
+    'ć', 'č', 'ç', 'ĉ', 'ċ' -> 'c'
+    'ď', 'đ' -> 'd'
+    'é', 'è', 'ê', 'ë', 'ě', 'ę', 'ē', 'ė' -> 'e'
+    'ğ', 'ĝ', 'ģ', 'ġ' -> 'g'
+    'î', 'í', 'ì', 'ï', 'ī', 'į', 'ı' -> 'i'
+    'ĺ', 'ľ', 'ļ', 'ł' -> 'l'
+    'ń', 'ň', 'ñ', 'ņ' -> 'n'
+    'ó', 'ò', 'ô', 'ö', 'õ', 'ő', 'ō', 'ø' -> 'o'
+    'ŕ', 'ř', 'ŗ' -> 'r'
+    'ș', 'ş', 'ś', 'š', 'ŝ' -> 's'
+    'ț', 'ţ', 'ť' -> 't'
+    'ú', 'ù', 'û', 'ü', 'ů', 'ű', 'ū', 'ų', 'ŭ' -> 'u'
+    'ý', 'ÿ', 'ŷ' -> 'y'
+    'ź', 'ż', 'ž' -> 'z'
+    else -> when {
+        c.code < 0xC0 -> c
+        c in '\u0400'..'\u04FF' -> c
+        else -> {
+            val d = java.text.Normalizer.normalize(c.toString(), java.text.Normalizer.Form.NFD)
+            d.firstOrNull() ?: c
+        }
+    }
+}
+
+internal fun foldWord(s: String): String {
+    var sb: StringBuilder? = null
+    for (i in s.indices) {
+        val c = s[i]
+        val f = foldChar(c)
+        if (f != c) {
+            if (sb == null) sb = StringBuilder(s.length).apply { append(s, 0, i) }
+            sb.append(f)
+        } else sb?.append(c)
+    }
+    return sb?.toString() ?: s
+}
+
+/** Проверяет, подходит ли [candidate] под [typed]: явно введённая диакритика должна совпасть точно, обычная буква — с любой диакритикой. */
+internal fun matchesTypedPrefix(candidate: String, typed: String): Boolean {
+    if (candidate.length < typed.length) return false
+    for (i in typed.indices) {
+        val tc = typed[i]
+        val cc = candidate[i]
+        if (tc == cc) continue
+        if (foldChar(tc) != tc) return false
+        if (foldChar(cc) != tc) return false
+    }
+    return true
+}
+
 /** Словарь одного языка: слова по убыванию частоты, редкие формы и частые ошибки написания. */
 class LangDict(words: List<String>, rare: RareWords? = null, typos: Map<String, String> = emptyMap()) {
     /** Дочитываются после частых слов: подсказки работают сразу, не дожидаясь их. */
@@ -412,6 +466,54 @@ class LangDict(words: List<String>, rare: RareWords? = null, typos: Map<String, 
     val rank: HashMap<String, Int> = HashMap<String, Int>(words.size * 2).also { m -> words.forEachIndexed { i, w -> m.putIfAbsent(w, i) } }
     /** По алфавиту — для поиска продолжений по префиксу. */
     val sorted: Array<String> = this.words.copyOf().also { it.sort() }
+    /** Индексы слов с диакритикой по их свёрнутой (без диакритики) форме — для подсказок вроде sa→să, stii→știi. */
+    private val foldedVariants: HashMap<String, IntArray>
+    private val foldedKeys: Array<String>
+    private val foldedIdx: IntArray
+
+    init {
+        val varMap = HashMap<String, ArrayList<Int>>()
+        val pairs = ArrayList<Pair<String, Int>>()
+        for (i in this.words.indices) {
+            val w = this.words[i]
+            val f = foldWord(w)
+            if (f != w) {
+                varMap.getOrPut(f) { ArrayList(2) }.add(i)
+                pairs += f to i
+            }
+        }
+        foldedVariants = HashMap<String, IntArray>(varMap.size * 2).also { m ->
+            for ((k, list) in varMap) m[k] = list.toIntArray()
+        }
+        pairs.sortBy { it.first }
+        foldedKeys = Array(pairs.size) { pairs[it].first }
+        foldedIdx = IntArray(pairs.size) { pairs[it].second }
+    }
+
+    /** Индексы слов с диакритикой, которые сворачиваются в [plain] (по убыванию частоты). */
+    fun diacriticMatches(plain: String): IntArray = foldedVariants[plain] ?: EMPTY_INT_ARRAY
+
+    /** Слова с диакритикой, чья свёрнутая форма начинается с [typed] (включая той же длины: sa→să, stii→știi). */
+    fun foldedCompletions(typed: String, limit: Int): List<Pair<String, Int>> {
+        if (foldedKeys.isEmpty() || typed.isEmpty()) return emptyList()
+        val plain = foldWord(typed)
+        var lo = 0
+        var hi = foldedKeys.size
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (foldedKeys[mid] < plain) lo = mid + 1 else hi = mid
+        }
+        val top = ArrayList<Pair<String, Int>>()
+        var i = lo
+        while (i < foldedKeys.size && foldedKeys[i].startsWith(plain)) {
+            val idx = foldedIdx[i]
+            val w = words[idx]
+            if (w != typed && matchesTypedPrefix(w, typed)) top += w to idx
+            i++
+        }
+        top.sortBy { it.second }
+        return if (top.size > limit) top.subList(0, limit) else top
+    }
     /**
      * Индекс опечаток SymSpell («симметричное удаление»): для 40 000 самых частых слов — хэши самого слова и
      * всех его вариантов без одной буквы. Похожие слова находятся парой десятков двоичных поисков вместо
@@ -474,6 +576,7 @@ class LangDict(words: List<String>, rare: RareWords? = null, typos: Map<String, 
     fun rankOf(w: String): Int = rank[w] ?: rare?.rankOf(w) ?: -1
 
     companion object {
+        private val EMPTY_INT_ARRAY = IntArray(0)
         private const val SYMSPELL_WORDS = 40_000
         private const val SYMSPELL_MAX_LEN = 20
 
@@ -529,11 +632,17 @@ object Dictionaries {
 
     fun moreFile(context: Context, code: String) = File(File(context.applicationContext.filesDir, DIR), "${code}_more.txt")
 
+    /** Для румынского приводим устаревшие седиль ş/ţ (U+015F/U+0163) к правильным запятым снизу ș/ț (U+0219/U+021B). */
+    internal fun normalizeWord(code: String, w: String): String =
+        if (code == "ro" && ('ş' in w || 'ţ' in w)) w.replace('ş', 'ș').replace('ţ', 'ț') else w
+
     fun readRare(context: Context, code: String): List<Pair<String, Int>>? = runCatching {
         val own = moreFile(context, code)
-        if (own.exists() && own.length() > 0) RareWords.parse(own.readLines())
+        val raw = if (own.exists() && own.length() > 0) RareWords.parse(own.readLines())
         else if (!bundled(context, code + "_more")) null
         else RareWords.parse(context.assets.open("dict/${code}_more.txt").bufferedReader().use { it.readLines() })
+        if (raw == null || code != "ro") raw
+        else raw.map { (w, r) -> normalizeWord(code, w) to r }.distinctBy { it.first }
     }.getOrNull()
 
     /** Редкие слова: из кэша, а при первом запуске новой версии — из текста, с сохранением в кэш. */
@@ -607,7 +716,7 @@ object Dictionaries {
                             for (line in lines) {
                                 if (out.size >= LIMIT && more.size >= MORE_LIMIT) break
                                 val parts = line.trim().split(' ')
-                                val w = parts[0].lowercase()
+                                val w = normalizeWord(code, parts[0].lowercase())
                                 if (w.isEmpty() || !WORD.matches(w) || w.endsWith("'") || w.endsWith("-") || !seen.add(w)) continue
                                 if (out.size < LIMIT) out += w
                                 else {

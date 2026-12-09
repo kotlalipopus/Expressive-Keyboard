@@ -2,72 +2,76 @@ package com.expressive.keyboard
 
 import android.graphics.RuntimeShader
 import android.os.Build
+import androidx.annotation.RequiresApi
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ShaderBrush
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.luminance
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
+import androidx.compose.ui.unit.dp
 
-// ============================================================================
-// СЛИЯНИЕ СТЕКЛЯННЫХ КЛАВИШ
-// Нажатая клавиша вытягивает к соседним стеклянные перемычки, как сливающиеся капли. Сами клавиши рисуются
-// отдельно и лежат выше, поэтому этот слой под ними рисует только то, что между ними: заливку с мягким
-// градиентом, яркую кромку и блик. Считается шейдером и только пока клавиша нажата или возвращается:
-// в покое слоя нет вообще.
-// ============================================================================
+internal val LocalGlassMerge = staticCompositionLocalOf<GlassMerge?> { null }
 
-internal object GlassMerge {
-    const val MAX_NEIGHBORS = 8
-    private const val MAX_ACTIVE = 4
-
-    /** Клавиша для шейдера: прямоугольник в dp и тип — от типа зависит скругление. */
-    internal data class MergeKey(val rect: Rect, val type: KeyType)
-
-    /** Нажатые клавиши и сила нажатия 0..1. */
+/** Geometry is local to one keyboard. Previews and outgoing panels cannot leave stale neighbours. */
+internal class GlassMerge(private val layer: CoordsHolder) {
+    private data class Key(val style: KeyStyle, val type: KeyType, val cornerDp: Float)
+    private val keys = LinkedHashMap<CoordsHolder, Key>()
     val active = mutableStateMapOf<CoordsHolder, Float>()
-    private val cached = HashMap<CoordsHolder, Pair<MergeKey, List<MergeKey>>>()
+
+    fun register(holder: CoordsHolder, style: KeyStyle, type: KeyType, cornerDp: Float) {
+        keys[holder] = Key(style, type, cornerDp)
+    }
+
+    fun unregister(holder: CoordsHolder) {
+        keys.remove(holder)
+        active.remove(holder)
+    }
 
     fun update(holder: CoordsHolder, press: Float) {
-        val p = press.coerceIn(0f, 1f)
-        if (p > 0.02f) {
-            if (holder in active || active.size < MAX_ACTIVE) active[holder] = p
-        } else remove(holder)
+        if (press > 0.02f && (holder in active || active.size < 3)) active[holder] = press.coerceAtMost(1f)
+        else active.remove(holder)
     }
 
-    fun remove(holder: CoordsHolder) {
-        active.remove(holder)
-        cached.remove(holder)
+    fun shapes(density: Float): List<GlassMergeShape> {
+        val root = layer.coords ?: return emptyList()
+        return keys.mapNotNull { (holder, key) ->
+            val coords = holder.coords ?: return@mapNotNull null
+            val origin = root.safePositionOf(coords) ?: return@mapNotNull null
+            val rect = skinKeyRect(Size(coords.size.width.toFloat(), coords.size.height.toFloat()), key.style, density)
+            if (rect.width <= 1f || rect.height <= 1f) return@mapNotNull null
+            GlassMergeShape(rect.translate(origin), key.style, key.type, key.cornerDp, active[holder] ?: 0f)
+        }
     }
 
-    /** Клавиша и её соседи, в dp от угла клавиатуры. Запоминается на время нажатия. */
-    fun geometry(holder: CoordsHolder, reach: Float): Pair<MergeKey, List<MergeKey>>? {
-        cached[holder]?.let { return it }
-        val keys = KeyboardGeometry.visible().filter { it.first.key.type != KeyType.SPACER }
-        val self = keys.firstOrNull { it.first.holder === holder }
-            ?.let { MergeKey(it.second, it.first.key.type) } ?: return null
-        val near = keys.asSequence()
-            .filter { it.first.holder !== holder }
-            .map { MergeKey(it.second, it.first.key.type) }
-            .filter { gapBetween(self.rect, it.rect) <= reach }
-            .sortedBy { gapBetween(self.rect, it.rect) }
-            .take(MAX_NEIGHBORS).toList()
-        return (self to near).also { cached[holder] = it }
-    }
+    companion object {
+        internal fun gapBetween(a: Rect, b: Rect): Float {
+            val dx = max(0f, max(b.left - a.right, a.left - b.right))
+            val dy = max(0f, max(b.top - a.bottom, a.top - b.bottom))
+            return max(dx, dy)
+        }
 
-    internal fun gapBetween(a: Rect, b: Rect): Float {
-        val dx = max(0f, max(b.left - a.right, a.left - b.right))
-        val dy = max(0f, max(b.top - a.bottom, a.top - b.bottom))
-        return max(dx, dy)
+        internal fun adjacent(a: Rect, b: Rect, reach: Float): Boolean {
+            val xOverlap = min(a.right, b.right) - max(a.left, b.left)
+            val yOverlap = min(a.bottom, b.bottom) - max(a.top, b.top)
+            // Avoid corner-only bridges and bridges spanning a large split in the layout.
+            return (xOverlap >= min(a.width, b.width) * 0.24f || yOverlap >= min(a.height, b.height) * 0.24f) &&
+                gapBetween(a, b) in 0f..reach
+        }
     }
 }
+
+internal data class GlassMergeShape(val rect: Rect, val style: KeyStyle, val type: KeyType, val cornerDp: Float, val press: Float)
 
 private const val MERGE_SRC = """
 uniform float4 key;
@@ -75,7 +79,9 @@ uniform float4 near[8];
 uniform float nearR[8];
 uniform float count;
 uniform float radius;
-uniform float k;
+uniform float blend[8];
+uniform float3 tint;
+uniform float opacity;
 uniform float band;
 uniform float night;
 uniform float press;
@@ -96,7 +102,7 @@ float field(float2 p) {
     float own = box(p, key, radius);
     float d = own;
     for (int i = 0; i < 8; i++) {
-        if (float(i) < count) d = min(d, smin(own, box(p, near[i], nearR[i]), k));
+        if (float(i) < count) d = min(d, smin(own, box(p, near[i], nearR[i]), blend[i]));
     }
     return d;
 }
@@ -112,16 +118,17 @@ float solid(float2 p) {
 half4 main(float2 p) {
     float d = field(p);
     float s = solid(p);
+    if (s - d < 0.12) return half4(0.0);
     // 0 внутри самих клавиш, 1 в перемычке между ними
-    float between = smoothstep(-0.5, 0.9, s);
+    float between = smoothstep(-1.5, 0.7, s);
     // 1 внутри слипшейся формы, 0 снаружи
     float inside = 1.0 - smoothstep(-0.55, 0.55, d);
     float mask = between * inside;
 
     // мягкая тень под формой: на светлом фоне без неё перемычку почти не видно
-    float shadow = smoothstep(0.0, 1.4, d) * (1.0 - smoothstep(1.8, 5.5, d));
+    float shadow = smoothstep(0.0, 1.4, d) * (1.0 - smoothstep(1.4, 3.2, d));
     if (mask <= 0.002) {
-        float sh = shadow * 0.14 * (1.0 - night);
+        float sh = shadow * 0.10 * (1.0 - night) * press * opacity;
         if (sh > 0.002) return half4(0.0, 0.0, 0.0, sh);
         return half4(0.0);
     }
@@ -143,74 +150,89 @@ half4 main(float2 p) {
     // сверху стекло светлее, книзу темнеет
     float grad = 1.0 - 0.35 * clamp((p.y - key.y) / max(key.w - key.y, 1.0), 0.0, 1.0);
 
-    float fill = mix(0.22, 0.12, night) * grad;
-    float a = fill * between;
-    a += rim * (0.30 + 0.16 * sheen + 0.22 * spec);
-    a += weld * 0.08;
+    float fill = mix(0.76, 0.68, night) * grad;
+    float a = fill * mask;
+    a += mask * rim * (0.10 + 0.15 * sheen + 0.18 * spec);
+    a += weld * inside * 0.08;
     // перемычка натекает вместе с нажатием, а не появляется сразу
-    a *= mix(0.55, 1.0, clamp(press, 0.0, 1.0));
+    a *= smoothstep(0.24, 0.75, press) * opacity;
     a = clamp(a, 0.0, 0.86);
 
     // на светлом фоне заливка прохладнее и темнее, на тёмном — почти белая
-    float3 tint = mix(float3(0.40, 0.45, 0.56), float3(0.86, 0.92, 1.0), night);
-    float3 col = mix(tint, float3(1.0), clamp(rim * 0.9 + spec * 0.55, 0.0, 1.0));
+    float3 col = mix(tint, float3(1.0), clamp(rim * 0.55 + spec * 0.13, 0.0, 1.0));
     return half4(col * a, a);
 }
 """
 
-/** Радиус клавиши в px: как в drawSkinKey — от типа клавиши, у букв ограничен настройкой скругления. */
-private fun mergeRadiusPx(k: GlassMerge.MergeKey, press: Float, cornerDp: Float, density: Float): Float {
-    val m = min(k.rect.width, k.rect.height)
-    val f = shapeFractions(k.type)
-    var idle = f.first * m
-    if (k.type == KeyType.CHARACTER) idle = min(idle, cornerDp)
-    val peak = f.second * m
-    return (idle + (peak - idle) * press.coerceIn(0f, 1f)) * density
-}
 
-/** Перемычки под клавишами. enabled — тема со стеклом и включённая настройка. */
-@Composable
-internal fun BoxScope.GlassMergeLayer(
-    enabled: Boolean,
-    background: androidx.compose.ui.graphics.Color,
-    cornerDp: Float
-) {
-    if (!enabled || Build.VERSION.SDK_INT < 33 || GlassMerge.active.isEmpty()) return
-    val shader = remember { runCatching { RuntimeShader(MERGE_SRC) }.getOrNull() } ?: return
-    val night = if (background.luminance() < 0.5f) 1f else 0f
-    val nearValues = remember { FloatArray(GlassMerge.MAX_NEIGHBORS * 4) }
-    val nearRadii = remember { FloatArray(GlassMerge.MAX_NEIGHBORS) }
-    Canvas(Modifier.matchParentSize()) {
-        val d = density
-        for ((holder, press) in GlassMerge.active) {
-            val (self, near) = GlassMerge.geometry(holder, 14f) ?: continue
-            val radius = mergeRadiusPx(self, press, cornerDp, d)
-            nearValues.fill(0f)
-            nearRadii.fill(0f)
-            near.forEachIndexed { i, r ->
-                nearValues[i * 4] = r.rect.left * d
-                nearValues[i * 4 + 1] = r.rect.top * d
-                nearValues[i * 4 + 2] = r.rect.right * d
-                nearValues[i * 4 + 3] = r.rect.bottom * d
-                nearRadii[i] = mergeRadiusPx(r, 0f, cornerDp, d)
+@RequiresApi(33)
+internal class GlassBridgeRenderer {
+    private val shaders = List(3) { runCatching { RuntimeShader(MERGE_SRC) }.getOrNull() }
+    private val nearValues = FloatArray(8 * 4)
+    private val nearRadii = FloatArray(8)
+    private val blend = FloatArray(8)
+
+    fun draw(scope: DrawScope, shapes: List<GlassMergeShape>, background: Color) = with(scope) {
+        val dark = background.luminance() < 0.45f
+        var slot = 0
+        for (self in shapes) {
+            if (self.press <= 0.24f) continue
+            val shader = shaders.getOrNull(slot++) ?: break
+            val r = self.rect
+            val reach = min(16.dp.toPx(), r.minDimension * 0.52f)
+            val neighbours = shapes.asSequence().filter {
+                it !== self && GlassMerge.adjacent(r, it.rect, reach)
+            }.sortedBy { GlassMerge.gapBetween(r, it.rect) }.take(8).toList()
+            if (neighbours.isEmpty()) continue
+            val press = self.press
+            neighbours.forEachIndexed { i, shape ->
+                val nr = shape.rect
+                nearValues[i * 4] = nr.left
+                nearValues[i * 4 + 1] = nr.top
+                nearValues[i * 4 + 2] = nr.right
+                nearValues[i * 4 + 3] = nr.bottom
+                nearRadii[i] = radius(shape, density)
+                val gap = GlassMerge.gapBetween(r, nr)
+                val shoulder = min(14.dp.toPx(), min(r.minDimension, nr.minDimension) * 0.43f)
+                blend[i] = ((2f * gap + shoulder) * press).coerceAtLeast(0.5f)
             }
-            shader.setFloatUniform("key", self.rect.left * d, self.rect.top * d, self.rect.right * d, self.rect.bottom * d)
+            val g = self.style.glass
+            val baseFill = self.style.fill?.primary ?: g?.tint ?: Color.White.copy(alpha = if (dark) 0.26f else 0.72f)
+            val fill = self.style.pressedFill?.primary?.let { androidx.compose.ui.graphics.lerp(baseFill, it, 0.45f * press) } ?: baseFill
+            // Match the composited key rather than painting a disconnected white stripe in dark mode.
+            val tint = androidx.compose.ui.graphics.lerp(background, fill.copy(alpha = 1f), fill.alpha * 0.86f)
+            shader.setFloatUniform("key", r.left, r.top, r.right, r.bottom)
             shader.setFloatUniform("near", nearValues)
             shader.setFloatUniform("nearR", nearRadii)
-            shader.setFloatUniform("count", near.size.toFloat())
-            shader.setFloatUniform("radius", radius)
-            // перемычка появляется, когда k больше двойного промежутка между клавишами
-            shader.setFloatUniform("k", (28f * press).coerceAtLeast(0.5f) * d)
-            shader.setFloatUniform("band", 2.6f * d)
-            shader.setFloatUniform("night", night)
-            shader.setFloatUniform("press", press.coerceIn(0f, 1f))
-            // запас на перемычки и мягкую тень вокруг нажатой клавиши
-            val pad = 22f * d
-            drawRect(
-                ShaderBrush(shader),
-                Offset(self.rect.left * d - pad, self.rect.top * d - pad),
-                Size(self.rect.width * d + pad * 2, self.rect.height * d + pad * 2)
-            )
+            shader.setFloatUniform("blend", blend)
+            shader.setFloatUniform("count", neighbours.size.toFloat())
+            shader.setFloatUniform("radius", radius(self, density))
+            shader.setFloatUniform("band", 1.85.dp.toPx())
+            shader.setFloatUniform("night", if (dark) 1f else 0f)
+            shader.setFloatUniform("press", press)
+            shader.setFloatUniform("tint", tint.red, tint.green, tint.blue)
+            shader.setFloatUniform("opacity", g?.opacity ?: 1f)
+            val bounds = r.inflate(reach + 5.dp.toPx())
+            drawRect(ShaderBrush(shader), bounds.topLeft, bounds.size)
         }
+    }
+
+    private fun radius(s: GlassMergeShape, density: Float): Float {
+        val side = s.rect.minDimension
+        if (s.style.shape == SkinShape.PILL) return side / 2f
+        val outerSide = side + 2f * (s.style.inset ?: 0f) * density
+        val (idle, peak) = shapeFractions(s.type)
+        val rest = if (s.type == KeyType.CHARACTER) min(idle * outerSide, s.cornerDp * density) else idle * outerSide
+        val press = (s.press.coerceIn(0f, 1f) * 8).roundToInt() / 8f
+        return skinKeyRadius(s.style, side, rest, peak * outerSide, press, density)
+    }
+}
+
+@Composable
+internal fun BoxScope.GlassMergeLayer(merge: GlassMerge, background: Color) {
+    if (Build.VERSION.SDK_INT < 33) return
+    val renderer = remember { lazy(LazyThreadSafetyMode.NONE) { GlassBridgeRenderer() } }
+    Canvas(Modifier.matchParentSize()) {
+        if (merge.active.isNotEmpty()) renderer.value.draw(this, merge.shapes(density), background)
     }
 }

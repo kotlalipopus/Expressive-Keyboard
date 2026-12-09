@@ -15,6 +15,11 @@
     native <methods>;
     byte[] dispatchHost(int, byte[]);
 }
+-keep class com.expressive.keyboard.NeuralSwipeNative {
+    native <methods>;
+}
+-keep class ai.onnxruntime.** { *; }
+-dontwarn ai.onnxruntime.**
 -dontwarn java.beans.**
 -dontwarn javax.lang.model.**
 -dontwarn jdk.dynalink.**

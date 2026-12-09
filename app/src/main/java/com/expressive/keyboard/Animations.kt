@@ -5,7 +5,11 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -13,6 +17,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -22,9 +27,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -34,6 +41,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.roundToInt
 
 // ============================================================================
@@ -145,6 +154,7 @@ object Anims {
         cached(settings)
         val id = settings.animPress
         if (id != "THEME") byId[id]?.let { return it }
+        style?.pressAnim?.let { return it }
         return fromEffect(style?.press, style?.pressScale)
     }
 
@@ -292,7 +302,8 @@ internal fun AnimationsPage(settings: KeyboardSettings) {
                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(12.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                val themeAnim = Anims.fromEffect(PluginRepository.activeSkin(settings)?.styleFor(KeyType.CHARACTER, "a")?.press, null)
+                val themeKeyStyle = PluginRepository.activeSkin(settings)?.styleFor(KeyType.CHARACTER, "a")
+                val themeAnim = themeKeyStyle?.pressAnim ?: Anims.fromEffect(themeKeyStyle?.press, themeKeyStyle?.pressScale)
                 AnimSample(themeAnim, speed, settings.pressAnimation.coerceAtLeast(0.3f), settings.animPress == "THEME", "Как в теме") {
                     KeyboardPrefs.edit(context) { putString("anim_press", "THEME") }
                 }
@@ -341,6 +352,62 @@ internal fun AnimationsPage(settings: KeyboardSettings) {
             settings.animPopup
         ) { v -> KeyboardPrefs.edit(context) { putString("anim_popup", v) } }
     }
+    var openPreviewNonce by remember { mutableStateOf(0) }
+    var openTestText by remember { mutableStateOf("") }
+    val resolvedOpen = resolveOpenAnimMode(settings.animOpen)
+    SettingsSection("Открытие клавиатуры") {
+        GroupItem(
+            onClick = { openPreviewNonce++ },
+            searchKey = "Анимация открытия клавиатуры"
+        ) {
+            OpenAnimPreview(
+                mode = resolvedOpen,
+                speed = settings.panelAnimSpeed,
+                trigger = openPreviewNonce
+            )
+        }
+        ChoiceItem(
+            Icons.Rounded.Animation,
+            "Стиль появления",
+            if (resolvedOpen == "NONE") "По умолчанию выключено" else null,
+            listOf(
+                "NONE" to "Выкл",
+                "SPRING" to "Пружинный взлёт",
+                "DOMINO" to "Домино 3D",
+                "RIPPLE" to "Ударная волна",
+                "CASCADE" to "Каскад рядов",
+                "CURTAIN" to "Шторка",
+                "ORIGAMI" to "Оригами 3D",
+                "MATRIX" to "Цифровой дождь"
+            ),
+            resolvedOpen
+        ) { v ->
+            KeyboardPrefs.edit(context) {
+                putString("anim_open", v)
+                putBoolean("open_animation", v != "NONE")
+            }
+            openPreviewNonce++
+        }
+        GroupItem {
+            OutlinedTextField(
+                value = openTestText,
+                onValueChange = { openTestText = it },
+                placeholder = { Text(tr("Проверить на клавиатуре")) },
+                singleLine = true,
+                leadingIcon = {
+                    Icon(
+                        Icons.Rounded.Keyboard,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                },
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+            )
+        }
+    }
     SettingsSection("Панели") {
         SliderItem(
             icon = Icons.Rounded.Speed, title = "Скорость переходов панелей",
@@ -349,8 +416,9 @@ internal fun AnimationsPage(settings: KeyboardSettings) {
             onCommit = { v -> KeyboardPrefs.edit(context) { putFloat("panel_anim_speed", v) } }
         )
         val power = context.getSystemService(android.os.PowerManager::class.java)
-        val hiddenByPowerSaving = settings.panelAnimations &&
-            !settings.forPower(power?.isPowerSaveMode == true).panelAnimations
+        val powered = settings.forPower(power?.isPowerSaveMode == true)
+        val hiddenByPowerSaving = (settings.panelAnimations && !powered.panelAnimations) ||
+            (settings.animOpen != "NONE" && powered.animOpen == "NONE")
         ChoiceItem(
             Icons.Rounded.Layers, "Переход между буквами, символами и панелями", null,
             listOf(
@@ -376,6 +444,167 @@ internal fun AnimationsPage(settings: KeyboardSettings) {
         }
     }
     editing?.let { a -> AnimEditorDialog(a, settings, onDismiss = { editing = null }) { Anims.saveCustom(context, settings, it); editing = null } }
+}
+
+@Composable
+private fun OpenAnimPreview(mode: String, speed: Float, trigger: Int) {
+    val density = LocalDensity.current
+    val resolved = resolveOpenAnimMode(mode)
+    val spatial = remember { Animatable(1f) }
+    val alphaAnim = remember { Animatable(1f) }
+    val reveal = remember { Animatable(1f) }
+    LaunchedEffect(resolved, trigger) {
+        if (resolved == "NONE") {
+            spatial.snapTo(1f)
+            alphaAnim.snapTo(1f)
+            reveal.snapTo(1f)
+            return@LaunchedEffect
+        }
+        spatial.snapTo(0f)
+        alphaAnim.snapTo(0f)
+        reveal.snapTo(0f)
+        val spd = speed.coerceIn(0.5f, 2f)
+        launch {
+            val alphaMs = if (resolved == "ORIGAMI" || resolved == "SPRING") (160f / spd).roundToInt().coerceAtLeast(70)
+            else (130f / spd).roundToInt().coerceAtLeast(60)
+            alphaAnim.animateTo(1f, tween(alphaMs, easing = LinearOutSlowInEasing))
+        }
+        if (openAnimUsesPerKey(resolved)) {
+            val revealMs = when (resolved) {
+                "SPRING" -> (520f / spd).roundToInt().coerceIn(220, 950)
+                "DOMINO", "RIPPLE" -> (580f / spd).roundToInt().coerceIn(240, 1050)
+                else -> (540f / spd).roundToInt().coerceIn(220, 1000)
+            }
+            launch {
+                reveal.animateTo(1f, tween(revealMs, easing = LinearEasing))
+            }
+            val spatialSpec = if (resolved == "SPRING") {
+                spring<Float>(dampingRatio = 0.48f, stiffness = 260f * spd * spd)
+            } else {
+                spring<Float>(dampingRatio = 0.80f, stiffness = 340f * spd * spd)
+            }
+            spatial.animateTo(1f, spatialSpec)
+        } else {
+            reveal.snapTo(1f)
+            val spatialSpec = if (resolved == "ORIGAMI") {
+                spring<Float>(dampingRatio = 0.56f, stiffness = 230f * spd * spd)
+            } else {
+                spring<Float>(dampingRatio = 0.52f, stiffness = 260f * spd * spd)
+            }
+            spatial.animateTo(1f, spatialSpec)
+        }
+    }
+    val rows = remember {
+        listOf(
+            listOf(1f, 1f, 1f, 1f, 1f, 1f, 1f, 1f),
+            listOf(1f, 1f, 1f, 1f, 1f, 1f, 1f),
+            listOf(1.35f, 1f, 1f, 1f, 1f, 1f, 1.35f),
+            listOf(1.3f, 1f, 3.4f, 1f, 1.5f)
+        )
+    }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 18.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                tr("Нажмите, чтобы повторить анимацию"),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.secondaryContainer
+            ) {
+                Icon(
+                    Icons.Rounded.Replay,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.padding(6.dp).size(16.dp)
+                )
+            }
+        }
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(20.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                .padding(horizontal = 10.dp, vertical = 12.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .graphicsLayer {
+                        if (resolved != "NONE") {
+                            applyOpenSurfaceLayer(
+                                mode = resolved,
+                                spatial = spatial.value,
+                                alphaVal = alphaAnim.value,
+                                floating = false,
+                                densityScale = density.density
+                            )
+                        }
+                    }
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainer)
+                    .padding(8.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                val perKeyMode = openAnimUsesPerKey(resolved)
+                val keyShape = RoundedCornerShape(7.dp)
+                val keyColor = MaterialTheme.colorScheme.surfaceContainerHighest
+                val funcColor = MaterialTheme.colorScheme.secondaryContainer
+                val accentColor = MaterialTheme.colorScheme.primary
+                val totalRows = rows.size
+                rows.forEachIndexed { rowIdx, weights ->
+                    val rowNorm = rowIdx.toFloat() / (totalRows - 1).coerceAtLeast(1)
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        weights.forEachIndexed { colIdx, w ->
+                            val colNorm = colIdx.toFloat() / (weights.lastIndex).coerceAtLeast(1)
+                            val isEnter = rowIdx == totalRows - 1 && colIdx == weights.lastIndex
+                            val isFunc = (rowIdx == 2 && (colIdx == 0 || colIdx == weights.lastIndex)) ||
+                                (rowIdx == totalRows - 1 && colIdx == 0)
+                            Box(
+                                Modifier
+                                    .weight(w)
+                                    .height(20.dp)
+                                    .graphicsLayer {
+                                        if (perKeyMode) {
+                                            applyOpenKeyLayer(
+                                                mode = resolved,
+                                                t = reveal.value,
+                                                rowNorm = rowNorm,
+                                                colNorm = colNorm,
+                                                colIndex = colIdx,
+                                                densityScale = density.density
+                                            )
+                                        }
+                                    }
+                                    .clip(if (isEnter) CircleShape else keyShape)
+                                    .background(
+                                        when {
+                                            isEnter -> accentColor
+                                            isFunc -> funcColor
+                                            else -> keyColor
+                                        }
+                                    )
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 private fun animSummary(a: PressAnim): String = buildList {

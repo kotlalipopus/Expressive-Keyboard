@@ -15,7 +15,35 @@ runs:
 
     - name: Set up Android NDK
       shell: bash
-      run: sdkmanager "ndk;28.2.13676358"
+      run: |
+        SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+        SDKMANAGER="$(command -v sdkmanager || true)"
+        if [ -z "$SDKMANAGER" ] && [ -n "$SDK_ROOT" ]; then
+          if [ -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
+            SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          elif [ -d "$SDK_ROOT/cmdline-tools" ]; then
+            SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -maxdepth 3 -name sdkmanager -type f -executable 2>/dev/null | head -n 1 || true)"
+          fi
+        fi
+        if [ -z "$SDKMANAGER" ]; then
+          SDK_ROOT="${SDK_ROOT:-$HOME/android-sdk}"
+          mkdir -p "$SDK_ROOT/cmdline-tools"
+          curl -fsSL -o /tmp/cmdtools.zip "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip"
+          rm -rf /tmp/cmdtools-extract
+          unzip -q -o /tmp/cmdtools.zip -d /tmp/cmdtools-extract
+          rm -rf "$SDK_ROOT/cmdline-tools/latest"
+          mv /tmp/cmdtools-extract/cmdline-tools "$SDK_ROOT/cmdline-tools/latest"
+          rm -rf /tmp/cmdtools.zip /tmp/cmdtools-extract
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+        fi
+        echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+        SDK_ARGS=()
+        if [ -n "$SDK_ROOT" ]; then
+          SDK_ARGS+=(--sdk_root="$SDK_ROOT")
+        fi
+        yes | "$SDKMANAGER" "${SDK_ARGS[@]}" --licenses > /dev/null || true
+        "$SDKMANAGER" "${SDK_ARGS[@]}" "platform-tools" "ndk;28.2.13676358"
 
     - name: Make gradlew executable
       shell: bash

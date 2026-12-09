@@ -333,7 +333,7 @@ internal class SearchFocusHost(
     }
 }
 
-internal val LocalSearchFocus = staticCompositionLocalOf<SearchFocusHost?> { null }
+internal val LocalSearchFocus = compositionLocalOf<SearchFocusHost?> { null }
 
 /** Группа в стиле Android 16: общие крупные скругления снаружи, мелкие между пунктами. */
 @Composable

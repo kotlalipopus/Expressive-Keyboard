@@ -564,11 +564,12 @@ object KeyboardLayouts {
                 } else out += k
             }
         } else {
-            // промежуток — там, где ряд делится пополам по ширине
+            // промежуток — там, где ряд делится пополам по ширине; центральная клавиша нечётного ряда
+            // (например, G в A S D F G | H J K L) остаётся в левой половине, как в Gboard/SwiftKey
             var acc = 0f
-            var at = keys.size / 2
+            var at = (keys.size + 1) / 2
             for ((i, k) in keys.withIndex()) {
-                if (acc + k.weight / 2f >= total / 2f) {
+                if (acc + k.weight / 2f > total / 2f + 1e-4f) {
                     at = i
                     break
                 }

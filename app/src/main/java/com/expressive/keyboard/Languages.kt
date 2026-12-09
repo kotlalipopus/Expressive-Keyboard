@@ -121,11 +121,15 @@ object Languages {
         "প ফ ব ভ ম য র ল শ ষ",
         "স হ ড় ঢ় য় ৎ ং ঃ ঁ ্"
     )
+    // Стандартная мобильная раскладка Gboard для арабского (все 28 букв + ذ + ء ؤ ى ة)
     private val ARABIC_ROWS = listOf(
-        "ض ص ث ق ف غ ع ه خ ح ج د",
+        "ض ص ث ق ف غ ع ه خ ح ج",
         "ش س ي ب ل ا ت ن م ك ط",
-        "ئ ء ؤ ر لا ى ة و ز ظ"
+        "ذ ء ؤ ر ى ة و ز ظ د"
     )
+    private const val ARABIC_ACCENTS = "اأإآٱ يئى ىئي ءئؤ هةّ تة وؤ ضَ صً ثُ قٌ فِ غٍ عْ خـ"
+    private val SPANISH_ROWS = listOf("qwertyuiop", "asdfghjklñ", "zxcvbnm")
+    private const val SPANISH_ACCENTS = "aá eé ií oó uúü nñ"
 
     /** Амхарский и тигринья: на латинской клавише мелко — её слог (удержанием вставляется сразу). */
     private const val ETHIOPIC_ACCENTS = "hህሕ lል mም rር sስሽጽ xሽ qቅ bብ vቭ tትጥ cችጭ nንኝ kክ wው zዝዥ yይ dድ jጅ gግ fፍ pፕጵ aአ uኡ iኢ eእኤ oኦ"
@@ -174,7 +178,7 @@ object Languages {
         L("mk", "MK", "Македонски", "Македонский", "mk-MK", listOf("љњертѕуиопшѓ", "асдфгхјклчќ", "зџцвбнмж"), "иѝ еѐ", dict = "mk"),
         L("de", "DE", "Deutsch", "Немецкий", "de-DE", listOf("qwertzuiopü", "asdfghjklöä", "yxcvbnm"), "sß eéè aàâ oô", dict = "de"),
         L("fr", "FR", "Français", "Французский", "fr-FR", listOf("azertyuiop", "qsdfghjklm", "wxcvbn'"), "aàâæä eéèêë iîï oôœö uùûü cç yÿ", dict = "fr"),
-        L("es", "ES", "Español", "Испанский", "es-ES", listOf("qwertyuiop", "asdfghjklñ", "zxcvbnm"), "aá eé ií oó uúü nñ", dict = "es"),
+        L("es", "ES", "Español", "Испанский", "es-ES", SPANISH_ROWS, SPANISH_ACCENTS, dict = "es"),
         L("it", "IT", "Italiano", "Итальянский", "it-IT", QWERTY, "aà eèé iì oò uù", dict = "it"),
         L("pt", "PT", "Português", "Португальский", "pt-BR", listOf("qwertyuiop", "asdfghjklç", "zxcvbnm"), "aãáàâ eéê ií oõóô uúü", dict = "pt"),
         L("nl", "NL", "Nederlands", "Нидерландский", "nl-NL", QWERTY, "eéëè iïí oóö uúü aá", dict = "nl"),
@@ -227,17 +231,17 @@ object Languages {
         L(
             "ar", "AR", "العربية", "Арабский", "ar-SA",
             ARABIC_ROWS,
-            "اأإآ يى هة وؤ", dict = "ar", hasCase = false, rtl = true
+            ARABIC_ACCENTS, dict = "ar", hasCase = false, rtl = true
         ),
         L(
-            "ar-eg", "EG", "العربية (مصر)", "Арабский (Египет)", "ar-EG", ARABIC_ROWS,
-            "اأإآ يى هة وؤ ًَ ٌُ ٍِ", shift = "ضَ صً ثُ قٌ فِ غٍ عْ هّ خـ اٱ يئ",
-            dict = "ar", hasCase = false, rtl = true
+            "ar-eg", "EG", "العربية (مصر)", "Арабский (Египет)", "ar-EG",
+            ARABIC_ROWS,
+            ARABIC_ACCENTS, dict = "ar", hasCase = false, rtl = true
         ),
         L(
             "fa", "FA", "فارسی", "Персидский", "fa-IR",
             listOf("ض ص ث ق ف غ ع ه خ ح ج چ", "ش س ی ب ل ا ت ن م ک گ", "ظ ط ز ر ذ د پ و ژ"),
-            "اآأ یئ هۀ وؤ", dict = "fa", hasCase = false, rtl = true
+            "اآأإ یئ هۀة وؤ", dict = "fa", hasCase = false, rtl = true
         ),
         L(
             "ur", "UR", "اردو", "Урду", "ur-PK",
@@ -653,7 +657,7 @@ object Languages {
     fun buildRows(lang: KeyboardLanguage): List<KeyRow> {
         val widest = max(10, lang.rows.maxOf { it.size })
         val last = lang.rows.lastIndex
-        val digits = "1234567890"
+        val digits = if (lang.id == "fa") "۱۲۳۴۵۶۷۸۹۰" else "1234567890"
         return lang.rows.mapIndexed { ri, row ->
             val keys = ArrayList<KeyModel>()
             val digitRow = ri == 0 && row.size >= 8
@@ -667,12 +671,16 @@ object Languages {
             }
             if (ri == last) {
                 val side = max(1.2f, (widest - row.size) / 2f)
-                keys += if (lang.id == "fa") {
-                    KeyModel(PERSIAN_HALF_SPACE_LABEL, weight = side, output = ZERO_WIDTH_NON_JOINER.toString(),
-                        customVariants = emptyList())
-                } else KeyModel("⇧", KeyType.SHIFT, side)
+                val noShiftArabic = (lang.id == "ar" || lang.id == "ar-eg") && lang.shiftMap.isEmpty()
+                if (!noShiftArabic) {
+                    keys += if (lang.id == "fa") {
+                        KeyModel(PERSIAN_HALF_SPACE_LABEL, weight = side, output = ZERO_WIDTH_NON_JOINER.toString(),
+                            customVariants = emptyList())
+                    } else KeyModel("⇧", KeyType.SHIFT, side)
+                }
                 keys += models
-                keys += KeyModel("⌫", KeyType.BACKSPACE, side + 0.1f)
+                val backW = if (noShiftArabic) max(1.3f, (widest - row.size).toFloat() + 0.3f) else side + 0.1f
+                keys += KeyModel("⌫", KeyType.BACKSPACE, backW)
             } else {
                 val pad = (widest - row.size) / 2f
                 if (pad > 0f) keys += KeyModel("", KeyType.SPACER, pad)
@@ -759,7 +767,7 @@ object Hangul {
 
 // ----------------------------------------------------------------------------- Telex
 
-/** Упрощённый Telex: aa→â, aw→ă, ee→ê, oo→ô, ow→ơ, uw/w→ư, dd→đ; s f r x j — тоны, z — убрать тон. */
+/** Telex: aa→â, aw→ă, ee→ê, oo→ô, ow→ơ, uw/w→ư, uow→ươ, dd→đ; свободный порядок, отмена двойным нажатием, тоны s f r x j и z. */
 object Telex {
     private const val BASE = "aăâeêioôơuưy"
     private val TONES = listOf(
@@ -770,7 +778,8 @@ object Telex {
         "ãẵẫẽễĩõỗỡũữỹ", // x
         "ạặậẹệịọộợụựỵ"  // j
     )
-    private val TONE_KEYS = "sfrxj"
+    private const val TONE_KEYS = "sfrxj"
+    private val VALID_CODAS = setOf("", "c", "ch", "m", "n", "ng", "nh", "p", "t")
 
     private fun splitTone(c: Char): Pair<Char, Int> {
         val lower = c.lowercaseChar()
@@ -789,72 +798,293 @@ object Telex {
 
     private fun isVowel(c: Char) = splitTone(c).first in BASE
 
+    /** Начало гласного ядра (пропуская u в qu и i в gi, если за ними есть гласная). */
+    private fun nucleusStart(w: CharSequence): Int {
+        if (w.length > 2) {
+            val c0 = w[0].lowercaseChar()
+            val c1 = splitTone(w[1]).first
+            if (((c0 == 'q' && c1 == 'u') || (c0 == 'g' && c1 == 'i')) && isVowel(w[2])) return 2
+        }
+        return 0
+    }
+
+    private fun vowelCluster(w: CharSequence): IntRange? {
+        val start = nucleusStart(w)
+        var end = w.length - 1
+        while (end >= start && !isVowel(w[end])) end--
+        if (end < start) return null
+        var begin = end
+        while (begin - 1 >= start && isVowel(w[begin - 1])) begin--
+        return begin..end
+    }
+
+    private fun hasValidCoda(w: CharSequence, cluster: IntRange): Boolean {
+        if (cluster.last >= w.length - 1) return true
+        return w.substring(cluster.last + 1).lowercase() in VALID_CODAS
+    }
+
+    private fun setBase(w: StringBuilder, idx: Int, newBase: Char) {
+        val (_, tone) = splitTone(w[idx])
+        w.setCharAt(idx, withTone(newBase, tone.coerceAtLeast(0), w[idx].isUpperCase()))
+    }
+
+    private fun findTone(w: CharSequence): Pair<Int, Int> {
+        for (i in 0 until w.length) {
+            val (_, t) = splitTone(w[i])
+            if (t > 0) return i to t
+        }
+        return -1 to 0
+    }
+
+    private fun repositionTone(w: StringBuilder) {
+        val (tonedIdx, toneVal) = findTone(w)
+        if (tonedIdx < 0) return
+        val target = tonePosition(w)
+        if (target >= 0 && target != tonedIdx) {
+            val (oldBase, _) = splitTone(w[tonedIdx])
+            w.setCharAt(tonedIdx, withTone(oldBase, 0, w[tonedIdx].isUpperCase()))
+            val (newBase, _) = splitTone(w[target])
+            w.setCharAt(target, withTone(newBase, toneVal, w[target].isUpperCase()))
+        }
+    }
+
     fun compose(raw: String): String {
         val w = StringBuilder()
+        val standaloneW = HashSet<Int>()
+        var lastWTargets: List<Int> = emptyList()
+        var wUndone = false
+        val circumflexUndone = HashSet<Char>()
+        var dUndone = false
+        val toneUndone = HashSet<Int>()
+
         for (ch in raw) {
             val lower = ch.lowercaseChar()
             val up = ch.isUpperCase()
-            val last = w.lastOrNull()
-            val (lastBase, lastTone) = last?.let { splitTone(it) } ?: (' ' to -1)
-            val lastUp = last?.isUpperCase() == true
-            val mod: Char? = when {
-                lower == 'a' && lastBase == 'a' -> 'â'
-                lower == 'w' && lastBase == 'a' -> 'ă'
-                lower == 'e' && lastBase == 'e' -> 'ê'
-                lower == 'o' && lastBase == 'o' -> 'ô'
-                lower == 'w' && lastBase == 'o' -> 'ơ'
-                lower == 'w' && lastBase == 'u' -> 'ư'
-                else -> null
-            }
-            if (mod != null && last != null) {
-                w.setCharAt(w.length - 1, withTone(mod, lastTone, lastUp))
+
+            // --- Модификатор w (роговой знак / бревис / самостоятельная ư и отмена двойным w) ---
+            if (lower == 'w') {
+                if (!wUndone) {
+                    val cluster = vowelCluster(w)
+                    if (cluster != null && hasValidCoda(w, cluster)) {
+                        val bases = cluster.map { splitTone(w[it]).first }
+                        var applied = false
+
+                        // uo + w → ươ (truongwf → trường, nuocws → nước, uowf → ườ, nguoiwf → người)
+                        for (k in 0 until bases.size - 1) {
+                            if (bases[k] == 'u' && bases[k + 1] == 'o') {
+                                val i1 = cluster.first + k
+                                val i2 = i1 + 1
+                                setBase(w, i1, 'ư')
+                                setBase(w, i2, 'ơ')
+                                lastWTargets = listOf(i1, i2)
+                                repositionTone(w)
+                                applied = true
+                                break
+                            }
+                        }
+                        // ưo + w → ươ (wow → ươ, wowf → ườ, wowfi → ười)
+                        if (!applied) {
+                            for (k in 0 until bases.size - 1) {
+                                if (bases[k] == 'ư' && bases[k + 1] == 'o') {
+                                    val i2 = cluster.first + k + 1
+                                    setBase(w, i2, 'ơ')
+                                    lastWTargets = listOf(i2)
+                                    repositionTone(w)
+                                    applied = true
+                                    break
+                                }
+                            }
+                        }
+                        // oa + w → oă (hoacwj → hoặc, xoanws → xoắn)
+                        if (!applied) {
+                            for (k in 0 until bases.size - 1) {
+                                if (bases[k] == 'o' && bases[k + 1] == 'a') {
+                                    val i2 = cluster.first + k + 1
+                                    setBase(w, i2, 'ă')
+                                    lastWTargets = listOf(i2)
+                                    repositionTone(w)
+                                    applied = true
+                                    break
+                                }
+                            }
+                        }
+                        // ua / ui / uu + w → ưa / ưi / ưu (cuawr → cửa, guiwr → gửi, luuw → lưu)
+                        if (!applied) {
+                            for (k in 0 until bases.size - 1) {
+                                if (bases[k] == 'u' && bases[k + 1] in "aiu") {
+                                    val i1 = cluster.first + k
+                                    setBase(w, i1, 'ư')
+                                    lastWTargets = listOf(i1)
+                                    repositionTone(w)
+                                    applied = true
+                                    break
+                                }
+                            }
+                        }
+                        // Одиночные a/o/u и oi (angw → ăng, tramw → trăm, namws → nắm, quow → quơ, moiw → mơi)
+                        if (!applied) {
+                            for (k in bases.lastIndex downTo 0) {
+                                val replacement = when (bases[k]) {
+                                    'a' -> 'ă'
+                                    'o' -> 'ơ'
+                                    'u' -> 'ư'
+                                    else -> null
+                                }
+                                if (replacement != null) {
+                                    val idx = cluster.first + k
+                                    setBase(w, idx, replacement)
+                                    lastWTargets = listOf(idx)
+                                    repositionTone(w)
+                                    applied = true
+                                    break
+                                }
+                            }
+                        }
+                        if (applied) continue
+
+                        // Отмена двойным нажатием w:
+                        // 1) самостоятельная w → ư, затем w → w (W → Ư, Ww/WW → W)
+                        val lastIdx = w.length - 1
+                        if (lastIdx in standaloneW && splitTone(w[lastIdx]).first == 'ư') {
+                            w.setCharAt(lastIdx, if (w[lastIdx].isUpperCase()) 'W' else 'w')
+                            standaloneW.remove(lastIdx)
+                            lastWTargets = emptyList()
+                            wUndone = true
+                            continue
+                        }
+                        // 2) отмена последнего модификатора w (uww → uw, oww → ow, aww → aw, uoww → uow, woww → ưow, nuocww → nuocw)
+                        val undoTargets = lastWTargets.filter { it in cluster && splitTone(w[it]).first in "ăơư" }
+                            .ifEmpty { cluster.filter { splitTone(w[it]).first in "ăơư" && it !in standaloneW } }
+                        if (undoTargets.isNotEmpty()) {
+                            for (idx in undoTargets) {
+                                val orig = when (splitTone(w[idx]).first) {
+                                    'ă' -> 'a'
+                                    'ơ' -> 'o'
+                                    'ư' -> 'u'
+                                    else -> continue
+                                }
+                                setBase(w, idx, orig)
+                            }
+                            lastWTargets = emptyList()
+                            wUndone = true
+                            repositionTone(w)
+                            w.append(ch)
+                            continue
+                        }
+                    } else if (cluster == null) {
+                        // Самостоятельная ư (в начале слова или после начальной согласной: w → ư, nw → nư)
+                        w.append(if (up) 'Ư' else 'ư')
+                        standaloneW.add(w.length - 1)
+                        lastWTargets = emptyList()
+                        continue
+                    }
+                }
+                w.append(ch)
                 continue
             }
-            if (lower == 'd' && last?.lowercaseChar() == 'd') {
-                w.setCharAt(w.length - 1, if (lastUp) 'Đ' else 'đ')
-                continue
-            }
-            val tone = TONE_KEYS.indexOf(lower) + 1
-            if ((tone > 0 || lower == 'z') && w.any { isVowel(it) }) {
-                val pos = tonePosition(w)
-                if (pos >= 0) {
-                    val (b, cur) = splitTone(w[pos])
-                    val target = if (lower == 'z') 0 else tone
-                    if (cur == target && target != 0) {
-                        // повтор тона — снять его и напечатать букву
-                        w.setCharAt(pos, withTone(b, 0, w[pos].isUpperCase()))
+
+            // --- Циркумфлекс aa→â, ee→ê, oo→ô (в том числе отложенный) и отмена двойным нажатием ---
+            if (lower in "aeo" && lower !in circumflexUndone) {
+                val circumflex = when (lower) {
+                    'a' -> 'â'
+                    'e' -> 'ê'
+                    else -> 'ô'
+                }
+                val cluster = vowelCluster(w)
+                if (cluster != null && hasValidCoda(w, cluster)) {
+                    var idx = -1
+                    for (i in cluster.last downTo cluster.first) {
+                        if (splitTone(w[i]).first == lower) { idx = i; break }
+                    }
+                    if (idx >= 0) {
+                        setBase(w, idx, circumflex)
+                        repositionTone(w)
+                        continue
+                    }
+                    var undoIdx = -1
+                    for (i in cluster.last downTo cluster.first) {
+                        if (splitTone(w[i]).first == circumflex) { undoIdx = i; break }
+                    }
+                    if (undoIdx >= 0) {
+                        setBase(w, undoIdx, lower)
+                        circumflexUndone.add(lower)
+                        repositionTone(w)
                         w.append(ch)
-                    } else w.setCharAt(pos, withTone(b, target, w[pos].isUpperCase()))
+                        continue
+                    }
+                }
+            }
+
+            // --- dd → đ (в том числе отложенная в слоге, начинающемся с d) и отмена ddd → dd ---
+            if (lower == 'd' && !dUndone && w.isNotEmpty()) {
+                val first = w[0].lowercaseChar()
+                val cluster = if (w.length > 1) vowelCluster(w) else null
+                val ready = w.length == 1 || (cluster != null && hasValidCoda(w, cluster))
+                if (first == 'd' && ready) {
+                    w.setCharAt(0, if (w[0].isUpperCase()) 'Đ' else 'đ')
+                    continue
+                }
+                if (first == 'đ' && ready) {
+                    w.setCharAt(0, if (w[0].isUpperCase()) 'D' else 'd')
+                    dUndone = true
+                    w.append(ch)
                     continue
                 }
             }
-            if (lower == 'w' && (last == null || !isVowel(last))) {
-                w.append(if (up) 'Ư' else 'ư')
-                continue
+
+            // --- Тоны s f r x j и снятие тона z ---
+            val tone = TONE_KEYS.indexOf(lower) + 1
+            if ((tone > 0 && tone !in toneUndone) || lower == 'z') {
+                val cluster = vowelCluster(w)
+                if (cluster != null && hasValidCoda(w, cluster)) {
+                    val (tonedIdx, curTone) = findTone(w)
+                    if (lower == 'z') {
+                        if (tonedIdx >= 0) {
+                            val (b, _) = splitTone(w[tonedIdx])
+                            w.setCharAt(tonedIdx, withTone(b, 0, w[tonedIdx].isUpperCase()))
+                            continue
+                        }
+                    } else {
+                        val pos = tonePosition(w)
+                        if (pos >= 0) {
+                            if (curTone == tone) {
+                                // повтор тона — снять его и напечатать букву
+                                val (b, _) = splitTone(w[tonedIdx])
+                                w.setCharAt(tonedIdx, withTone(b, 0, w[tonedIdx].isUpperCase()))
+                                toneUndone.add(tone)
+                                w.append(ch)
+                            } else {
+                                if (tonedIdx >= 0 && tonedIdx != pos) {
+                                    val (ob, _) = splitTone(w[tonedIdx])
+                                    w.setCharAt(tonedIdx, withTone(ob, 0, w[tonedIdx].isUpperCase()))
+                                }
+                                val (nb, _) = splitTone(w[pos])
+                                w.setCharAt(pos, withTone(nb, tone, w[pos].isUpperCase()))
+                            }
+                            continue
+                        }
+                    }
+                }
             }
+
             w.append(ch)
+            repositionTone(w)
         }
         return w.toString()
     }
 
-    /** Куда ставить тон: на ăâêôơư, иначе по правилам кластера гласных (qu/gi — не гласные). */
+    /** Куда ставить тон: сперва на ăâêôơ (в ươ — всегда на ơ!), затем на ư, иначе по правилам кластера гласных. */
     private fun tonePosition(w: CharSequence): Int {
-        val s = w.toString().lowercase()
-        var start = 0
-        if (s.startsWith("qu") || (s.startsWith("gi") && s.length > 2 && isVowel(s[2]))) start = 2
-        var end = s.length - 1
-        while (end >= start && !isVowel(s[end])) end--
-        if (end < start) return -1
-        var begin = end
-        while (begin - 1 >= start && isVowel(s[begin - 1])) begin--
-        for (i in begin..end) if (splitTone(s[i]).first in "ăâêôơư") return i
-        val cluster = end - begin + 1
-        val closed = end < s.length - 1
+        val cluster = vowelCluster(w) ?: return -1
+        for (i in cluster) if (splitTone(w[i]).first in "ăâêôơ") return i
+        for (i in cluster) if (splitTone(w[i]).first == 'ư') return i
+        val size = cluster.last - cluster.first + 1
+        val closed = cluster.last < w.length - 1
         return when {
-            cluster == 1 -> begin
-            closed -> end
-            cluster >= 3 -> begin + 1
-            else -> begin
+            size == 1 -> cluster.first
+            closed -> cluster.last
+            size >= 3 -> cluster.first + 1
+            else -> cluster.first
         }
     }
 }

@@ -133,19 +133,22 @@ object Subtypes {
         val tag = tagOf(subtype)
         if (tag.isBlank()) return null
         val loc = tag.replace('-', '_')
-        // объявленный подтип: тот же язык, что сейчас, — не меняем (en_US подходит и к English, и к English UK)
-        if (localeOf(current).equals(loc, ignoreCase = true) || baseOf(current.locale) == baseOf(loc)) return current
-        return enabled.firstOrNull { localeOf(it).equals(loc, ignoreCase = true) }
-            ?: enabled.firstOrNull { baseOf(it.locale) == baseOf(loc) }
+        if (localeOf(current).equals(loc, ignoreCase = true)) return current
+        val exact = enabled.firstOrNull { localeOf(it).equals(loc, ignoreCase = true) }
+        if (exact != null) return exact
+        // если точного совпадения среди включённых нет (например, у пользователя только en_GB, а система дала en_US),
+        // маппим по базовому языку, только если это не тот же базовый язык, что уже активен
+        val byBase = enabled.filter { baseOf(it.locale) == baseOf(loc) }
+        return if (byBase.size == 1 && byBase[0] != current) byBase[0] else null
     }
 
     /** Это ответ на наше собственное переключение. */
     fun isOwnSwitch(subtype: InputMethodSubtype?): Boolean {
         val last = lastSwitched ?: return false
         if (sameLocale(subtype, last)) return true
-        // Защита от гонки, если система прислала промежуточный колбэк сразу после нашего switchInputMethod
-        return subtype != null && SystemClock.uptimeMillis() - lastSwitchedAt < 350L &&
-            baseOf(tagOf(subtype)) == baseOf(tagOf(last))
+        // Защита от гонки и отката на старый подтип (HyperOS/OneUI/AOSP): сразу после нашего switchInputMethod
+        // система может прислать промежуточный или прежний подтип — игнорируем, чтобы язык не сбрасывался обратно
+        return SystemClock.uptimeMillis() - lastSwitchedAt < 600L
     }
 
     /**

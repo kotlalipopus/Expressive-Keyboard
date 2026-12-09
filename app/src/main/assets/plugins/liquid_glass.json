@@ -53,8 +53,7 @@
         "pressScale": 0.96,
         "radius": 10,
         "pressedRadius": 10,
-        "inset": 0.8,
-        "hideHint": true
+        "inset": 0.8
       },
       "letter": {
         "radius": 10.5,

@@ -21,6 +21,7 @@ import androidx.compose.ui.graphics.drawscope.*
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.*
+import androidx.core.graphics.ColorUtils
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.PI
@@ -31,6 +32,7 @@ import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 // ============================================================================
 // 13. ОФОРМЛЕНИЕ ИЗ ПЛАГИНОВ (SKIN)
@@ -52,10 +54,18 @@ enum class LabelEffect { NONE, DOTS }
 @Immutable
 sealed interface SkinFill {
     @Immutable data class Solid(val color: Color) : SkinFill
-    @Immutable data class Gradient(val colors: List<Color>, val angle: Float, val radial: Boolean) : SkinFill
+    @Immutable data class Gradient(
+        val colors: List<Color>,
+        val angle: Float,
+        val radial: Boolean,
+        val sweep: Boolean = false,
+        val stops: List<Float>? = null
+    ) : SkinFill
     /**
      * Узор из повторяющейся плитки: "pixels" — случайные квадраты из цветов (земля, камень, доски),
-     * "dots" — точки colors[1] на фоне colors[0], "planks" — доски с прожилками. cell — размер клетки, dp.
+     * "dots" — точки colors[1] на фоне colors[0], "planks" — доски с прожилками,
+     * "stripes" — диагональные полосы 45°, "grid" — сетка 1dp, "checker" — шахматка 2×2,
+     * "hex" — соты, "noise" — мелкая зернистая россыпь. cell — размер клетки, dp.
      */
     @Immutable data class Pattern(val kind: String, val colors: List<Color>, val cell: Float, val seed: Int) : SkinFill
 }
@@ -119,6 +129,91 @@ object PatternTiles {
                 }
                 scaleCells(px, n, cell)
             }
+            "stripes" -> {
+                // диагональные 45° чередующиеся полосы из colors
+                val bandColors = if (colors.size >= 2) colors else listOf(colors[0], shade(colors[0], 0.82f))
+                val count = bandColors.size.coerceAtLeast(2)
+                val size = max(2, cell * count)
+                val px = IntArray(size * size)
+                for (y in 0 until size) {
+                    val rowOff = y * size
+                    for (x in 0 until size) {
+                        val band = ((x + y) / cell) % count
+                        px[rowOff + x] = bandColors[band]
+                    }
+                }
+                android.graphics.Bitmap.createBitmap(px, size, size, android.graphics.Bitmap.Config.ARGB_8888).asImageBitmap()
+            }
+            "grid" -> {
+                // фон colors[0] и чёткая сетка 1dp цветом colors[1] с шагом cell
+                val size = max(2, cell)
+                val bmp = android.graphics.Bitmap.createBitmap(size, size, android.graphics.Bitmap.Config.ARGB_8888)
+                val cv = android.graphics.Canvas(bmp)
+                cv.drawColor(colors[0])
+                val lineColor = colors.getOrElse(1) { AndroidColor.argb(64, 255, 255, 255) }
+                val lineW = max(1f, density).coerceAtMost(size / 2f)
+                val paint = AndroidPaint().apply { color = lineColor; style = AndroidPaint.Style.FILL }
+                cv.drawRect(0f, 0f, size.toFloat(), lineW, paint)
+                cv.drawRect(0f, 0f, lineW, size.toFloat(), paint)
+                bmp.asImageBitmap()
+            }
+            "checker" -> {
+                // шахматная доска 2×2 из colors[0] и colors[1]
+                val c0 = colors[0]
+                val c1 = colors.getOrElse(1) { shade(c0, 0.82f) }
+                val px = intArrayOf(c0, c1, c1, c0)
+                scaleCells(px, 2, cell)
+            }
+            "hex" -> {
+                // чёткий контур сот цветом colors[1] на фоне colors[0]
+                val r = max(3f, cell.toFloat())
+                val w = (3f * r).roundToInt().coerceAtLeast(6)
+                val h = (sqrt(3.0) * r).roundToInt().coerceAtLeast(4)
+                val rx = w / 3f
+                val ry = h / 2f
+                val bmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+                val cv = android.graphics.Canvas(bmp)
+                cv.drawColor(colors[0])
+                val paint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+                    color = colors.getOrElse(1) { AndroidColor.argb(96, 255, 255, 255) }
+                    style = AndroidPaint.Style.STROKE
+                    strokeWidth = max(1f, density * 0.9f)
+                    strokeJoin = AndroidPaint.Join.MITER
+                }
+                val hexPath = android.graphics.Path()
+                fun drawHex(cx: Float, cy: Float) {
+                    hexPath.reset()
+                    hexPath.moveTo(cx + rx, cy)
+                    hexPath.lineTo(cx + rx * 0.5f, cy + ry)
+                    hexPath.lineTo(cx - rx * 0.5f, cy + ry)
+                    hexPath.lineTo(cx - rx, cy)
+                    hexPath.lineTo(cx - rx * 0.5f, cy - ry)
+                    hexPath.lineTo(cx + rx * 0.5f, cy - ry)
+                    hexPath.close()
+                    cv.drawPath(hexPath, paint)
+                }
+                val fw = w.toFloat()
+                val fh = h.toFloat()
+                drawHex(0f, 0f)
+                drawHex(fw, 0f)
+                drawHex(0f, fh)
+                drawHex(fw, fh)
+                drawHex(fw * 0.5f, fh * 0.5f)
+                drawHex(fw * 0.5f, -fh * 0.5f)
+                drawHex(fw * 0.5f, fh * 1.5f)
+                bmp.asImageBitmap()
+            }
+            "noise" -> {
+                // мелкая зернистая россыпь по цветам (плитка 64×64)
+                val size = 64
+                val px = if (colors.size >= 2) {
+                    IntArray(size * size) { colors[rnd.nextInt(colors.size)] }
+                } else {
+                    val base = colors[0]
+                    IntArray(size * size) { shade(base, 0.85f + rnd.nextFloat() * 0.3f) }
+                }
+                android.graphics.Bitmap.createBitmap(px, size, size, android.graphics.Bitmap.Config.ARGB_8888).asImageBitmap()
+            }
             else -> {
                 // "pixels": случайные клетки; первый цвет встречается чаще — он основной
                 val n = 16
@@ -177,16 +272,52 @@ object PatternTiles {
 fun SkinFill.brush(rect: Rect): Brush = when (this) {
     is SkinFill.Solid -> SolidColor(color)
     is SkinFill.Pattern -> PatternTiles.brush(this)
-    is SkinFill.Gradient -> if (radial) {
-        Brush.radialGradient(colors, rect.center, (max(rect.width, rect.height) / 2f).coerceAtLeast(1f))
-    } else {
-        val rad = angle * PI / 180.0
-        val dx = cos(rad).toFloat()
-        val dy = sin(rad).toFloat()
-        val half = (abs(dx) * rect.width + abs(dy) * rect.height) / 2f
-        Brush.linearGradient(colors, rect.center - Offset(dx * half, dy * half), rect.center + Offset(dx * half, dy * half))
+    is SkinFill.Gradient -> {
+        val validStops = stops?.takeIf { it.size == colors.size }
+        val sortedPairs = validStops?.zip(colors)?.sortedBy { it.first }?.toTypedArray()
+        when {
+            sweep -> if (sortedPairs != null) {
+                Brush.sweepGradient(*sortedPairs, center = rect.center)
+            } else {
+                Brush.sweepGradient(colors = colors, center = rect.center)
+            }
+            radial -> {
+                val radius = (max(rect.width, rect.height) / 2f).coerceAtLeast(1f)
+                if (sortedPairs != null) {
+                    Brush.radialGradient(*sortedPairs, center = rect.center, radius = radius)
+                } else {
+                    Brush.radialGradient(colors = colors, center = rect.center, radius = radius)
+                }
+            }
+            else -> {
+                val rad = angle * PI / 180.0
+                val dx = cos(rad).toFloat()
+                val dy = sin(rad).toFloat()
+                val half = (abs(dx) * rect.width + abs(dy) * rect.height) / 2f
+                val start = rect.center - Offset(dx * half, dy * half)
+                val end = rect.center + Offset(dx * half, dy * half)
+                if (sortedPairs != null) {
+                    Brush.linearGradient(*sortedPairs, start = start, end = end)
+                } else {
+                    Brush.linearGradient(colors = colors, start = start, end = end)
+                }
+            }
+        }
     }
 }
+
+@Immutable
+data class SkinImage(
+    val asset: String,
+    val fit: PhotoFit = PhotoFit.COVER,
+    val zoom: Float = 1f,
+    val x: Float = 0f,
+    val y: Float = 0f,
+    val alpha: Float = 1f,
+    val blur: Float = 0f,
+    val dim: Float = 0f,
+    val dimColor: Color? = null
+)
 
 @Immutable
 data class GlassSpec(
@@ -199,8 +330,40 @@ data class GlassSpec(
     val tint: Color? = null,
     val grain: Float = 0f,          // 0..1, зерно матового стекла
     val liquid: Float = 0f,         // 0..1, «жидкое» стекло: линза, сглаживание фона, объёмные блики (Android 13+)
-    val opacity: Float = 1f         // 0..1, непрозрачность клавиши целиком
-)
+    val opacity: Float = 1f,        // 0..1, непрозрачность клавиши целиком
+    val legacyRim: Boolean = false,
+    val specified: Int = ALL_FIELDS
+) {
+    /** Поля этого GlassSpec (отмеченные в битовой маске specified) перекрывают base по одному. */
+    infix fun over(base: GlassSpec): GlassSpec = GlassSpec(
+        blur = if ((specified and BIT_BLUR) != 0) blur else base.blur,
+        refraction = if ((specified and BIT_REFRACTION) != 0) refraction else base.refraction,
+        dispersion = if ((specified and BIT_DISPERSION) != 0) dispersion else base.dispersion,
+        highlight = if ((specified and BIT_HIGHLIGHT) != 0) highlight else base.highlight,
+        rim = if ((specified and BIT_RIM) != 0) rim else base.rim,
+        frost = if ((specified and BIT_FROST) != 0) frost else base.frost,
+        tint = if ((specified and BIT_TINT) != 0) tint else base.tint,
+        grain = if ((specified and BIT_GRAIN) != 0) grain else base.grain,
+        liquid = if ((specified and BIT_LIQUID) != 0) liquid else base.liquid,
+        opacity = if ((specified and BIT_OPACITY) != 0) opacity else base.opacity,
+        legacyRim = legacyRim || base.legacyRim,
+        specified = specified or base.specified
+    )
+
+    companion object {
+        const val BIT_BLUR = 1
+        const val BIT_REFRACTION = 2
+        const val BIT_DISPERSION = 4
+        const val BIT_HIGHLIGHT = 8
+        const val BIT_RIM = 16
+        const val BIT_FROST = 32
+        const val BIT_TINT = 64
+        const val BIT_GRAIN = 128
+        const val BIT_LIQUID = 256
+        const val BIT_OPACITY = 512
+        const val ALL_FIELDS = 0x3FF
+    }
+}
 
 @Immutable
 data class KeyStyle(
@@ -233,29 +396,154 @@ data class KeyStyle(
     /** Жёсткая тень подписи без размытия (как текст в Minecraft). */
     val textShadow: Color? = null,
     /** Толщина объёмной кромки BEVEL, dp. */
-    val bevel: Float? = null
+    val bevel: Float? = null,
+    // --- Расширенные параметры (KWGT / Photoshop-уровень) ---
+    val radiusTL: Float? = null,
+    val radiusTR: Float? = null,
+    val radiusBL: Float? = null,
+    val radiusBR: Float? = null,
+    val insetX: Float? = null,
+    val insetY: Float? = null,
+    val activeFill: SkinFill? = null,
+    val activeText: Color? = null,
+    val activeBorder: SkinFill? = null,
+    val activeGlow: Color? = null,
+    val hintColor: Color? = null,
+    val hintScale: Float? = null,
+    val font: String? = null,
+    val letterSpacing: Float? = null,
+    val textTransform: String? = null,
+    val iconColor: Color? = null,
+    val iconScale: Float? = null,
+    val shapePreset: String? = null,
+    val waveCount: Int? = null,
+    val waveAmplitude: Float? = null,
+    val innerShadow: Color? = null,
+    val bevelLight: Color? = null,
+    val bevelDark: Color? = null,
+    val shadowX: Float? = null,
+    val pressAnim: PressAnim? = null,
+    val pressAnimDisabled: Boolean? = null,
+    /** Свой звук для этой клавиши/группы: SOFT | BUBBLE | WOOD | MECHANICAL | GLASS | SYSTEM | NONE | asset:sounds/... */
+    val sound: String? = null,
+    /** Непрозрачность подложки клавиши (0..1), работает для любого материала. */
+    val opacity: Float? = null
 ) {
     /** Поля этого стиля важнее полей base. */
-    infix fun over(base: KeyStyle): KeyStyle = KeyStyle(
-        material ?: base.material, fill ?: base.fill, pressedFill ?: base.pressedFill, text ?: base.text,
-        pressedText ?: base.pressedText, border ?: base.border, borderWidth ?: base.borderWidth, radius ?: base.radius,
-        pressedRadius ?: base.pressedRadius, shape ?: base.shape, shadow ?: base.shadow, shadowColor ?: base.shadowColor,
-        shadowY ?: base.shadowY, glow ?: base.glow, textGlow ?: base.textGlow, glass ?: base.glass,
-        fontScale ?: base.fontScale, fontWeight ?: base.fontWeight, italic ?: base.italic, label ?: base.label,
-        press ?: base.press, pressScale ?: base.pressScale, inset ?: base.inset, hideHint ?: base.hideHint,
-        borderStyle ?: base.borderStyle, labelEffect ?: base.labelEffect, textShadow ?: base.textShadow, bevel ?: base.bevel
-    )
+    infix fun over(base: KeyStyle): KeyStyle {
+        val mergedPressAnimDisabled = when {
+            pressAnim != null -> false
+            pressAnimDisabled != null -> pressAnimDisabled
+            else -> base.pressAnimDisabled
+        }
+        val mergedPressAnim = if (mergedPressAnimDisabled == true) null else (pressAnim ?: base.pressAnim)
+        return KeyStyle(
+            material = material ?: base.material,
+            fill = fill ?: base.fill,
+            pressedFill = pressedFill ?: base.pressedFill,
+            text = text ?: base.text,
+            pressedText = pressedText ?: base.pressedText,
+            border = border ?: base.border,
+            borderWidth = borderWidth ?: base.borderWidth,
+            radius = radius ?: base.radius,
+            pressedRadius = pressedRadius ?: base.pressedRadius,
+            shape = shape ?: base.shape,
+            shadow = shadow ?: base.shadow,
+            shadowColor = shadowColor ?: base.shadowColor,
+            shadowY = shadowY ?: base.shadowY,
+            glow = glow ?: base.glow,
+            textGlow = textGlow ?: base.textGlow,
+            glass = when {
+                glass != null && base.glass != null -> glass over base.glass
+                else -> glass ?: base.glass
+            },
+            fontScale = fontScale ?: base.fontScale,
+            fontWeight = fontWeight ?: base.fontWeight,
+            italic = italic ?: base.italic,
+            label = label ?: base.label,
+            press = press ?: base.press,
+            pressScale = pressScale ?: base.pressScale,
+            inset = inset ?: base.inset,
+            hideHint = hideHint ?: base.hideHint,
+            borderStyle = borderStyle ?: base.borderStyle,
+            labelEffect = labelEffect ?: base.labelEffect,
+            textShadow = textShadow ?: base.textShadow,
+            bevel = bevel ?: base.bevel,
+            radiusTL = radiusTL ?: base.radiusTL,
+            radiusTR = radiusTR ?: base.radiusTR,
+            radiusBL = radiusBL ?: base.radiusBL,
+            radiusBR = radiusBR ?: base.radiusBR,
+            insetX = insetX ?: base.insetX,
+            insetY = insetY ?: base.insetY,
+            activeFill = activeFill ?: base.activeFill,
+            activeText = activeText ?: base.activeText,
+            activeBorder = activeBorder ?: base.activeBorder,
+            activeGlow = activeGlow ?: base.activeGlow,
+            hintColor = hintColor ?: base.hintColor,
+            hintScale = hintScale ?: base.hintScale,
+            font = font ?: base.font,
+            letterSpacing = letterSpacing ?: base.letterSpacing,
+            textTransform = textTransform ?: base.textTransform,
+            iconColor = iconColor ?: base.iconColor,
+            iconScale = iconScale ?: base.iconScale,
+            shapePreset = shapePreset ?: base.shapePreset,
+            waveCount = waveCount ?: base.waveCount,
+            waveAmplitude = waveAmplitude ?: base.waveAmplitude,
+            innerShadow = innerShadow ?: base.innerShadow,
+            bevelLight = bevelLight ?: base.bevelLight,
+            bevelDark = bevelDark ?: base.bevelDark,
+            shadowX = shadowX ?: base.shadowX,
+            pressAnim = mergedPressAnim,
+            pressAnimDisabled = mergedPressAnimDisabled,
+            sound = sound ?: base.sound,
+            opacity = opacity ?: base.opacity
+        )
+    }
 
     /** Все цвета стиля через f. */
     fun mapColors(f: (Color) -> Color): KeyStyle = copy(
-        fill = fill?.mapColors(f), pressedFill = pressedFill?.mapColors(f), text = text?.let(f), pressedText = pressedText?.let(f),
-        border = border?.mapColors(f), shadowColor = shadowColor?.let(f), glow = glow?.let(f), textGlow = textGlow?.let(f),
-        glass = glass?.let { g -> g.copy(tint = g.tint?.let(f)) }, textShadow = textShadow?.let(f)
+        fill = fill?.mapColors(f),
+        pressedFill = pressedFill?.mapColors(f),
+        text = text?.let(f),
+        pressedText = pressedText?.let(f),
+        border = border?.mapColors(f),
+        shadowColor = shadowColor?.let(f),
+        glow = glow?.let(f),
+        textGlow = textGlow?.let(f),
+        glass = glass?.let { g -> g.copy(tint = g.tint?.let(f)) },
+        textShadow = textShadow?.let(f),
+        activeFill = activeFill?.mapColors(f),
+        activeText = activeText?.let(f),
+        activeBorder = activeBorder?.mapColors(f),
+        activeGlow = activeGlow?.let(f),
+        hintColor = hintColor?.let(f),
+        iconColor = iconColor?.let(f),
+        innerShadow = innerShadow?.let(f),
+        bevelLight = bevelLight?.let(f),
+        bevelDark = bevelDark?.let(f)
     )
 }
 
 @Immutable
 data class SkinOrb(val color: Color, val x: Float, val y: Float, val r: Float)
+
+/** Разрешение имени шрифта темы или клавиши (включая "custom" → загруженный шрифт темы). */
+fun resolveFontFamily(fontName: String?, fallback: FontFamily, customThemeFont: FontFamily? = null): FontFamily =
+    when (fontName?.lowercase()) {
+        "custom" -> customThemeFont ?: fallback
+        "serif" -> FontFamily.Serif
+        "mono", "monospace" -> FontFamily.Monospace
+        "sans" -> FontFamily.SansSerif
+        "cursive" -> FontFamily.Cursive
+        "pixel" -> FontRepository.pixel
+        "tektur" -> FontRepository.tektur
+        "nothing", "matrix" -> FontRepository.matrixMono
+        "nothing_sc", "matrix_sc" -> FontRepository.matrixMonoSc
+        "geist" -> FontRepository.geist
+        "inter" -> FontRepository.inter
+        "rounded" -> fallback
+        else -> fallback
+    }
 
 @Immutable
 data class KeyboardSkin(
@@ -283,8 +571,35 @@ data class KeyboardSkin(
     /** Поправки для тёмной темы: накладываются поверх основного оформления. */
     val dark: KeyboardSkin? = null,
     /** Непрозрачность клавиш из настроек темы (умножается на настройку «Непрозрачность клавиш»). */
-    val keyAlpha: Float = 1f
+    val keyAlpha: Float = 1f,
+    val orbsDeclared: Boolean = orbs.isNotEmpty(),
+    // --- Расширенные параметры темы ---
+    val vars: Map<String, Color> = emptyMap(),
+    val image: SkinImage? = null,
+    val grain: Float? = null,
+    val trailWidth: Float? = null,
+    val trailGlow: Color? = null,
+    val customFont: String? = null,
+    val soundStyle: String? = null,
+    val hapticMode: String? = null,
+    val animPopup: String? = null,
+    val animPanel: String? = null,
+    val accentPolicy: String? = null
 ) {
+    /** Предвычисленный индекс мульти-селекторов "keys:a,s,d,f" для быстрого O(1)-поиска. */
+    private val multiKeySelectors: Map<String, List<String>> = buildMap {
+        val acc = HashMap<String, MutableList<String>>()
+        for (sel in styles.keys) {
+            if (sel.startsWith("keys:")) {
+                for (part in sel.substring(5).split(',')) {
+                    val token = part.trim().lowercase()
+                    if (token.isNotEmpty()) acc.getOrPut(token) { ArrayList(2) }.add(sel)
+                }
+            }
+        }
+        putAll(acc)
+    }
+
     /** Подсказки текстом через разделители, без «таблеток». */
     val plainChips: Boolean get() = chips?.material == SkinMaterial.NONE
 
@@ -297,7 +612,7 @@ data class KeyboardSkin(
         fun pick(a: KeyStyle?, b: KeyStyle?) = if (a == null) b else if (b == null) a else a over b
         return KeyboardSkin(
             background = d.background ?: background,
-            orbs = d.orbs.ifEmpty { orbs },
+            orbs = if (d.orbsDeclared) d.orbs else orbs,
             styles = merged,
             popup = pick(d.popup, popup),
             chips = pick(d.chips, chips),
@@ -305,21 +620,36 @@ data class KeyboardSkin(
             colors = colors + d.colors,
             corner = d.corner ?: corner,
             font = d.font ?: font,
-            iconStyle = d.iconStyle ?: iconStyle,
+            iconStyle = if (d.iconStyle != null) d.iconStyle.takeIf { it != "default" } else iconStyle,
             buttons = pick(d.buttons, buttons),
             panel = pick(d.panel, panel),
-            windowBlur = d.windowBlur ?: windowBlur,
+            windowBlur = if (d.windowBlur != null) d.windowBlur.takeIf { it > 0.01f } else windowBlur,
             blurTint = d.blurTint ?: blurTint,
             edge = d.edge ?: edge,
-            keyAlpha = keyAlpha
+            keyAlpha = keyAlpha,
+            orbsDeclared = d.orbsDeclared || orbsDeclared,
+            vars = vars + d.vars,
+            image = if (d.image != null) d.image.takeIf { it.asset.isNotEmpty() } else image,
+            grain = d.grain ?: grain,
+            trailWidth = d.trailWidth ?: trailWidth,
+            trailGlow = d.trailGlow ?: trailGlow,
+            customFont = d.customFont ?: customFont,
+            soundStyle = d.soundStyle ?: soundStyle,
+            hapticMode = d.hapticMode ?: hapticMode,
+            animPopup = d.animPopup ?: animPopup,
+            animPanel = d.animPanel ?: animPanel,
+            accentPolicy = d.accentPolicy ?: accentPolicy
         )
     }
 
     val usesGlass: Boolean = styles.values.any { it.material == SkinMaterial.GLASS } ||
         popup?.material == SkinMaterial.GLASS || chips?.material == SkinMaterial.GLASS
     val usesLiquid: Boolean = styles.values.any { (it.glass?.liquid ?: 0f) > 0f }
-    val glassBlur: Float = styles.values.mapNotNull { it.glass?.blur }.maxOrNull() ?: GlassSpec().blur
-    val hasBackground: Boolean get() = background != null || orbs.isNotEmpty()
+    val glassBlur: Float = styles["*"]?.glass?.takeIf { (it.specified and GlassSpec.BIT_BLUR) != 0 }?.blur
+        ?: styles.values.mapNotNull { it.glass?.takeIf { g -> (g.specified and GlassSpec.BIT_BLUR) != 0 }?.blur }.maxOrNull()
+        ?: styles.values.mapNotNull { it.glass?.blur }.maxOrNull()
+        ?: GlassSpec().blur
+    val hasBackground: Boolean get() = background != null || orbs.isNotEmpty() || (image != null && image.asset.isNotEmpty()) || (grain ?: 0f) > 0f
 
     /** Все цвета оформления через f (и тёмный вариант тоже) — так тема перекрашивается в акцент. */
     fun mapColors(f: (Color) -> Color, mapColorsMap: Boolean = true): KeyboardSkin = copy(
@@ -333,6 +663,9 @@ data class KeyboardSkin(
         buttons = buttons?.mapColors(f),
         panel = panel?.mapColors(f),
         blurTint = blurTint?.let(f),
+        vars = vars.mapValues { f(it.value) },
+        image = image?.let { img -> img.copy(dimColor = img.dimColor?.let(f)) },
+        trailGlow = trailGlow?.let(f),
         dark = dark?.mapColors(f, mapColorsMap)
     )
 
@@ -343,25 +676,47 @@ data class KeyboardSkin(
         dark = dark?.mapStyles(f)
     )
 
-    /** "*" → группа (letter/func) → digit → тип клавиши → "key:<подпись>". */
-    fun styleFor(type: KeyType, label: String): KeyStyle? {
-        val chain = ArrayList<String>(5)
+    /**
+     * Каскад стилей: "*" → группа (letter/digit/punct/func) → "row:<N>" →
+     * тип клавиши (shift/backspace/mode/globe/emoji/space/enter/enter:<action>) →
+     * "keys:<a,s,d>" → "key:<подпись>".
+     */
+    fun styleFor(type: KeyType, label: String, rowIndex: Int = -1, enterAction: String? = null): KeyStyle? {
+        if (type == KeyType.SPACER) return null
+        val chain = ArrayList<String>(8)
         chain += "*"
         when (type) {
             KeyType.CHARACTER -> {
                 chain += "letter"
-                if (label.length == 1 && label[0].isDigit()) chain += "digit"
+                if (label.length == 1) {
+                    if (label[0].isDigit()) chain += "digit"
+                    else if (!label[0].isLetterOrDigit()) chain += "punct"
+                }
             }
-            KeyType.SHIFT -> { chain += "func"; chain += "shift" }
-            KeyType.BACKSPACE -> { chain += "func"; chain += "backspace" }
-            KeyType.MODE_SYMBOLS, KeyType.SYMBOLS_PAGE -> { chain += "func"; chain += "mode" }
-            KeyType.GLOBE -> { chain += "func"; chain += "globe" }
-            KeyType.STICKERS -> { chain += "func"; chain += "emoji" }
-            KeyType.SPACE -> chain += "space"
-            KeyType.ENTER -> chain += "enter"
+            KeyType.SHIFT, KeyType.BACKSPACE, KeyType.MODE_SYMBOLS, KeyType.SYMBOLS_PAGE,
+            KeyType.GLOBE, KeyType.STICKERS -> chain += "func"
+            KeyType.SPACE, KeyType.ENTER -> Unit
             KeyType.SPACER -> return null
         }
-        if (type == KeyType.CHARACTER) chain += "key:${label.lowercase()}"
+        if (rowIndex >= 0) chain += "row:$rowIndex"
+        when (type) {
+            KeyType.SHIFT -> chain += "shift"
+            KeyType.BACKSPACE -> chain += "backspace"
+            KeyType.MODE_SYMBOLS, KeyType.SYMBOLS_PAGE -> chain += "mode"
+            KeyType.GLOBE -> chain += "globe"
+            KeyType.STICKERS -> chain += "emoji"
+            KeyType.SPACE -> chain += "space"
+            KeyType.ENTER -> {
+                chain += "enter"
+                if (!enterAction.isNullOrBlank()) chain += "enter:${enterAction.lowercase()}"
+            }
+            KeyType.CHARACTER -> {
+                val lower = label.lowercase()
+                multiKeySelectors[lower]?.let { chain.addAll(it) }
+                chain += "key:$lower"
+            }
+            KeyType.SPACER -> return null
+        }
         var acc: KeyStyle? = null
         for (sel in chain) {
             val s = styles[sel] ?: continue
@@ -370,19 +725,8 @@ data class KeyboardSkin(
         return acc
     }
 
-    fun fontFamily(fallback: FontFamily): FontFamily = when (font) {
-        "serif" -> FontFamily.Serif
-        "mono", "monospace" -> FontFamily.Monospace
-        "sans" -> FontFamily.SansSerif
-        "cursive" -> FontFamily.Cursive
-        "pixel" -> FontRepository.pixel
-        "tektur" -> FontRepository.tektur
-        "nothing", "matrix" -> FontRepository.matrixMono
-        "nothing_sc", "matrix_sc" -> FontRepository.matrixMonoSc
-        "geist" -> FontRepository.geist
-        "inter" -> FontRepository.inter
-        else -> fallback
-    }
+    fun fontFamily(fallback: FontFamily, customThemeFont: FontFamily? = null): FontFamily =
+        resolveFontFamily(font, fallback, customThemeFont)
 
     /** Цвета оформления поверх настроек (как у темы, но без записи в настройки). */
     fun applyColors(s: KeyboardSettings): KeyboardSettings {
@@ -406,32 +750,98 @@ val LocalBackdrop = staticCompositionLocalOf<Backdrop?> { null }
 // ------------------------------------------------------------------ разбор JSON
 
 object SkinParser {
-    private val SELECTORS = setOf("*", "letter", "digit", "func", "shift", "backspace", "mode", "globe", "emoji", "space", "enter")
+    private val SELECTORS = setOf("*", "letter", "digit", "punct", "func", "shift", "backspace", "mode", "globe", "emoji", "space", "enter")
+    private val PATTERN_KINDS = setOf("pixels", "dots", "planks", "stripes", "grid", "checker", "hex", "noise")
+    private val VAR_HEAD_REGEX = Regex("^\\$([A-Za-z0-9_-]+)(.*)$")
+    private val VAR_MOD_REGEX = Regex("(?:([+-])(\\d+(?:\\.\\d+)?)%|@((?:\\d+(?:\\.\\d+)?|\\.\\d+)%?))")
 
-    private fun color(s: String?, field: String): Color? {
-        if (s.isNullOrBlank()) return null
-        val c = PluginParser.parseColor(s) ?: throw IllegalArgumentException("$field: неверный цвет «$s»")
-        return Color(c)
+    /**
+     * Разрешает цветовой токен: обычный цвет (#RGB/#RRGGBB/#AARRGGBB/имя) или переменную
+     * вида $varName, $varName@40%, $varName@0.4, $varName+15%, $varName-20%, $varName+10%@50%, $varName@50%+10%.
+     */
+    fun resolveColorToken(raw: String, vars: Map<String, Color> = emptyMap()): Color? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        if (trimmed.startsWith("$")) {
+            val head = VAR_HEAD_REGEX.matchEntire(trimmed) ?: return null
+            var base = vars[head.groupValues[1]] ?: return null
+            val rest = head.groupValues[2]
+            if (rest.isNotEmpty()) {
+                var cursor = 0
+                for (m in VAR_MOD_REGEX.findAll(rest)) {
+                    if (m.range.first != cursor) return null
+                    cursor = m.range.last + 1
+                    val sign = m.groupValues[1]
+                    val deltaStr = m.groupValues[2]
+                    val alphaStr = m.groupValues[3]
+                    if (sign.isNotEmpty() && deltaStr.isNotEmpty()) {
+                        val delta = (deltaStr.toFloatOrNull() ?: return null) / 100f * if (sign == "-") -1f else 1f
+                        val hsl = FloatArray(3)
+                        ColorUtils.colorToHSL(base.toArgb(), hsl)
+                        hsl[2] = (hsl[2] + delta).coerceIn(0f, 1f)
+                        base = Color(ColorUtils.HSLToColor(hsl)).copy(alpha = base.alpha)
+                    } else if (alphaStr.isNotEmpty()) {
+                        val a = if (alphaStr.endsWith("%")) {
+                            (alphaStr.dropLast(1).toFloatOrNull() ?: return null) / 100f
+                        } else {
+                            alphaStr.toFloatOrNull() ?: return null
+                        }.coerceIn(0f, 1f)
+                        base = base.copy(alpha = a)
+                    }
+                }
+                if (cursor != rest.length) return null
+            }
+            return base
+        }
+        return PluginParser.parseColor(trimmed)?.let { Color(it) }
     }
 
-    private fun colors(a: JSONArray, field: String): List<Color> {
-        val list = (0 until min(a.length(), 8)).mapNotNull { color(a.optString(it), field) }
+    private fun color(s: String?, field: String, vars: Map<String, Color> = emptyMap()): Color? {
+        if (s.isNullOrBlank()) return null
+        return resolveColorToken(s, vars) ?: throw IllegalArgumentException("$field: неверный цвет «$s»")
+    }
+
+    private fun colors(a: JSONArray, field: String, vars: Map<String, Color> = emptyMap()): List<Color> {
+        val list = (0 until min(a.length(), 8)).mapNotNull { color(a.optString(it), field, vars) }
         require(list.isNotEmpty()) { "$field: пустой градиент" }
         return if (list.size == 1) list + list else list
     }
 
-    fun fill(v: Any?, field: String): SkinFill? = when (v) {
+    fun fill(v: Any?, field: String, vars: Map<String, Color> = emptyMap()): SkinFill? = when (v) {
         null, JSONObject.NULL -> null
-        is String -> color(v, field)?.let { SkinFill.Solid(it) }
-        is JSONArray -> SkinFill.Gradient(colors(v, field), 90f, false)
+        is String -> color(v, field, vars)?.let { SkinFill.Solid(it) }
+        is JSONArray -> SkinFill.Gradient(colors(v, field, vars), 90f, false)
         is JSONObject -> {
             val arr = v.optJSONArray("colors")
             val pattern = v.optString("pattern").lowercase()
             if (pattern.isNotEmpty() && arr != null) {
-                require(pattern in setOf("pixels", "dots", "planks")) { "$field.pattern: pixels, dots или planks" }
-                SkinFill.Pattern(pattern, colors(arr, field), v.optDouble("cell", 3.0).toFloat().coerceIn(1f, 24f), v.optInt("seed", 7))
-            } else if (arr == null) color(v.optString("color"), field)?.let { SkinFill.Solid(it) }
-            else SkinFill.Gradient(colors(arr, field), v.optDouble("angle", 90.0).toFloat(), v.optString("type") == "radial")
+                require(pattern in PATTERN_KINDS) {
+                    "$field.pattern: допустимы ${PATTERN_KINDS.joinToString(", ")}"
+                }
+                SkinFill.Pattern(
+                    pattern,
+                    colors(arr, field, vars),
+                    v.optDouble("cell", 3.0).toFloat().coerceIn(1f, 24f),
+                    v.optInt("seed", 7)
+                )
+            } else if (arr == null) {
+                color(v.optString("color"), field, vars)?.let { SkinFill.Solid(it) }
+            } else {
+                val cols = colors(arr, field, vars)
+                val type = v.optString("type").lowercase()
+                val stops = v.optJSONArray("stops")?.let { sa ->
+                    (0 until sa.length()).mapNotNull { i ->
+                        sa.optDouble(i).toFloat().takeIf { !it.isNaN() }?.coerceIn(0f, 1f)
+                    }
+                }?.takeIf { it.size == cols.size }
+                SkinFill.Gradient(
+                    colors = cols,
+                    angle = v.optDouble("angle", 90.0).toFloat(),
+                    radial = type == "radial",
+                    sweep = type == "sweep",
+                    stops = stops
+                )
+            }
         }
         else -> throw IllegalArgumentException("$field: ожидается цвет или градиент")
     }
@@ -446,42 +856,84 @@ object SkinParser {
             ?: throw IllegalArgumentException("$name: «${optString(name)}» — допустимо ${enumValues<T>().joinToString { it.name.lowercase() }}")
     }
 
-    fun glass(o: JSONObject): GlassSpec {
-        val d = GlassSpec()
-        return GlassSpec(
-            blur = o.f("blur")?.coerceIn(0f, 40f) ?: d.blur,
-            refraction = o.f("refraction")?.coerceIn(0f, 1f) ?: d.refraction,
-            dispersion = o.f("dispersion")?.coerceIn(0f, 1f) ?: d.dispersion,
-            highlight = o.f("highlight")?.coerceIn(0f, 1f) ?: d.highlight,
-            rim = o.f("rim")?.coerceIn(0f, 1f) ?: d.rim,
-            frost = o.f("frost")?.coerceIn(0f, 1f) ?: d.frost,
-            tint = color(o.optString("tint"), "glass.tint"),
-            grain = o.f("grain")?.coerceIn(0f, 1f) ?: d.grain,
-            liquid = o.f("liquid")?.coerceIn(0f, 1f) ?: d.liquid,
-            opacity = o.f("opacity")?.coerceIn(0f, 1f) ?: d.opacity
+    private fun parsePressAnim(o: JSONObject): PressAnim {
+        val sx = (o.f("scaleX") ?: o.f("sx") ?: 0.94f).coerceIn(0.5f, 1.5f)
+        val sy = (o.f("scaleY") ?: o.f("sy") ?: 0.94f).coerceIn(0.5f, 1.5f)
+        val lift = (o.f("lift") ?: 0f).coerceIn(-16f, 16f)
+        val rot = (o.f("rotate") ?: o.f("rot") ?: 0f).coerceIn(-45f, 45f)
+        val alpha = (o.f("alpha") ?: 1f).coerceIn(0.1f, 1f)
+        val damping = (o.f("damping") ?: 0.5f).coerceIn(0.15f, 1f)
+        val stiffness = (o.f("stiffness") ?: 600f).coerceIn(100f, 3000f)
+        return PressAnim(
+            id = o.optString("id").ifBlank { "theme.custom" },
+            title = o.optString("title", "Тема"),
+            scaleX = sx,
+            scaleY = sy,
+            lift = lift,
+            rotate = rot,
+            alpha = alpha,
+            damping = damping,
+            stiffness = stiffness,
+            custom = true
         )
     }
 
-    fun style(o: JSONObject, name: String): KeyStyle {
+    fun glass(o: JSONObject, vars: Map<String, Color> = emptyMap()): GlassSpec {
+        val d = GlassSpec()
+        var spec = 0
+        val blur = o.f("blur")?.coerceIn(0f, 40f)?.also { spec = spec or GlassSpec.BIT_BLUR } ?: d.blur
+        val refraction = o.f("refraction")?.coerceIn(0f, 1f)?.also { spec = spec or GlassSpec.BIT_REFRACTION } ?: d.refraction
+        val dispersion = o.f("dispersion")?.coerceIn(0f, 1f)?.also { spec = spec or GlassSpec.BIT_DISPERSION } ?: d.dispersion
+        val highlight = o.f("highlight")?.coerceIn(0f, 1f)?.also { spec = spec or GlassSpec.BIT_HIGHLIGHT } ?: d.highlight
+        val rim = o.f("rim")?.coerceIn(0f, 1f)?.also { spec = spec or GlassSpec.BIT_RIM } ?: d.rim
+        val frost = o.f("frost")?.coerceIn(0f, 1f)?.also { spec = spec or GlassSpec.BIT_FROST } ?: d.frost
+        val tint = if (o.has("tint") && !o.isNull("tint")) {
+            spec = spec or GlassSpec.BIT_TINT
+            color(o.optString("tint"), "glass.tint", vars)
+        } else null
+        val grain = o.f("grain")?.coerceIn(0f, 1f)?.also { spec = spec or GlassSpec.BIT_GRAIN } ?: d.grain
+        val liquid = o.f("liquid")?.coerceIn(0f, 1f)?.also { spec = spec or GlassSpec.BIT_LIQUID } ?: d.liquid
+        val opacity = o.f("opacity")?.coerceIn(0f, 1f)?.also { spec = spec or GlassSpec.BIT_OPACITY } ?: d.opacity
+        return GlassSpec(
+            blur = blur,
+            refraction = refraction,
+            dispersion = dispersion,
+            highlight = highlight,
+            rim = rim,
+            frost = frost,
+            tint = tint,
+            grain = grain,
+            liquid = liquid,
+            opacity = opacity,
+            specified = spec
+        )
+    }
+
+    fun style(o: JSONObject, name: String, vars: Map<String, Color> = emptyMap()): KeyStyle {
         val material = o.e<SkinMaterial>("material")
-        val border = fill(o.opt("border"), "$name.border")
+        val border = fill(o.opt("border"), "$name.border", vars)
+        val rawAmp = o.f("waveAmplitude")
+        val waveAmp = rawAmp?.let { if (it > 1f) it / 100f else it }?.coerceIn(0f, 0.25f)
+        val pressAnimObj = o.optJSONObject("pressAnim")
+        val pressAnimDisabled = pressAnimObj?.let { it.optBoolean("disabled", false) || !it.optBoolean("enabled", true) }
+        val pressAnim = if (pressAnimObj != null && pressAnimDisabled != true) parsePressAnim(pressAnimObj) else null
         return KeyStyle(
             material = material,
-            fill = fill(o.opt("background"), "$name.background"),
-            pressedFill = fill(o.opt("pressedBackground"), "$name.pressedBackground"),
-            text = color(o.optString("text"), "$name.text"),
-            pressedText = color(o.optString("pressedText"), "$name.pressedText"),
+            fill = fill(o.opt("background"), "$name.background", vars),
+            pressedFill = fill(o.opt("pressedBackground"), "$name.pressedBackground", vars),
+            text = color(o.optString("text"), "$name.text", vars),
+            pressedText = color(o.optString("pressedText"), "$name.pressedText", vars),
             border = border,
-            borderWidth = o.f("borderWidth")?.coerceIn(0f, 8f) ?: if (border != null) 1f else null,
+            borderWidth = o.f("borderWidth")?.coerceIn(0f, 8f),
             radius = o.f("radius")?.coerceIn(0f, 64f),
             pressedRadius = o.f("pressedRadius")?.coerceIn(0f, 64f),
             shape = o.e<SkinShape>("shape"),
             shadow = o.f("shadow")?.coerceIn(0f, 24f),
-            shadowColor = color(o.optString("shadowColor"), "$name.shadowColor"),
+            shadowColor = color(o.optString("shadowColor"), "$name.shadowColor", vars),
             shadowY = o.f("shadowY")?.coerceIn(-16f, 16f),
-            glow = color(o.optString("glow"), "$name.glow"),
-            textGlow = color(o.optString("textGlow"), "$name.textGlow"),
-            glass = o.optJSONObject("glass")?.let { glass(it) } ?: if (material == SkinMaterial.GLASS) GlassSpec() else null,
+            glow = color(o.optString("glow"), "$name.glow", vars),
+            textGlow = color(o.optString("textGlow"), "$name.textGlow", vars),
+            glass = o.optJSONObject("glass")?.let { glass(it, vars) } ?: if (material == SkinMaterial.GLASS) GlassSpec(specified = 0) else null,
             fontScale = o.f("fontScale")?.coerceIn(0.4f, 2f),
             fontWeight = if (o.has("fontWeight")) o.optInt("fontWeight").coerceIn(100, 900) else null,
             italic = o.b("italic"),
@@ -492,51 +944,135 @@ object SkinParser {
             hideHint = o.b("hideHint"),
             borderStyle = o.e<BorderStyle>("borderStyle"),
             labelEffect = o.e<LabelEffect>("labelEffect"),
-            textShadow = color(o.optString("textShadow"), "$name.textShadow"),
-            bevel = o.f("bevel")?.coerceIn(0f, 8f)
+            textShadow = color(o.optString("textShadow"), "$name.textShadow", vars),
+            bevel = o.f("bevel")?.coerceIn(0f, 8f),
+            radiusTL = o.f("radiusTL")?.coerceIn(0f, 64f),
+            radiusTR = o.f("radiusTR")?.coerceIn(0f, 64f),
+            radiusBL = o.f("radiusBL")?.coerceIn(0f, 64f),
+            radiusBR = o.f("radiusBR")?.coerceIn(0f, 64f),
+            insetX = o.f("insetX")?.coerceIn(0f, 12f),
+            insetY = o.f("insetY")?.coerceIn(0f, 12f),
+            activeFill = fill(o.opt("activeBackground") ?: o.opt("activeFill"), "$name.activeBackground", vars),
+            activeText = color(o.optString("activeText"), "$name.activeText", vars),
+            activeBorder = fill(o.opt("activeBorder"), "$name.activeBorder", vars),
+            activeGlow = color(o.optString("activeGlow"), "$name.activeGlow", vars),
+            hintColor = color(o.optString("hintColor"), "$name.hintColor", vars),
+            hintScale = o.f("hintScale")?.coerceIn(0.4f, 2f),
+            font = o.optString("font").lowercase().takeIf { it.isNotEmpty() },
+            letterSpacing = o.f("letterSpacing")?.coerceIn(-4f, 12f),
+            textTransform = o.optString("textTransform").lowercase().takeIf { it in setOf("none", "upper", "lower") },
+            iconColor = color(o.optString("iconColor"), "$name.iconColor", vars),
+            iconScale = o.f("iconScale")?.coerceIn(0.4f, 2f),
+            shapePreset = o.optString("shapePreset").uppercase().takeIf { it.isNotEmpty() },
+            waveCount = if (o.has("waveCount")) o.optInt("waveCount").coerceIn(3, 24) else null,
+            waveAmplitude = waveAmp,
+            innerShadow = color(o.optString("innerShadow"), "$name.innerShadow", vars),
+            bevelLight = color(o.optString("bevelLight"), "$name.bevelLight", vars),
+            bevelDark = color(o.optString("bevelDark"), "$name.bevelDark", vars),
+            shadowX = o.f("shadowX")?.coerceIn(-16f, 16f),
+            pressAnim = pressAnim,
+            pressAnimDisabled = pressAnimDisabled,
+            sound = o.optString("sound").trim().takeIf { it.isNotEmpty() },
+            opacity = o.f("opacity")?.coerceIn(0f, 1f)
         )
     }
 
-    fun parse(o: JSONObject, nested: Boolean = false): KeyboardSkin {
+    fun parse(o: JSONObject, nested: Boolean = false, parentVars: Map<String, Color> = emptyMap()): KeyboardSkin {
+        val vars = LinkedHashMap<String, Color>(parentVars)
+        o.optJSONObject("vars")?.let { vo ->
+            val rawVars = LinkedHashMap<String, String>()
+            vo.keys().forEach { k ->
+                val v = vo.optString(k).trim()
+                if (v.isNotEmpty()) rawVars[k] = v
+            }
+            repeat(2) {
+                for ((k, v) in rawVars) {
+                    resolveColorToken(v, vars)?.let { vars[k] = it }
+                }
+            }
+        }
         val kb = o.optJSONObject("keyboard") ?: JSONObject()
         val orbs = kb.optJSONArray("orbs")?.let { a ->
             (0 until min(a.length(), 12)).mapNotNull { i ->
                 val b = a.optJSONObject(i) ?: return@mapNotNull null
-                val c = color(b.optString("color"), "keyboard.orbs") ?: return@mapNotNull null
+                val c = color(b.optString("color"), "keyboard.orbs", vars) ?: return@mapNotNull null
                 SkinOrb(
                     c, b.optDouble("x", 0.5).toFloat().coerceIn(-0.5f, 1.5f), b.optDouble("y", 0.5).toFloat().coerceIn(-0.5f, 1.5f),
                     b.optDouble("r", 0.35).toFloat().coerceIn(0.02f, 2f)
                 )
             }
         }.orEmpty()
+        val image = kb.optJSONObject("image")?.let { img ->
+            val asset = img.optString("asset").trim()
+            if (asset.isEmpty()) {
+                if (nested) SkinImage(asset = "") else null
+            } else SkinImage(
+                asset = asset,
+                fit = when (img.optString("fit").uppercase()) {
+                    "FIT" -> PhotoFit.FIT
+                    "STRETCH" -> PhotoFit.STRETCH
+                    else -> PhotoFit.COVER
+                },
+                zoom = img.f("zoom")?.coerceIn(0.5f, 4f) ?: 1f,
+                x = img.f("x")?.coerceIn(-1f, 1f) ?: 0f,
+                y = img.f("y")?.coerceIn(-1f, 1f) ?: 0f,
+                alpha = img.f("alpha")?.coerceIn(0f, 1f) ?: 1f,
+                blur = img.f("blur")?.coerceIn(0f, 32f) ?: 0f,
+                dim = img.f("dim")?.coerceIn(0f, 1f) ?: 0f,
+                dimColor = color(img.optString("dimColor"), "keyboard.image.dimColor", vars)
+            )
+        }
         val styles = LinkedHashMap<String, KeyStyle>()
         o.optJSONObject("keys")?.let { k ->
             k.keys().forEach { sel ->
-                require(sel in SELECTORS || sel.startsWith("key:")) { "keys: неизвестный селектор «$sel»" }
-                styles[sel] = style(k.getJSONObject(sel), sel)
+                val valid = sel in SELECTORS ||
+                    sel.startsWith("key:") ||
+                    sel.startsWith("keys:") ||
+                    sel.startsWith("row:") ||
+                    sel.startsWith("enter:")
+                require(valid) { "keys: неизвестный селектор «$sel»" }
+                styles[sel] = style(k.getJSONObject(sel), sel, vars)
             }
         }
         val colors = HashMap<String, Int>()
         o.optJSONObject("colors")?.let { c ->
-            c.keys().forEach { key -> if (key in PluginParser.COLOR_KEYS) PluginParser.parseColor(c.optString(key))?.let { colors[key] = it } }
+            c.keys().forEach { key ->
+                if (key in PluginParser.COLOR_KEYS) {
+                    resolveColorToken(c.optString(key), vars)?.let { colors[key] = it.toArgb() }
+                }
+            }
         }
+        val customFont = kb.optString("customFont").trim().takeIf { it.isNotEmpty() }
+        val declaredFont = kb.optString("font").lowercase().takeIf { it.isNotEmpty() }
         return KeyboardSkin(
-            background = fill(kb.opt("background"), "keyboard.background"),
+            background = fill(kb.opt("background"), "keyboard.background", vars),
             orbs = orbs,
+            orbsDeclared = kb.has("orbs"),
             styles = styles,
-            popup = o.optJSONObject("popup")?.let { style(it, "popup") },
-            chips = o.optJSONObject("chips")?.let { style(it, "chips") },
-            trail = color(kb.optString("trail"), "keyboard.trail"),
+            popup = o.optJSONObject("popup")?.let { style(it, "popup", vars) },
+            chips = o.optJSONObject("chips")?.let { style(it, "chips", vars) },
+            trail = color(kb.optString("trail"), "keyboard.trail", vars),
             colors = colors,
             corner = kb.f("corner")?.coerceIn(0f, 48f),
-            font = kb.optString("font").lowercase().takeIf { it.isNotEmpty() },
+            font = declaredFont ?: if (customFont != null) "custom" else null,
             iconStyle = kb.optString("iconStyle").lowercase().takeIf { it.isNotEmpty() },
-            buttons = o.optJSONObject("buttons")?.let { style(it, "buttons") },
-            panel = o.optJSONObject("panel")?.let { style(it, "panel") },
+            buttons = o.optJSONObject("buttons")?.let { style(it, "buttons", vars) },
+            panel = o.optJSONObject("panel")?.let { style(it, "panel", vars) },
             windowBlur = kb.f("windowBlur")?.coerceIn(0f, 150f),
-            blurTint = color(kb.optString("blurTint"), "keyboard.blurTint"),
-            edge = color(kb.optString("edge"), "keyboard.edge"),
-            dark = if (nested) null else o.optJSONObject("dark")?.let { parse(it, true) }
+            blurTint = color(kb.optString("blurTint"), "keyboard.blurTint", vars),
+            edge = color(kb.optString("edge"), "keyboard.edge", vars),
+            vars = vars,
+            image = image,
+            grain = kb.f("grain")?.coerceIn(0f, 1f),
+            trailWidth = kb.f("trailWidth")?.coerceIn(2f, 16f),
+            trailGlow = color(kb.optString("trailGlow"), "keyboard.trailGlow", vars),
+            customFont = customFont,
+            soundStyle = kb.optString("soundStyle").uppercase().takeIf { it.isNotEmpty() },
+            hapticMode = kb.optString("hapticMode").uppercase().takeIf { it.isNotEmpty() },
+            animPopup = kb.optString("animPopup").uppercase().takeIf { it.isNotEmpty() },
+            animPanel = kb.optString("animPanel").uppercase().takeIf { it.isNotEmpty() },
+            accentPolicy = kb.optString("accentPolicy").lowercase().takeIf { it in setOf("follow", "locked") },
+            dark = if (nested) null else o.optJSONObject("dark")?.let { parse(it, true, vars) }
         )
     }
 }
@@ -554,13 +1090,26 @@ class Backdrop {
     var overWindowBlur = false
 }
 
-internal fun DrawScope.drawSkinBackground(skin: KeyboardSkin, area: Size) {
+internal fun DrawScope.drawSkinBackground(skin: KeyboardSkin, area: Size, themeImage: ImageBitmap? = null) {
     val rect = Rect(Offset.Zero, area)
     skin.background?.let { drawRect(it.brush(rect), size = area) }
+    val imgSpec = skin.image
+    if (themeImage != null && imgSpec != null && imgSpec.asset.isNotEmpty()) {
+        val frame = PhotoFrame(imgSpec.fit, imgSpec.zoom, 1f, 1f, imgSpec.x, imgSpec.y)
+        drawKeyboardPhoto(themeImage, area, frame, alpha = imgSpec.alpha.coerceIn(0f, 1f))
+        if (imgSpec.dim > 0.001f) {
+            val dimBase = imgSpec.dimColor ?: Color.Black
+            drawRect(dimBase.copy(alpha = (dimBase.alpha * imgSpec.dim).coerceIn(0f, 1f)), size = area)
+        }
+    }
     for (o in skin.orbs) {
         val c = Offset(o.x * area.width, o.y * area.height)
         val r = o.r * max(area.width, area.height)
         drawCircle(Brush.radialGradient(listOf(o.color, o.color.copy(alpha = 0f)), c, r), r, c)
+    }
+    val grain = skin.grain ?: 0f
+    if (grain > 0.001f) {
+        drawRect(PatternTiles.grain, size = area, alpha = (grain * 0.45f).coerceIn(0f, 1f))
     }
 }
 
@@ -573,7 +1122,8 @@ internal fun renderBackdrop(
     bg: Color,
     image: ImageBitmap?,
     photoFrame: PhotoFrame,
-    dim: Float
+    dim: Float,
+    themeImage: ImageBitmap? = null
 ): Pair<ImageBitmap, Float> {
     val blurPx = with(density) { skin.glassBlur.dp.toPx() }
     val s = if (skin.glassBlur < 4f) 0.5f else 0.25f
@@ -584,7 +1134,7 @@ internal fun renderBackdrop(
         drawRect(bg.copy(alpha = 1f))
         scale(s, s, pivot = Offset.Zero) {
             val area = Size(width.toFloat(), height.toFloat())
-            drawSkinBackground(skin, area)
+            drawSkinBackground(skin, area, themeImage)
             if (image != null) {
                 drawKeyboardPhoto(image, area, photoFrame)
                 if (dim > 0f) drawRect(bg.copy(alpha = dim), size = area)
@@ -778,27 +1328,51 @@ internal class SkinKeyCache {
     }
 
     fun fill(f: SkinFill, rect: Rect): Brush =
-        if (f is SkinFill.Solid) SolidColor(f.color) else brush(Triple(f, rect.width, rect.height)) { f.brush(rect) }
+        if (f is SkinFill.Solid) SolidColor(f.color) else brush(f to rect) { f.brush(rect) }
 }
 
-internal fun buildKeyPath(path: Path, shape: SkinShape, rect: Rect, r: Float) {
+internal fun buildKeyPath(
+    path: Path,
+    shape: SkinShape,
+    rect: Rect,
+    r: Float,
+    cornerRadii: FloatArray? = null,
+    wavySpec: WavySpec? = null
+) {
     path.reset()
+    val hasCustomCorners = cornerRadii != null && cornerRadii.size == 4
     when (shape) {
-        SkinShape.ROUNDED -> path.addRoundRect(RoundRect(rect, CornerRadius(r, r)))
+        SkinShape.ROUNDED -> if (hasCustomCorners) {
+            path.addRoundRect(
+                RoundRect(
+                    rect,
+                    topLeft = CornerRadius(cornerRadii!![0], cornerRadii[0]),
+                    topRight = CornerRadius(cornerRadii[1], cornerRadii[1]),
+                    bottomRight = CornerRadius(cornerRadii[3], cornerRadii[3]),
+                    bottomLeft = CornerRadius(cornerRadii[2], cornerRadii[2])
+                )
+            )
+        } else {
+            path.addRoundRect(RoundRect(rect, CornerRadius(r, r)))
+        }
         SkinShape.PILL -> {
             val pr = min(rect.width, rect.height) / 2f
             path.addRoundRect(RoundRect(rect, CornerRadius(pr, pr)))
         }
         SkinShape.CUT -> {
-            val c = r.coerceAtMost(min(rect.width, rect.height) / 2f)
-            path.moveTo(rect.left + c, rect.top)
-            path.lineTo(rect.right - c, rect.top)
-            path.lineTo(rect.right, rect.top + c)
-            path.lineTo(rect.right, rect.bottom - c)
-            path.lineTo(rect.right - c, rect.bottom)
-            path.lineTo(rect.left + c, rect.bottom)
-            path.lineTo(rect.left, rect.bottom - c)
-            path.lineTo(rect.left, rect.top + c)
+            val cap = min(rect.width, rect.height) / 2f
+            val tl = (if (hasCustomCorners) cornerRadii!![0] else r).coerceIn(0f, cap)
+            val tr = (if (hasCustomCorners) cornerRadii!![1] else r).coerceIn(0f, cap)
+            val bl = (if (hasCustomCorners) cornerRadii!![2] else r).coerceIn(0f, cap)
+            val br = (if (hasCustomCorners) cornerRadii!![3] else r).coerceIn(0f, cap)
+            path.moveTo(rect.left + tl, rect.top)
+            path.lineTo(rect.right - tr, rect.top)
+            path.lineTo(rect.right, rect.top + tr)
+            path.lineTo(rect.right, rect.bottom - br)
+            path.lineTo(rect.right - br, rect.bottom)
+            path.lineTo(rect.left + bl, rect.bottom)
+            path.lineTo(rect.left, rect.bottom - bl)
+            path.lineTo(rect.left, rect.top + tl)
             path.close()
         }
         SkinShape.SQUIRCLE -> {
@@ -819,7 +1393,8 @@ internal fun buildKeyPath(path: Path, shape: SkinShape, rect: Rect, r: Float) {
             path.close()
         }
         SkinShape.WAVY -> {
-            val tmp = buildWavyPath(WavySpec(ShapeProfile.SINE, 10, 0.06f), 0f, 0f, 1f)
+            val spec = wavySpec ?: WavySpec(ShapeProfile.SINE, 10, 0.06f)
+            val tmp = buildWavyPath(spec, 0f, 0f, 1f)
             val m = AndroidMatrix()
             m.setScale(rect.width / 2f, rect.height / 2f)
             m.postTranslate(rect.center.x, rect.center.y)
@@ -876,6 +1451,72 @@ internal const val SKIN_SHADOW = 1
 internal const val SKIN_BODY = 2
 internal const val SKIN_ALL = 3
 
+internal fun glassOutline(background: Color): Color =
+    if (background.luminance() < 0.45f) Color(0x6BFFFFFF) else Color(0x70333F55)
+
+internal fun skinKeyRect(size: Size, style: KeyStyle, density: Float): Rect {
+    val ix = (style.insetX ?: style.inset ?: 0f) * density
+    val iy = (style.insetY ?: style.inset ?: 0f) * density
+    return Rect(ix, iy, size.width - ix, size.height - iy)
+}
+
+internal fun skinKeyRadius(st: KeyStyle, minSide: Float, rest: Float, peak: Float, press: Float, density: Float): Float {
+    val cap = minSide * 0.5f
+    val r0 = st.radius?.let { (it * density).coerceAtMost(cap) } ?: rest
+    val r1 = st.pressedRadius?.let { (it * density).coerceAtMost(cap) } ?: if (st.radius != null) r0 else peak
+    return lerpF(r0, r1, press).coerceIn(0f, cap)
+}
+
+internal fun skinCornerRadii(st: KeyStyle, minSide: Float, baseR: Float, press: Float, density: Float): FloatArray? {
+    if (st.radiusTL == null && st.radiusTR == null && st.radiusBL == null && st.radiusBR == null) return null
+    val cap = minSide / 2f
+    val r1 = st.pressedRadius?.let { (it * density).coerceAtMost(cap) }
+    fun corner(c: Float?): Float {
+        val r0 = c?.let { (it * density).coerceAtMost(cap) } ?: baseR
+        return (if (r1 != null) lerpF(r0, r1, press) else r0).coerceIn(0f, cap)
+    }
+    return floatArrayOf(corner(st.radiusTL), corner(st.radiusTR), corner(st.radiusBL), corner(st.radiusBR))
+}
+
+internal fun skinWavySpec(st: KeyStyle): WavySpec {
+    val preset = st.shapePreset?.let { id ->
+        ExpressiveShapePreset.entries.firstOrNull { it.id.equals(id, ignoreCase = true) || it.name.equals(id, ignoreCase = true) }
+    }
+    return if (preset != null) {
+        WavySpec(
+            profile = preset.profile,
+            waves = st.waveCount ?: preset.defaultWaves,
+            amplitude = st.waveAmplitude ?: (preset.defaultAmplitude / 100f),
+            preset = preset
+        )
+    } else {
+        WavySpec(
+            profile = ShapeProfile.SINE,
+            waves = st.waveCount ?: 10,
+            amplitude = st.waveAmplitude ?: 0.06f
+        )
+    }
+}
+
+private fun DrawScope.drawCustomInnerShadow(c: SkinKeyCache, rect: Rect, color: Color) {
+    if (color.alpha <= 0.01f) return
+    clipPath(c.path) {
+        val h = min(rect.height * 0.35f, 6.dp.toPx())
+        drawRect(
+            c.brush(Triple("insh_custom_top", rect, color)) {
+                Brush.verticalGradient(
+                    0f to color,
+                    1f to Color.Transparent,
+                    startY = rect.top,
+                    endY = rect.top + h
+                )
+            },
+            rect.topLeft, Size(rect.width, h)
+        )
+        drawPath(c.path, color.copy(alpha = color.alpha * 0.65f), style = Stroke(2.dp.toPx()))
+    }
+}
+
 internal fun DrawScope.drawSkinKey(
     st: KeyStyle,
     base: KeyColors,
@@ -886,20 +1527,19 @@ internal fun DrawScope.drawSkinKey(
     backdrop: Backdrop?,
     part: Int = SKIN_ALL,
     canvasDark: Boolean = base.bg.alpha < 0.05f || base.bg.luminance() < 0.4f,
+    userOutline: Color? = null,
+    mergeStrength: Float = 0f,
+    wavySpecOverride: WavySpec? = null,
     keyPos: () -> Offset?
 ) {
-    val inset = (st.inset ?: 0f).dp.toPx()
-    val rect = Rect(inset, inset, size.width - inset, size.height - inset)
+    val rect = skinKeyRect(size, st, density)
     if (rect.width <= 1f || rect.height <= 1f) return
     val m = min(rect.width, rect.height)
     val material = st.material ?: SkinMaterial.SOLID
-    // скругление темы — у стекла допускаются мягкие капсулы (как в Liquid Glass), у остальных — до трети стороны;
-    // при нажатии pressedRadius может доходить до полной капсулы (m / 2)
-    val cap = m * if (material == SkinMaterial.GLASS) 0.46f else 0.34f
-    val r0 = st.radius?.dp?.toPx()?.coerceAtMost(cap) ?: restR
-    val r1 = st.pressedRadius?.dp?.toPx()?.coerceAtMost(m * 0.5f) ?: if (st.radius != null) r0 else pressR
-    val r = lerpF(r0, r1, p).coerceIn(0f, m / 2f)
-    buildKeyPath(c.path, st.shape ?: SkinShape.ROUNDED, rect, r)
+    val r = skinKeyRadius(st, m, restR, pressR, p, density)
+    val cornerRadii = skinCornerRadii(st, m, r, p, density)
+    val wavySpec = if (st.shape == SkinShape.WAVY) (wavySpecOverride ?: skinWavySpec(st)) else null
+    buildKeyPath(c.path, st.shape ?: SkinShape.ROUNDED, rect, r, cornerRadii, wavySpec)
     val fill = st.fill ?: SkinFill.Solid(base.bg)
     val pressed = st.pressedFill ?: SkinFill.Solid(base.activeBg)
     val dark = canvasDark
@@ -919,24 +1559,26 @@ internal fun DrawScope.drawSkinKey(
                 val k = (1f - p).coerceIn(0f, 1f)
                 if (k > 0.02f) {
                     val blur = shadow.dp.toPx() * (0.25f + 0.75f * k)
-                    val off = (st.shadowY ?: shadow * 0.46f).dp.toPx() * k
+                    val offX = (st.shadowX ?: st.shadowY ?: shadow * 0.46f).dp.toPx() * k
+                    val offY = (st.shadowY ?: shadow * 0.46f).dp.toPx() * k
                     val tx = tilt.x.dp.toPx()
                     val ty = tilt.y.dp.toPx()
                     // 1) широкий мягкий рассеянный свет и тень (135° сверху-слева)
-                    shadowOn(cv, c, blur, off + tx, off + ty, shadowColor.copy(alpha = shadowColor.alpha * k))
-                    shadowOn(cv, c, blur, -off - tx, -off - ty, lightColor.copy(alpha = lightColor.alpha * k))
+                    shadowOn(cv, c, blur, offX + tx, offY + ty, shadowColor.copy(alpha = shadowColor.alpha * k))
+                    shadowOn(cv, c, blur, -offX - tx, -offY - ty, lightColor.copy(alpha = lightColor.alpha * k))
                     // 2) близкая скульптурная контактная тень — даёт чёткий край без жёсткой обводки
-                    shadowOn(cv, c, blur * 0.42f, off * 0.45f + tx * 0.5f, off * 0.45f + ty * 0.5f, shadowColor.copy(alpha = shadowColor.alpha * 0.50f * k))
-                    shadowOn(cv, c, blur * 0.42f, -off * 0.45f - tx * 0.5f, -off * 0.45f - ty * 0.5f, lightColor.copy(alpha = lightColor.alpha * 0.60f * k))
+                    shadowOn(cv, c, blur * 0.42f, offX * 0.45f + tx * 0.5f, offY * 0.45f + ty * 0.5f, shadowColor.copy(alpha = shadowColor.alpha * 0.50f * k))
+                    shadowOn(cv, c, blur * 0.42f, -offX * 0.45f - tx * 0.5f, -offY * 0.45f - ty * 0.5f, lightColor.copy(alpha = lightColor.alpha * 0.60f * k))
                 }
             } else {
                 val blur = shadow.dp.toPx() * (1f - 0.5f * p)
-                val off = (st.shadowY ?: shadow * 0.45f).dp.toPx() * (1f - 0.7f * p)
-                shadowOn(cv, c, blur, tilt.x.dp.toPx(), off + tilt.y.dp.toPx(), shadowColor)
+                val dx = (st.shadowX ?: 0f).dp.toPx() * (1f - 0.7f * p) + tilt.x.dp.toPx()
+                val dy = (st.shadowY ?: shadow * 0.45f).dp.toPx() * (1f - 0.7f * p) + tilt.y.dp.toPx()
+                shadowOn(cv, c, blur, dx, dy, shadowColor)
             }
         }
         st.glow?.let { g ->
-            val k = if (material == SkinMaterial.OUTLINE) 0.68f + 0.32f * p else p
+            val k = if (material == SkinMaterial.OUTLINE) 0.68f + 0.32f * p else (0.55f + 0.45f * p)
             if (k > 0.01f) shadowOn(cv, c, glowPx, 0f, 0f, g.copy(alpha = g.alpha * k))
         }
     }
@@ -944,8 +1586,9 @@ internal fun DrawScope.drawSkinKey(
         val draw: DrawScope.() -> Unit = {
             if (p < 0.01f) {
                 // в покое — готовая картинка теней; живые тени — только у нажатой клавиши
-                val pad = (shadow.dp.toPx() * 2.5f + glowPx * 2f + tilt.getDistance().dp.toPx()).coerceAtLeast(1f)
-                restShadows(c, listOf(size.width, size.height, r, st, dark, tilt), pad) { shadows(it, 0f) }
+                val extraOff = max(abs(st.shadowX ?: 0f), abs(st.shadowY ?: 0f)).dp.toPx()
+                val pad = (shadow.dp.toPx() * 2.5f + glowPx * 2f + extraOff + tilt.getDistance().dp.toPx()).coerceAtLeast(1f)
+                restShadows(c, listOf(size.width, size.height, r, st, dark, tilt, wavySpec), pad) { shadows(it, 0f) }
             } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 drawIntoCanvas { shadows(it.nativeCanvas, p) }
             }
@@ -954,10 +1597,12 @@ internal fun DrawScope.drawSkinKey(
     }
 
     if ((part and SKIN_BODY) == 0) return
+    val keyAlpha = (st.opacity ?: 1f).coerceIn(0f, 1f)
     when (material) {
         SkinMaterial.SOLID, SkinMaterial.NEUMORPH -> {
-            drawPath(c.path, c.fill(fill, rect))
-            if (p > 0.001f) drawPath(c.path, c.fill(pressed, rect), alpha = p)
+            drawPath(c.path, c.fill(fill, rect), alpha = keyAlpha)
+            if (p > 0.001f) drawPath(c.path, c.fill(pressed, rect), alpha = p * keyAlpha)
+            st.innerShadow?.let { drawCustomInnerShadow(c, rect, it) }
             if (material == SkinMaterial.NEUMORPH) {
                 // настоящие внутренние двойные тени при нажатии: клавиша физически вдавливается в поверхность
                 if (p > 0.02f) {
@@ -965,56 +1610,84 @@ internal fun DrawScope.drawSkinKey(
                     val insetBlur = (shadow * 0.85f).coerceIn(2.5f, 8f)
                     drawNeumorphInset(c, rect, r, insetOff, insetBlur, p, dark, shadowColor, lightColor, c.path)
                 }
-                if (st.borderWidth == null) {
+                if (st.borderWidth == null && st.border == null) {
                     // деликатный внутренний световой скос (top-left блик → bottom-right полутень), исчезает при вдавливании
-                    val restAlpha = (1f - p).coerceIn(0f, 1f)
+                    val restAlpha = (1f - p).coerceIn(0f, 1f) * keyAlpha
                     if (restAlpha > 0.02f) {
                         clipPath(c.path) {
-                            val edge = c.brush(Triple("nedge", rect, dark)) {
+                            val edgeLight = st.bevelLight ?: if (dark) Color(0xFF5C667B).copy(alpha = 0.36f) else Color.White.copy(alpha = 0.78f)
+                            val edgeDark = st.bevelDark ?: if (dark) Color(0xFF0E1117).copy(alpha = 0.44f) else Color(0xFF9EA8B8).copy(alpha = 0.32f)
+                            val edge = c.brush(listOf("nedge", rect, dark, edgeLight, edgeDark)) {
                                 Brush.linearGradient(
-                                    0f to (if (dark) Color(0xFF5C667B).copy(alpha = 0.36f) else Color.White.copy(alpha = 0.78f)),
+                                    0f to edgeLight,
                                     0.48f to Color.Transparent,
-                                    1f to (if (dark) Color(0xFF0E1117).copy(alpha = 0.44f) else Color(0xFF9EA8B8).copy(alpha = 0.32f)),
+                                    1f to edgeDark,
                                     start = rect.topLeft,
                                     end = rect.bottomRight
                                 )
                             }
-                            drawPath(c.path, edge, alpha = restAlpha, style = Stroke(1.4.dp.toPx()))
+                            val edgeStroke = (1.4f * (st.bevel ?: 1f).coerceIn(0.5f, 6f)).dp.toPx()
+                            drawPath(c.path, edge, alpha = restAlpha, style = Stroke(edgeStroke))
                         }
                     }
                 }
             }
         }
         SkinMaterial.OUTLINE, SkinMaterial.NONE -> {
-            st.fill?.let { drawPath(c.path, c.fill(it, rect)) }
+            st.fill?.let { drawPath(c.path, c.fill(it, rect), alpha = keyAlpha) }
             if (p > 0.001f) {
                 val pa = when {
                     material == SkinMaterial.NONE -> p * 0.6f
                     st.pressedFill != null -> p
                     else -> p * 0.4f
-                }
+                } * keyAlpha
                 drawPath(c.path, c.fill(pressed, rect), alpha = pa)
             }
+            if (material == SkinMaterial.OUTLINE) {
+                st.innerShadow?.let { drawCustomInnerShadow(c, rect, it) }
+            }
         }
-        SkinMaterial.GLASS -> drawGlass(st, st.glass ?: GlassSpec(), pressed, p, rect, r, c, backdrop, keyPos, dark)
-        SkinMaterial.BEVEL -> if (r < 0.5f) {
+        SkinMaterial.GLASS -> {
+            val g0 = st.glass ?: GlassSpec()
+            val g = if (keyAlpha < 0.999f) g0.copy(opacity = g0.opacity * keyAlpha) else g0
+            val edgeFade = 1f - 0.55f * mergeStrength
+            drawGlass(st, if (mergeStrength > 0f) g.copy(rim = g.rim * edgeFade, highlight = g.highlight * edgeFade) else g,
+                pressed, p, rect, r, c, backdrop, keyPos, dark)
+            st.innerShadow?.let { drawCustomInnerShadow(c, rect, it) }
+        }
+        SkinMaterial.BEVEL -> if (r < 0.5f && cornerRadii == null) {
             // пиксельная кнопка рисуется по целым пикселям сама, вместе с рамкой
             drawPixelBevel(st, fill, pressed, p, rect, c)
+            st.innerShadow?.let { drawCustomInnerShadow(c, rect, it) }
+            if (userOutline != null && st.border == null) {
+                drawRect(userOutline, rect.topLeft, rect.size, style = Stroke(1.dp.toPx(), join = StrokeJoin.Round, cap = StrokeCap.Round))
+            }
             return
-        } else drawBevel(st, fill, pressed, p, rect, c)
+        } else {
+            drawBevel(st, fill, pressed, p, rect, c)
+            st.innerShadow?.let { drawCustomInnerShadow(c, rect, it) }
+        }
     }
 
-    val bw = st.borderWidth ?: if (material == SkinMaterial.OUTLINE) 1.5f else 0f
-    if (bw > 0f) {
+    val bw = st.borderWidth ?: if (material == SkinMaterial.OUTLINE) 1.5f else if (st.border != null) 1f else 0f
+    val borderExplicitlyZero = st.borderWidth != null && st.borderWidth <= 0.001f
+    if (bw > 0.001f) {
         val brush = c.fill(st.border ?: SkinFill.Solid(base.fg.copy(alpha = 0.55f)), rect)
         val w = bw.dp.toPx()
         val stroke = when (st.borderStyle) {
             // точки: штрих нулевой длины с круглым концом — ровный пунктир из точек, как в дизайне Nothing
-            BorderStyle.DOTS -> Stroke(w, cap = StrokeCap.Round, pathEffect = PathEffect.dashPathEffect(floatArrayOf(0.01f, w * 2.4f)))
-            BorderStyle.DASHED -> Stroke(w, pathEffect = PathEffect.dashPathEffect(floatArrayOf(w * 3f, w * 2f)))
-            else -> Stroke(w)
+            BorderStyle.DOTS -> Stroke(w, cap = StrokeCap.Round, join = StrokeJoin.Round, pathEffect = PathEffect.dashPathEffect(floatArrayOf(0.01f, w * 2.4f)))
+            BorderStyle.DASHED -> Stroke(w, cap = StrokeCap.Round, join = StrokeJoin.Round, pathEffect = PathEffect.dashPathEffect(floatArrayOf(w * 3f, w * 2f)))
+            else -> Stroke(w, cap = StrokeCap.Round, join = StrokeJoin.Round)
         }
-        drawPath(c.path, brush, style = stroke)
+        drawPath(c.path, brush, alpha = 1f - 0.55f * mergeStrength, style = stroke)
+    } else if (userOutline != null && !borderExplicitlyZero) {
+        drawPath(
+            c.path,
+            userOutline,
+            alpha = 1f - 0.55f * mergeStrength,
+            style = Stroke(1.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
     }
 }
 
@@ -1029,7 +1702,7 @@ private fun DrawScope.drawPixelBevel(st: KeyStyle, fill: SkinFill, pressed: Skin
     drawRect(c.fill(fill, rect), rect.topLeft, rect.size)
     if (p > 0.001f) drawRect(c.fill(pressed, rect), rect.topLeft, rect.size, alpha = p)
     // рамка (если в теме задана) — по внешнему краю, целым числом пикселей
-    val bw = st.borderWidth ?: 0f
+    val bw = st.borderWidth ?: if (st.border != null) 1f else 0f
     var inner = rect
     if (bw > 0f && st.border != null) {
         val w = max(1f, (bw.dp.toPx()).roundToInt().toFloat())
@@ -1044,8 +1717,8 @@ private fun DrawScope.drawPixelBevel(st: KeyStyle, fill: SkinFill, pressed: Skin
     if (inner.width <= 2 * b || inner.height <= 2 * b) return
     // нажатая кнопка «вдавлена»: свет и тень меняются местами
     val inverted = p > 0.5f
-    val light = Color.White.copy(alpha = 0.38f)
-    val shade = Color.Black.copy(alpha = 0.34f)
+    val light = st.bevelLight ?: Color.White.copy(alpha = 0.38f)
+    val shade = st.bevelDark ?: Color.Black.copy(alpha = 0.34f)
     val tl = if (inverted) shade else light
     val br = if (inverted) light else shade
     drawRect(tl, inner.topLeft, Size(inner.width - b, b))
@@ -1059,8 +1732,8 @@ private fun DrawScope.drawBevel(st: KeyStyle, fill: SkinFill, pressed: SkinFill,
     drawPath(c.path, c.fill(fill, rect))
     if (p > 0.001f) drawPath(c.path, c.fill(pressed, rect), alpha = p)
     val b = (st.bevel ?: 2.5f).dp.toPx()
-    val light = Color.White.copy(alpha = 0.42f)
-    val dark = Color.Black.copy(alpha = 0.38f)
+    val light = st.bevelLight ?: Color.White.copy(alpha = 0.42f)
+    val dark = st.bevelDark ?: Color.Black.copy(alpha = 0.38f)
     // нажатая кнопка «вдавлена»: свет и тень меняются местами
     val inverted = p > 0.5f
     val tl = if (inverted) dark else light
@@ -1134,37 +1807,56 @@ private fun DrawScope.drawGlassBody(
     }
     // тонировка
     val fill = st.fill
-    if (fill != null) drawPath(c.path, c.fill(fill, rect))
-    else drawPath(c.path, g.tint ?: Color.White.copy(alpha = if (dark) 0.14f else 0.72f))
-    // мягкая матовая дымка (Frosted), если задана в теме или ползунком «Матовость клавиш»
-    val frost = if (g.liquid > 0.01f) g.frost * (1f - g.liquid) else g.frost
+    val tint = g.tint
+    if (fill != null) {
+        drawPath(c.path, c.fill(fill, rect))
+        if (tint != null && (g.specified and GlassSpec.BIT_TINT) != 0) {
+            drawPath(c.path, tint)
+        }
+    } else {
+        drawPath(c.path, tint ?: Color.White.copy(alpha = if (dark) 0.14f else 0.72f))
+    }
+    // мягкая матовая дымка (Frosted), работает и в обычном стекле, и в Liquid Glass
+    val frost = if (g.legacyRim && bmp == null) max(g.frost, 0.35f) else g.frost
     if (frost > 0.01f) {
         drawPath(c.path, c.brush(Triple("frost", rect, frost to dark)) {
-            val k = if (dark) 0.55f else 0.95f
-            Brush.verticalGradient(
-                0f to Color.White.copy(alpha = (0.36f * frost * k).coerceAtMost(0.55f)),
-                1f to Color.White.copy(alpha = (0.18f * frost * k).coerceAtMost(0.32f)),
-                startY = rect.top, endY = rect.bottom
-            )
+            if (dark) {
+                Brush.verticalGradient(
+                    0f to Color.White.copy(alpha = (0.34f * frost).coerceAtMost(0.55f)),
+                    0.55f to Color(0xFFE6ECF5).copy(alpha = (0.24f * frost).coerceAtMost(0.40f)),
+                    1f to Color.White.copy(alpha = (0.18f * frost).coerceAtMost(0.32f)),
+                    startY = rect.top, endY = rect.bottom
+                )
+            } else {
+                // на светлой теме лёгкий прохладный матовый сатин виден даже поверх светлой тонировки
+                Brush.verticalGradient(
+                    0f to Color(0xFFEAF0FA).copy(alpha = (0.48f * frost).coerceAtMost(0.62f)),
+                    0.5f to Color(0xFFD8E1F0).copy(alpha = (0.34f * frost).coerceAtMost(0.46f)),
+                    1f to Color(0xFFE4EBF7).copy(alpha = (0.40f * frost).coerceAtMost(0.54f)),
+                    startY = rect.top, endY = rect.bottom
+                )
+            }
         })
-        if (frost > 0.25f) {
-            drawPath(c.path, PatternTiles.grain, alpha = (frost * if (dark) 0.28f else 0.35f).coerceAtMost(0.45f))
-        }
+        drawPath(c.path, PatternTiles.grain, alpha = (frost * if (dark) 0.42f else 0.52f).coerceAtMost(0.65f))
     }
-    if (g.grain > 0.01f) drawPath(c.path, PatternTiles.grain, alpha = (g.grain * if (dark) 0.5f else 0.65f).coerceAtMost(1f))
+    if (g.grain > 0.01f) drawPath(c.path, PatternTiles.grain, alpha = (g.grain * if (g.legacyRim) (if (dark) 0.7f else 0.9f) else (if (dark) 0.5f else 0.65f)).coerceAtMost(1f))
     // лёгкая линзовая кромка — только если пользователь явно выкрутил преломление выше базового
-    val lens = ((g.refraction - 0.15f) / 0.85f).coerceIn(0f, 1f)
+    val lens = if (g.legacyRim) g.refraction else ((g.refraction - 0.15f) / 0.85f).coerceIn(0f, 1f)
     if (lens > 0.02f) clipPath(c.path) {
-        val w = min(rect.width, rect.height) * 0.22f * lens
+        val w = min(rect.width, rect.height) * (if (g.legacyRim) 0.6f else 0.22f) * lens
         val brush = c.brush(Triple("lens", rect, lens to dark)) {
-            Brush.verticalGradient(
+            if (g.legacyRim) Brush.linearGradient(
+                listOf(Color.White.copy(alpha = 0.55f * lens), Color.Transparent, Color.Black.copy(alpha = (if (dark) 0.4f else 0.25f) * lens)),
+                rect.topLeft, rect.bottomRight
+            ) else Brush.verticalGradient(
                 listOf(Color.White.copy(alpha = 0.24f * lens), Color.Transparent, Color.Black.copy(alpha = (if (dark) 0.22f else 0.10f) * lens)),
                 startY = rect.top, endY = rect.bottom
             )
         }
-        drawPath(c.path, brush, style = Stroke(w))
+        if (g.legacyRim) for (i in 1..3) drawPath(c.path, brush, alpha = 0.4f, style = Stroke(w * i / 3f))
+        else drawPath(c.path, brush, style = Stroke(w))
     }
-    if (p > 0.001f) drawPath(c.path, c.fill(pressed, rect), alpha = 0.72f * p)
+    if (p > 0.001f) drawPath(c.path, c.fill(pressed, rect), alpha = (if (g.legacyRim) 0.55f else 0.72f) * p)
     // мягкий блик под пальцем при нажатии
     val t = c.touch
     if (p > 0.01f && t != null) {
@@ -1175,20 +1867,49 @@ private fun DrawScope.drawGlassBody(
         )
     }
 
-    // внутренняя белая тень сверху — фирменная толщина стекла Liquid Glass (dy ≈ 1.15dp, blur ≈ 1.9dp)
+    if (g.legacyRim) {
+        drawClassicGlassEdges(c, rect, g.highlight, g.rim, dark)
+        return
+    }
+    // Контактная кромка рисуется только если контур не выключен явно в 0 и ободок активен
+    val explicitNoBorder = st.borderWidth != null && st.borderWidth <= 0.001f
+    val rim = g.rim
+    if (!explicitNoBorder && rim > 0.01f) {
+        val contrastA = (if (dark) 0.16f else 0.24f) * rim.coerceIn(0f, 1f)
+        val contrast = if (dark) Color.White.copy(alpha = contrastA) else Color(0xFF23324A).copy(alpha = contrastA)
+        clipPath(c.path) { drawPath(c.path, contrast, style = Stroke(1.3.dp.toPx())) }
+    }
+    // внутренний блик сверху — фирменная толщина стекла Liquid Glass
     val hl = g.highlight
     if (hl > 0.01f) {
         val rr = if (st.shape == SkinShape.PILL) min(rect.width, rect.height) / 2f else r
         drawGlassInnerTopShadow(c, rect, rr, hl, dark)
     }
-    // тонкая оптическая спекулярная кромка внутри контура (гайдлайны Apple Liquid Glass)
-    val rim = g.rim
+    // оптический светлый ободок внутри контура
     if (rim > 0.01f) {
         drawGlassRim(c, rect, rim, dark, c.path)
     }
 }
 
-/** Тонкая оптическая кромка Apple Liquid Glass внутри контура: яркий верх, мягкие бока, лёгкий отсвет снизу. */
+private fun DrawScope.drawClassicGlassEdges(c: SkinKeyCache, rect: Rect, hl: Float, rim: Float, dark: Boolean) {
+    if (hl > 0f) {
+        drawPath(c.path, c.brush(Triple("classicHl", rect, hl)) {
+            Brush.verticalGradient(0f to Color.White.copy(alpha = 0.38f * hl), 0.42f to Color.Transparent,
+                0.85f to Color.Transparent, 1f to Color.White.copy(alpha = 0.12f * hl), startY = rect.top, endY = rect.bottom)
+        })
+        drawPath(c.path, c.brush(Triple("classicSpot", rect, hl)) {
+            Brush.radialGradient(listOf(Color.White.copy(alpha = 0.2f * hl), Color.Transparent),
+                Offset(rect.left + rect.width * 0.3f, rect.top + rect.height * 0.12f), rect.minDimension * 0.9f)
+        })
+    }
+    if (!dark) drawPath(c.path, Color(0x211B2A4A), style = Stroke(1.dp.toPx()))
+    if (rim > 0f) drawPath(c.path, c.brush(Triple("classicRim", rect, rim)) {
+        Brush.linearGradient(listOf(Color.White.copy(alpha = 0.9f * rim), Color.White.copy(alpha = 0.12f * rim),
+            Color.White.copy(alpha = 0.02f), Color.White.copy(alpha = 0.5f * rim)), rect.topLeft, rect.bottomRight)
+    }, style = Stroke(1.25.dp.toPx()))
+}
+
+/** Оптический светлый ободок внутри контура: яркий верх, заметные грани и мягкий отсвет снизу. */
 internal fun DrawScope.drawGlassRim(
     c: SkinKeyCache,
     rect: Rect,
@@ -1196,28 +1917,44 @@ internal fun DrawScope.drawGlassRim(
     dark: Boolean,
     path: Path = c.path
 ) {
+    val s = rim.coerceIn(0f, 1.5f)
     clipPath(path) {
+        if (!dark) {
+            // тонкая контрастная подложка под светлый ободок на светлых темах, чтобы грань не сливалась с белым фоном
+            drawPath(
+                path,
+                c.brush(Triple("rim_shadow", rect, s)) {
+                    Brush.verticalGradient(
+                        0f to Color(0xFF475B7A).copy(alpha = (0.28f * s).coerceAtMost(0.45f)),
+                        0.5f to Color(0xFF33445E).copy(alpha = (0.14f * s).coerceAtMost(0.26f)),
+                        1f to Color(0xFF1E2B40).copy(alpha = (0.22f * s).coerceAtMost(0.38f)),
+                        startY = rect.top, endY = rect.bottom
+                    )
+                },
+                style = Stroke(3.4.dp.toPx())
+            )
+        }
         drawPath(
             path,
-            c.brush(Triple("rim", rect, rim to dark)) {
-                val topA = (if (dark) 0.36f else 0.72f) * rim
-                val midA = (if (dark) 0.06f else 0.12f) * rim
-                val botA = (if (dark) 0.14f else 0.28f) * rim
+            c.brush(Triple("rim", rect, s to dark)) {
+                val topA = (if (dark) 0.78f else 0.96f) * s
+                val midA = (if (dark) 0.24f else 0.36f) * s
+                val botA = (if (dark) 0.42f else 0.62f) * s
                 Brush.verticalGradient(
                     0f to Color.White.copy(alpha = topA.coerceAtMost(1f)),
                     0.42f to Color.White.copy(alpha = midA.coerceAtMost(1f)),
-                    0.72f to Color.White.copy(alpha = (midA * 0.7f).coerceAtMost(1f)),
+                    0.72f to Color.White.copy(alpha = (midA * 0.8f).coerceAtMost(1f)),
                     1f to Color.White.copy(alpha = botA.coerceAtMost(1f)),
                     startY = rect.top, endY = rect.bottom
                 )
             },
-            // обрезается по контуру — внутри остаётся ровно 0.65dp чёткой оптической грани
-            style = Stroke(1.3.dp.toPx())
+            // обрезается по контуру — внутри остаётся ~1.1dp выразительной оптической грани
+            style = Stroke(2.2.dp.toPx())
         )
     }
 }
 
-/** Внутренняя белая тень сверху (как в Liquid Glass / Figma: dy=+3px, stdDeviation=2.9px в 3x макете). */
+/** Внутренний блик сверху: выразительное отражение света на верхней грани стекла, заметное на светлом и тёмном. */
 internal fun DrawScope.drawGlassInnerTopShadow(
     c: SkinKeyCache,
     rect: Rect,
@@ -1226,16 +1963,42 @@ internal fun DrawScope.drawGlassInnerTopShadow(
     dark: Boolean,
     path: Path = c.path
 ) {
-    val alpha = (if (dark) 0.24f else 0.34f) * strength.coerceIn(0f, 1.4f)
-    val edgeAlpha = (if (dark) 0.14f else 0.22f) * strength.coerceIn(0f, 1.4f)
+    val s = strength.coerceIn(0f, 1.4f)
+    val alpha = (if (dark) 0.46f else 0.56f) * s
+    val edgeAlpha = (if (dark) 0.30f else 0.42f) * s
+    // Мягкий глянцевый перелив на верхней трети + деликатный контраст снизу на светлой теме
+    clipPath(path) {
+        val glossH = rect.height * 0.44f
+        drawRect(
+            c.brush(Triple("insh_gloss", rect, s to dark)) {
+                if (dark) {
+                    Brush.verticalGradient(
+                        0f to Color.White.copy(alpha = (0.34f * s).coerceAtMost(0.55f)),
+                        0.45f to Color.White.copy(alpha = (0.12f * s).coerceAtMost(0.22f)),
+                        1f to Color.Transparent,
+                        startY = rect.top, endY = rect.top + glossH
+                    )
+                } else {
+                    Brush.verticalGradient(
+                        0f to Color.White.copy(alpha = (0.68f * s).coerceAtMost(0.85f)),
+                        0.38f to Color(0xFFF3F7FF).copy(alpha = (0.28f * s).coerceAtMost(0.40f)),
+                        0.72f to Color(0xFF5A6D8A).copy(alpha = (0.09f * s).coerceAtMost(0.16f)),
+                        1f to Color.Transparent,
+                        startY = rect.top, endY = rect.top + rect.height * 0.70f
+                    )
+                }
+            },
+            rect.topLeft, Size(rect.width, if (dark) glossH else rect.height * 0.70f)
+        )
+    }
     if (Build.VERSION.SDK_INT >= 33 && GlassInnerShadowShader.draw(this, c, path, rect, radius, alpha, edgeAlpha)) return
     clipPath(path) {
-        val h = min(rect.height * 0.30f, 4.5.dp.toPx())
+        val h = min(rect.height * 0.36f, 7.dp.toPx())
         drawRect(
             c.brush(Triple("insh_top", rect, alpha)) {
                 Brush.verticalGradient(
                     0f to Color.White.copy(alpha = (alpha * 0.95f).coerceAtMost(1f)),
-                    0.5f to Color.White.copy(alpha = alpha * 0.30f),
+                    0.5f to Color.White.copy(alpha = alpha * 0.42f),
                     1f to Color.Transparent,
                     startY = rect.top, endY = rect.top + h
                 )
@@ -1270,10 +2033,10 @@ half4 main(float2 fc) {
     if (d > 0.5) return half4(0.0);
     float dSh = sdf(p - float2(0.0, dy), b, radius);
     float s = smoothstep(-blur, dy, dSh);
-    float s2 = s * s;
-    float topBias = smoothstep(b.y * 0.15, -b.y, p.y);
-    float glow = s2 * (0.08 + 0.92 * topBias);
-    float edge = (1.0 - smoothstep(0.0, 1.1 * dScale, -d)) * smoothstep(-b.y * 0.25, -b.y, p.y);
+    float sCurve = mix(s, s * s, 0.35);
+    float topBias = smoothstep(b.y * 0.25, -b.y, p.y);
+    float glow = sCurve * (0.14 + 0.86 * topBias);
+    float edge = (1.0 - smoothstep(0.0, 1.5 * dScale, -d)) * smoothstep(-b.y * 0.15, -b.y, p.y);
     float mask = 1.0 - smoothstep(-0.75, 0.5, d);
     float a = clamp((glow * alpha + edge * edgeAlpha) * mask, 0.0, 1.0);
     return half4(a, a, a, a);
@@ -1286,8 +2049,8 @@ half4 main(float2 fc) {
         rs.setFloatUniform("origin", rect.left, rect.top)
         rs.setFloatUniform("size", rect.width, rect.height)
         rs.setFloatUniform("radius", radius.coerceIn(0f, min(rect.width, rect.height) / 2f))
-        rs.setFloatUniform("dy", 1.15f * d)
-        rs.setFloatUniform("blur", 1.9f * d)
+        rs.setFloatUniform("dy", 2.4f * d)
+        rs.setFloatUniform("blur", 4.2f * d)
         rs.setFloatUniform("dScale", d)
         rs.setFloatUniform("alpha", alpha)
         rs.setFloatUniform("edgeAlpha", edgeAlpha)
@@ -1315,6 +2078,8 @@ uniform float alpha;
 uniform float press;
 uniform float amount;
 uniform float night;
+uniform float hl;
+uniform float rim;
 
 float sdf(float2 p, float2 b, float r) {
     float2 q = abs(p) - b + r;
@@ -1354,12 +2119,12 @@ half4 main(float2 fc) {
     float facing = dot(-n, light);
     float spec = pow(clamp(facing, 0.0, 1.0), 2.5) * edge;
     float back = pow(clamp(-facing, 0.0, 1.0), 2.5) * edge;
-    float rimLine = smoothstep(-2.2, -0.4, d) * (1.0 - smoothstep(-0.4, 0.8, d));
+    float rimLine = smoothstep(-2.4, -0.4, d) * (1.0 - smoothstep(-0.4, 0.8, d));
     half3 col = c.rgb;
-    col += half3(1.0) * (spec * (0.55 + 0.25 * press) * amount + rimLine * 0.30 * amount);
-    col += half3(1.0) * back * 0.14 * amount;
+    col += half3(1.0) * (spec * (0.65 + 0.25 * press) * amount * hl + rimLine * 0.42 * amount * rim);
+    col += half3(1.0) * back * 0.18 * amount * hl;
     col *= 1.0 - 0.10 * edge * (1.0 - spec) * (0.5 + 0.5 * night);
-    float a = clamp(alpha + edge * 0.30 + spec * 0.25 + rimLine * 0.25, 0.0, 1.0);
+    float a = clamp(alpha + edge * 0.24 * max(hl, rim) + spec * 0.28 * hl + rimLine * 0.30 * rim, 0.0, 1.0);
     return half4(col * a, a);
 }
 """
@@ -1387,11 +2152,13 @@ half4 main(float2 fc) {
         rs.setFloatUniform("radius", r)
         rs.setFloatUniform("refr", g.refraction * m * 0.45f * (1f + 0.25f * press))
         rs.setFloatUniform("disp", g.dispersion * 0.5f)
-        rs.setFloatUniform("smear", (1.5f + g.blur * 0.25f) * ds.density)
+        rs.setFloatUniform("smear", (1.5f + g.blur * 0.25f + g.frost * 7.5f) * ds.density)
         rs.setFloatUniform("alpha", if (overWindowBlur) 0.34f else 0.92f)
         rs.setFloatUniform("press", press)
         rs.setFloatUniform("amount", g.liquid)
         rs.setFloatUniform("night", if (dark) 1f else 0f)
+        rs.setFloatUniform("hl", g.highlight.coerceIn(0f, 1.5f))
+        rs.setFloatUniform("rim", g.rim.coerceIn(0f, 1.5f))
         ds.drawPath(c.path, ShaderBrush(rs))
         return true
     }

@@ -324,7 +324,8 @@ data class KeyboardPlugin(
     val scriptEngine: PluginScriptEngine = PluginScriptEngine.RHINO,
     val settingsLayout: SettingsLayoutSpec? = null,
     val toolbarLayout: ToolbarLayoutSpec? = null,
-    val display: String? = null
+    val display: String? = null,
+    val legacySkinJson: String? = null
 ) {
     val usesNetwork: Boolean get() = "network" in permissions && (actions.any { it.type == PluginActionType.HTTP } || script != null)
     /** Есть что применить кнопкой «Применить оформление». */
@@ -932,12 +933,48 @@ object PluginRepository {
 
     @Volatile private var loaded = false
 
-    fun ensureLoaded(context: Context) {
-        if (loaded) return
-        loaded = true
-        reload(context)
+    internal data class BuiltInState(
+        val disabled: Set<String>,
+        val knownBuiltIns: Set<String>,
+        val smartQuotesMigrated: Boolean,
+        val changed: Boolean
+    )
+
+    internal fun resolveBuiltInState(
+        list: List<KeyboardPlugin>,
+        currentDisabled: Set<String>,
+        currentKnown: Set<String>,
+        smartQuotesMigrated: Boolean
+    ): BuiltInState {
+        var dis = currentDisabled
+        var known = currentKnown
+        var migrated = smartQuotesMigrated
+        var changed = false
+        // новые встроенные плагины с "enabledByDefault": false появляются выключенными
+        val fresh = list.filter { it.builtIn && it.id !in known }
+        if (fresh.isNotEmpty()) {
+            dis = dis + fresh.filter { !it.enabledByDefault }.map { it.id }
+            known = known + fresh.map { it.id }
+            changed = true
+        }
+        // Разовая миграция: мод «Ёлочки «»» оказался включён у тех, кто его не выбирал, и нажатие «"»
+        // вводило « вместо самой кавычки. Выключаем его один раз; кто включит вручную — тот и получит.
+        if (!migrated) {
+            dis = dis + SMART_QUOTES_ID
+            migrated = true
+            changed = true
+        }
+        return BuiltInState(dis, known, migrated, changed)
     }
 
+    @Synchronized
+    fun ensureLoaded(context: Context) {
+        if (loaded) return
+        reload(context)
+        loaded = true
+    }
+
+    @Synchronized
     fun reload(context: Context) {
         val app = context.applicationContext
         val errs = ArrayList<String>()
@@ -946,7 +983,14 @@ object PluginRepository {
             if (!f.endsWith(".json") && !f.endsWith(".js")) return@forEach
             runCatching {
                 val raw = app.assets.open("$DIR/$f").bufferedReader().use { it.readText() }
-                PluginParser.parse(if (f.endsWith(".js")) PluginParser.jsToJson(raw) else raw, true)
+                val plugin = PluginParser.parse(if (f.endsWith(".js")) PluginParser.jsToJson(raw) else raw, true)
+                if (plugin.id == ThemeOptions.LIQUID_GLASS_ID) {
+                    val legacySkin = runCatching {
+                        val legacy = app.assets.open("liquid_glass_v11_3_0.json").bufferedReader().use { it.readText() }
+                        JSONObject(legacy).getJSONObject("skin").toString()
+                    }.onFailure { errs += "liquid_glass_v11_3_0.json: ${it.message}" }.getOrNull()
+                    plugin.copy(legacySkinJson = legacySkin)
+                } else plugin
             }.onSuccess { list += it }.onFailure { errs += "$f: ${it.message}" }
         }
         val builtInIds = list.map { it.id }.toSet()
@@ -958,26 +1002,20 @@ object PluginRepository {
         val sp = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         settingsLayoutOwner = sp.getString("settings_layout_owner", null)
         toolbarLayoutOwner = sp.getString("toolbar_layout_owner", null)
-        var dis = sp.getStringSet("disabled", emptySet())?.toSet() ?: emptySet()
-        val edit = sp.edit()
-        var changed = false
-        // новые встроенные плагины с "enabledByDefault": false появляются выключенными
-        val known = sp.getStringSet("known_builtins", emptySet())?.toSet() ?: emptySet()
-        val fresh = list.filter { it.builtIn && it.id !in known }
-        if (fresh.isNotEmpty()) {
-            dis = dis + fresh.filter { !it.enabledByDefault }.map { it.id }
-            edit.putStringSet("known_builtins", known + fresh.map { it.id })
-            changed = true
+        val state = resolveBuiltInState(
+            list = list,
+            currentDisabled = sp.getStringSet("disabled", emptySet())?.toSet() ?: emptySet(),
+            currentKnown = sp.getStringSet("known_builtins", emptySet())?.toSet() ?: emptySet(),
+            smartQuotesMigrated = sp.getBoolean(SMART_QUOTES_OFF, false)
+        )
+        if (state.changed) {
+            sp.edit()
+                .putStringSet("known_builtins", state.knownBuiltIns)
+                .putBoolean(SMART_QUOTES_OFF, state.smartQuotesMigrated)
+                .putStringSet("disabled", state.disabled)
+                .apply()
         }
-        // Разовая миграция: мод «Ёлочки «»» оказался включён у тех, кто его не выбирал, и нажатие «"»
-        // вводило « вместо самой кавычки. Выключаем его один раз; кто включит вручную — тот и получит.
-        if (!sp.getBoolean(SMART_QUOTES_OFF, false)) {
-            dis = dis + SMART_QUOTES_ID
-            edit.putBoolean(SMART_QUOTES_OFF, true)
-            changed = true
-        }
-        if (changed) edit.putStringSet("disabled", dis).apply()
-        disabled = dis
+        disabled = state.disabled
         plugins = list
         errors = errs
         recompute(app)
@@ -1019,7 +1057,8 @@ object PluginRepository {
         if (settings.skinPlugin.isEmpty()) null else active.firstOrNull { it.id == settings.skinPlugin && it.skin != null }
 
     /** Оформление для клавиатуры: светлое или тёмное, с настройками темы и в акцентном цвете пользователя. */
-    fun resolvedSkin(settings: KeyboardSettings, dark: Boolean): KeyboardSkin? = baseSkin(settings, dark)
+    fun resolvedSkin(settings: KeyboardSettings, dark: Boolean): KeyboardSkin? =
+        ThemeOptions.withLiquidEffect(baseSkin(settings, dark), settings)
 
     private fun baseSkin(settings: KeyboardSettings, dark: Boolean): KeyboardSkin? {
         ScriptHost.skinOverride?.let { o ->

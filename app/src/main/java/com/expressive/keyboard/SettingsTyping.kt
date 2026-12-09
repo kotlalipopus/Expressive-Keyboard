@@ -467,6 +467,11 @@ internal fun TypingPage(settings: KeyboardSettings, part: SettingsPage) {
         }
     }
     if (part == SettingsPage.CLIPBOARD) SettingsSection("Буфер обмена") {
+        ToggleItem(
+            Icons.Rounded.ContentPaste, "Быстрая вставка кнопкой буфера",
+            "Нажатие на кнопку буфера сразу вставляет последнюю запись; удержание открывает историю",
+            settings.clipboardQuickPaste
+        ) { KeyboardPrefs.edit(context) { putBoolean("clipboard_quick_paste", it) } }
         ToggleItem(Icons.Rounded.SpaceBar, "Пробел после вставки из буфера", "Добавлять пробел после вставленного текста", settings.clipboardSpaceAfterPaste) {
             KeyboardPrefs.edit(context) { putBoolean("clipboard_space_after_paste", it) }
         }
@@ -548,19 +553,73 @@ internal fun TypingPage(settings: KeyboardSettings, part: SettingsPage) {
 private fun ScreenshotClipItem(settings: KeyboardSettings) {
     val context = LocalContext.current
     val focused = LocalWindowInfo.current.isWindowFocused
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     var granted by remember { mutableStateOf(ClipStore.hasPhotoAccess(context)) }
-    LaunchedEffect(focused) { if (focused) granted = ClipStore.hasPhotoAccess(context) }
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+    var limited by remember { mutableStateOf(ClipStore.hasLimitedPhotoAccess(context)) }
+    var launchedAt by remember { mutableLongStateOf(0L) }
+
+    fun refreshPerm() {
         granted = ClipStore.hasPhotoAccess(context)
-        if (granted) KeyboardPrefs.edit(context) { putBoolean("clip_screenshots", true) }
+        limited = ClipStore.hasLimitedPhotoAccess(context)
+    }
+
+    fun openAppPermissions() {
+        runCatching {
+            context.startActivity(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }
+        Toast.makeText(
+            context,
+            tr("Откройте «Разрешения» → «Фото и видео» → «Разрешить всегда»"),
+            Toast.LENGTH_LONG
+        ).show()
+    }
+
+    LaunchedEffect(focused) { if (focused) refreshPerm() }
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) refreshPerm()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        refreshPerm()
+        if (granted) {
+            KeyboardPrefs.edit(context) { putBoolean("clip_screenshots", true) }
+        } else {
+            // На Xiaomi/MIUI/HyperOS и после повторного отказа система молча возвращает отказ без диалога — открываем настройки приложения
+            val fastSilentDeny = SystemClock.uptimeMillis() - launchedAt < 350L
+            val act = context as? android.app.Activity
+            val perm = ClipStore.photoPermissions().firstOrNull()
+            val blocked = perm != null && act != null && !androidx.core.app.ActivityCompat.shouldShowRequestPermissionRationale(act, perm)
+            if (fastSilentDeny || blocked || limited) {
+                openAppPermissions()
+            }
+        }
     }
     ToggleItem(
         Icons.Rounded.Screenshot, "Скриншоты в буфер",
-        if (!granted) "Нужен доступ к фото — нажмите, чтобы разрешить" else "Новый скриншот сразу появляется в буфере и предлагается вставить",
+        when {
+            granted -> "Новый скриншот сразу появляется в буфере и предлагается вставить"
+            limited -> "Выдан частичный доступ — нажмите и выберите «Разрешить все фото»"
+            else -> "Нужен доступ к фото — нажмите, чтобы разрешить"
+        },
         settings.clipScreenshots && granted
     ) { on ->
-        if (on && !granted) launcher.launch(ClipStore.photoPermissions())
-        else KeyboardPrefs.edit(context) { putBoolean("clip_screenshots", on) }
+        refreshPerm()
+        if (on && !granted) {
+            launchedAt = SystemClock.uptimeMillis()
+            launcher.launch(ClipStore.photoPermissions())
+        } else {
+            KeyboardPrefs.edit(context) {
+                putBoolean("clip_screenshots", on)
+                if (on) putBoolean("clip_screenshots_banner_dismissed", false)
+            }
+        }
     }
 }
 
@@ -591,10 +650,11 @@ internal fun FeedbackPage(settings: KeyboardSettings) {
             else Toast.makeText(context, tr("Не удалось открыть звук (нужен файл до 1 МБ)"), Toast.LENGTH_LONG).show()
         }
     }
+    val hapticView = LocalView.current
     SettingsSection("Вибрация") {
         ToggleItem(Icons.Rounded.Vibration, "Вибрация при нажатии", null, settings.hapticsEnabled) {
             KeyboardPrefs.edit(context) { putBoolean("haptics_enabled", it) }
-            if (it) HapticsEngine.preview(context, HapticMode.fromId(settings.hapticMode), settings.vibrationMs, settings.vibrationAmplitude)
+            if (it) HapticsEngine.preview(context, hapticView, HapticMode.fromId(settings.hapticMode), settings.vibrationMs, settings.vibrationAmplitude)
         }
         AnimatedVisibility(
             visible = settings.hapticsEnabled,
@@ -607,7 +667,7 @@ internal fun FeedbackPage(settings: KeyboardSettings) {
                     HapticMode.entries.map { it.id to it.title }, settings.hapticMode
                 ) { id ->
                     KeyboardPrefs.edit(context) { putString("haptic_mode", id) }
-                    HapticsEngine.preview(context, HapticMode.fromId(id), settings.vibrationMs, settings.vibrationAmplitude)
+                    HapticsEngine.preview(context, hapticView, HapticMode.fromId(id), settings.vibrationMs, settings.vibrationAmplitude)
                 }
                 AnimatedVisibility(visible = settings.hapticMode == HapticMode.CUSTOM.id) {
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -615,14 +675,14 @@ internal fun FeedbackPage(settings: KeyboardSettings) {
                             icon = Icons.Rounded.Timer, title = "Длительность",
                             value = settings.vibrationMs, range = 1f..80f,
                             format = { "${it.roundToInt()} " + tr("мс") },
-                            onDrag = { v -> HapticsEngine.preview(context, HapticMode.CUSTOM, v, settings.vibrationAmplitude) },
+                            onDrag = { v -> HapticsEngine.preview(context, hapticView, HapticMode.CUSTOM, v, settings.vibrationAmplitude) },
                             onCommit = { v -> KeyboardPrefs.edit(context) { putFloat("vibration_ms", v) } }
                         )
                         SliderItem(
                             icon = Icons.Rounded.Bolt, title = "Сила",
                             value = settings.vibrationAmplitude, range = 1f..255f,
                             format = { "${(it / 2.55f).roundToInt()}%" },
-                            onDrag = { v -> HapticsEngine.preview(context, HapticMode.CUSTOM, settings.vibrationMs, v) },
+                            onDrag = { v -> HapticsEngine.preview(context, hapticView, HapticMode.CUSTOM, settings.vibrationMs, v) },
                             onCommit = { v -> KeyboardPrefs.edit(context) { putFloat("vibration_amplitude", v) } }
                         )
                     }
@@ -677,6 +737,218 @@ internal fun FeedbackPage(settings: KeyboardSettings) {
                 }
             }
         }
+    }
+    if (settings.soundEnabled) {
+        PerKeySoundsSettingsSection(settings)
+    }
+}
+
+private val PER_KEY_SOUND_GROUPS = listOf(
+    "space" to "Пробел",
+    "enter" to "Enter",
+    "backspace" to "Стереть",
+    "shift" to "Shift",
+    "letter" to "Буквы",
+    "digit" to "Цифры",
+    "punct" to "Знаки",
+    "func" to "Служебные",
+    "mode" to "?123",
+    "globe" to "Язык",
+    "emoji" to "Эмодзи",
+    "*" to "Все клавиши"
+)
+
+internal fun keySoundSelectorTitle(sel: String): String = when {
+    sel.startsWith("key:") -> tr("Клавиша «{0}»", sel.removePrefix("key:"))
+    else -> tr(PER_KEY_SOUND_GROUPS.firstOrNull { it.first == sel }?.second ?: sel)
+}
+
+internal fun keySoundValueTitle(spec: String): String = when {
+    spec.equals("NONE", true) -> tr("Без звука")
+    spec.startsWith("file:") || spec.startsWith("asset:") -> tr("Свой аудиофайл")
+    else -> tr(KeySoundStyle.entries.firstOrNull { it.id.equals(spec, true) }?.title ?: spec)
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PerKeySoundsSettingsSection(settings: KeyboardSettings) {
+    val context = LocalContext.current
+    val cs = MaterialTheme.colorScheme
+    val scope = rememberCoroutineScope()
+    val map = remember(settings.keySounds) { HapticsEngine.parseKeySounds(settings.keySounds) }
+    var editingSelector by remember { mutableStateOf<String?>(null) }
+    var showAddDialog by remember { mutableStateOf(false) }
+
+    fun saveEntry(selector: String, spec: String?) {
+        val o = runCatching { JSONObject(settings.keySounds.ifBlank { "{}" }) }.getOrDefault(JSONObject())
+        val prev = o.optString(selector).takeIf { it.isNotEmpty() }
+        if (prev != null && prev != spec) HapticsEngine.deleteUserKeySoundFile(context, prev)
+        if (spec == null) o.remove(selector) else o.put(selector, spec)
+        KeyboardPrefs.edit(context) { putString("key_sounds", if (o.length() == 0) "" else o.toString()) }
+    }
+
+    SettingsSection("Свой звук для каждой клавиши") {
+        ActionItem(
+            Icons.Rounded.AddCircleOutline,
+            "Назначить звук клавише",
+            "Пробел, Enter, Backspace, Shift или любая отдельная буква",
+            onClick = {
+                editingSelector = null
+                showAddDialog = true
+            }
+        )
+        map.entries.forEach { (sel, spec) ->
+            val special = sel in setOf("space", "enter", "backspace", "shift", "func")
+            ActionItem(
+                icon = Icons.Rounded.MusicNote,
+                title = keySoundSelectorTitle(sel),
+                subtitle = keySoundValueTitle(spec),
+                onClick = {
+                    editingSelector = sel
+                    showAddDialog = true
+                },
+                trailing = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = {
+                            HapticsEngine.previewKeySound(context, settings.soundVolume.coerceAtLeast(0.6f), spec, special = special)
+                        }) {
+                            Icon(Icons.Rounded.PlayArrow, tr("Прослушать"), tint = cs.primary)
+                        }
+                        IconButton(onClick = { saveEntry(sel, null) }) {
+                            Icon(Icons.Rounded.DeleteOutline, tr("Удалить"), tint = cs.error)
+                        }
+                    }
+                }
+            )
+        }
+    }
+
+    if (showAddDialog) {
+        var selectedTarget by remember(editingSelector) { mutableStateOf(editingSelector ?: "space") }
+        var customChar by remember(editingSelector) {
+            mutableStateOf(if (editingSelector?.startsWith("key:") == true) editingSelector!!.removePrefix("key:") else "")
+        }
+        var useCustomChar by remember(editingSelector) { mutableStateOf(editingSelector?.startsWith("key:") == true) }
+        var chosenSpec by remember(editingSelector) { mutableStateOf(map[editingSelector] ?: KeySoundStyle.WOOD.id) }
+        var importing by remember { mutableStateOf(false) }
+
+        val effectiveSelector = if (useCustomChar && customChar.trim().isNotEmpty()) {
+            "key:${customChar.trim().lowercase().take(4)}"
+        } else selectedTarget
+        val isSpecial = effectiveSelector in setOf("space", "enter", "backspace", "shift", "func")
+
+        val audioPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+            if (uri != null) {
+                importing = true
+                scope.launch {
+                    val res = withContext(Dispatchers.IO) {
+                        HapticsEngine.saveUserKeySoundFile(context, effectiveSelector, uri)
+                    }
+                    importing = false
+                    res.onSuccess { fileName ->
+                        val spec = "file:$fileName"
+                        chosenSpec = spec
+                        saveEntry(effectiveSelector, spec)
+                        HapticsEngine.previewKeySound(context, settings.soundVolume.coerceAtLeast(0.6f), spec, special = isSpecial)
+                        showAddDialog = false
+                    }.onFailure {
+                        Toast.makeText(context, it.message ?: tr("Не удалось открыть аудиофайл"), Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
+
+        AlertDialog(
+            onDismissRequest = { showAddDialog = false },
+            shape = RoundedCornerShape(28.dp),
+            containerColor = cs.surfaceContainerHigh,
+            icon = { Icon(Icons.Rounded.GraphicEq, null, tint = cs.primary) },
+            title = { Text(tr("Звук для клавиши"), fontWeight = FontWeight.Bold, color = cs.onSurface) },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(tr("Клавиша или группа"), style = MaterialTheme.typography.labelLarge, color = cs.primary)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        PER_KEY_SOUND_GROUPS.forEach { (id, title) ->
+                            FilterChip(
+                                selected = !useCustomChar && selectedTarget == id,
+                                onClick = {
+                                    useCustomChar = false
+                                    selectedTarget = id
+                                },
+                                label = { Text(tr(title)) }
+                            )
+                        }
+                        FilterChip(
+                            selected = useCustomChar,
+                            onClick = { useCustomChar = true },
+                            label = { Text(tr("Одна клавиша…")) },
+                            leadingIcon = { Icon(Icons.Rounded.Keyboard, null, Modifier.size(16.dp)) }
+                        )
+                    }
+                    if (useCustomChar) {
+                        OutlinedTextField(
+                            value = customChar,
+                            onValueChange = { customChar = it.take(4) },
+                            label = { Text(tr("Буква или символ (например, «а» или «.»)")) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.4f))
+                    Text(tr("Выберите звук"), style = MaterialTheme.typography.labelLarge, color = cs.primary)
+                    val presets = listOf(
+                        KeySoundStyle.SOFT.id to "Мягкий",
+                        KeySoundStyle.BUBBLE.id to "Пузырёк",
+                        KeySoundStyle.WOOD.id to "Дерево",
+                        KeySoundStyle.MECHANICAL.id to "Механика",
+                        KeySoundStyle.GLASS.id to "Стекло",
+                        KeySoundStyle.SYSTEM.id to "Системный",
+                        "NONE" to "Без звука"
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        presets.forEach { (id, title) ->
+                            FilterChip(
+                                selected = chosenSpec.equals(id, true),
+                                onClick = {
+                                    chosenSpec = id
+                                    HapticsEngine.previewKeySound(context, settings.soundVolume.coerceAtLeast(0.6f), id, special = isSpecial)
+                                },
+                                label = { Text(tr(title)) }
+                            )
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = { audioPicker.launch("audio/*") },
+                        enabled = !importing,
+                        shape = CircleShape,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Rounded.AudioFile, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(tr(if (importing) "Загрузка…" else "Выбрать аудиофайл (.mp3, .ogg, .wav)"))
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        saveEntry(effectiveSelector, chosenSpec)
+                        showAddDialog = false
+                    },
+                    enabled = !useCustomChar || customChar.trim().isNotEmpty(),
+                    shape = CircleShape
+                ) {
+                    Text(tr("Сохранить"))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddDialog = false }) { Text(tr("Отмена")) }
+            }
+        )
     }
 }
 

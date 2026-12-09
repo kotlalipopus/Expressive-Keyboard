@@ -71,6 +71,9 @@ interface ScriptBridge {
     fun scriptCommitImage(bytes: ByteArray, mime: String): Boolean = false
     /** Открыть (true) или закрыть поле ввода мода. */
     fun scriptPrompt(open: Boolean) {}
+    /** Плавающий режим клавиатуры; null/false — использовать KeyboardPrefs напрямую. */
+    fun scriptIsFloating(): Boolean? = null
+    fun scriptSetFloating(enabled: Boolean): Boolean = false
 }
 
 @Immutable
@@ -993,6 +996,18 @@ object ScriptHost {
     private fun num(a: Array<Any?>, i: Int, def: Double): Double =
         a.getOrNull(i)?.takeIf { it !is Undefined && it != null }?.let { Rhino.toNumber(it) }?.takeIf { !it.isNaN() } ?: def
 
+    internal fun jsBool(v: Any?, def: Boolean): Boolean {
+        if (v == null || v is Undefined) return def
+        return when (v) {
+            is Boolean -> v
+            is Number -> v.toDouble().let { it != 0.0 && !it.isNaN() }
+            is CharSequence -> v.isNotEmpty()
+            else -> true
+        }
+    }
+
+    private fun bool(a: Array<Any?>, i: Int, def: Boolean): Boolean = jsBool(a.getOrNull(i), def)
+
     private fun opts(a: Array<Any?>, i: Int): Map<String, Any?> = (fromJs(a.getOrNull(i)) as? Map<*, *>)
         ?.entries?.associate { it.key.toString() to it.value } ?: emptyMap()
 
@@ -1101,6 +1116,15 @@ object ScriptHost {
         def(kb, "languages") { _ -> Languages.enabled(KeyboardPrefs.current(ctx)).map { it.id } }
         def(kb, "shift") { _ -> b()?.scriptShift() ?: "off" }
         def(kb, "setShift") { a -> b()?.scriptSetShift(str(a, 0)); Unit }
+        def(kb, "isFloating") { _ -> b()?.scriptIsFloating() ?: KeyboardPrefs.current(ctx).floating }
+        def(kb, "setFloating") { a ->
+            val enabled = bool(a, 0, true)
+            if (enabled && modScreen?.floating == true) main.post { if (modScreen?.floating == true) closeModScreen() }
+            if (b()?.scriptSetFloating(enabled) != true) {
+                KeyboardPrefs.edit(ctx) { putBoolean("floating_keyboard", enabled) }
+            }
+            enabled
+        }
         // приложение и подсказка поля выдают, где человек печатает (банк, мессенджер) — только с read_text
         def(kb, "field") { _ ->
             val f = b()?.scriptField() ?: emptyMap<String, Any?>()
@@ -1208,7 +1232,7 @@ object ScriptHost {
         }
         def(kb, "supports") { a ->
             when (str(a, 0)) {
-                "gl", "batch", "groups", "panZoom", "glFeedback", "glInstancing", "glDebug", "glQuality", "glTextures", "imageSettings" -> true
+                "gl", "batch", "groups", "panZoom", "glFeedback", "glInstancing", "glDebug", "glQuality", "glTextures", "imageSettings", "floating" -> true
                 "screen" -> m.has("screen") && m.plugin.display != null
                 "shader", "postEffect" -> ModShaders.supported
                 "glsl", "mesh3d" -> true

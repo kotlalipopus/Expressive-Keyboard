@@ -30,6 +30,8 @@ class GlideController {
     private var lastPitch = 0f to 0f
     /** След пальца в координатах слоя клавиатуры; читается только при отрисовке. */
     val trail = mutableStateListOf<Offset>()
+    /** Временные метки (мс) точек следа — для нейросетевого декодера свайпа. */
+    val trailTimes = ArrayList<Double>(128)
 
     fun register(label: String, holder: CoordsHolder) {
         keys[label] = holder
@@ -94,7 +96,7 @@ internal fun looksLikeGlide(path: List<Offset>, keys: Map<Char, Offset>, keyWidt
         }
         if (close && ++hit >= 3) return true
     }
-    return hit >= 2 && totalLen >= keyWidth * 1.15f && durationMs >= 75L
+    return hit >= 2 && totalLen >= keyWidth * 0.95f && durationMs >= 70L
 }
 
 /**
@@ -311,7 +313,13 @@ object GlideDecoder {
 
 /** След пальца: хвост сужается и тает к началу. */
 @Composable
-internal fun BoxScope.GlideTrailLayer(glide: GlideController, color: Color, enabled: Boolean) {
+fun BoxScope.GlideTrailLayer(
+    glide: GlideController,
+    color: Color,
+    enabled: Boolean,
+    widthDp: Float = 7f,
+    glowColor: Color? = null
+) {
     if (!enabled) return
     Canvas(Modifier.matchParentSize()) {
         val pts = glide.trail
@@ -319,10 +327,29 @@ internal fun BoxScope.GlideTrailLayer(glide: GlideController, color: Color, enab
         if (n < 2) return@Canvas
         val from = max(1, n - 60)
         val span = (n - from).coerceAtLeast(1)
-        val maxW = 7.dp.toPx()
+        val maxW = widthDp.dp.toPx()
+        if (glowColor != null && glowColor.alpha > 0.01f) {
+            for (i in from until n) {
+                val frac = (i - from + 1f) / span
+                val w = maxW * (0.3f + 0.7f * frac)
+                drawLine(
+                    color = glowColor.copy(alpha = frac * 0.35f * glowColor.alpha),
+                    start = pts[i - 1],
+                    end = pts[i],
+                    strokeWidth = w * 2.2f,
+                    cap = StrokeCap.Round
+                )
+            }
+        }
         for (i in from until n) {
             val t = (i - from + 1f) / span
-            drawLine(color.copy(alpha = color.alpha * (0.15f + 0.75f * t)), pts[i - 1], pts[i], maxW * (0.3f + 0.7f * t), StrokeCap.Round)
+            drawLine(
+                color = color.copy(alpha = color.alpha * (0.15f + 0.75f * t)),
+                start = pts[i - 1],
+                end = pts[i],
+                strokeWidth = maxW * (0.3f + 0.7f * t),
+                cap = StrokeCap.Round
+            )
         }
     }
 }
