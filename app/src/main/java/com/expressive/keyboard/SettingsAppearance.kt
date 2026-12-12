@@ -784,22 +784,18 @@ private fun SeasonalSection(settings: KeyboardSettings) {
     SettingsSection("Сезонные эффекты") {
         ToggleItem(
             Icons.Rounded.AcUnit, "Сезонные эффекты",
-            "Снег, лепестки, фонарики или дождь над клавишами. Выключаются в режиме энергосбережения",
+            "Снежинки, фейерверк, кокис, фонари Весака и другие эффекты над клавишами. Выключаются в режиме энергосбережения",
             settings.seasonalEffects
         ) { KeyboardPrefs.edit(context) { putBoolean("seasonal_effects", it) } }
         AnimatedVisibility(settings.seasonalEffects) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                val now = Seasons.forDate()
+                val now = Seasons.forDate(off = settings.seasonalOff)
                 ChoiceItem(
                     Icons.Rounded.CalendarMonth, "Сезон",
-                    if (settings.seasonalMode == "AUTO" && now == null) "Сейчас нет сезона — эффект появится в декабре, апреле и мае" else null,
-                    listOf(
-                        "AUTO" to "Автоматически по дате",
-                        "CHRISTMAS" to "Рождество: снег",
-                        "AVURUDU" to "Авурудху: лепестки эрабаду",
-                        "VESAK" to "Весак: фонарики",
-                        "MONSOON" to "Муссон: дождь"
-                    ),
+                    if (settings.seasonalMode != "AUTO") null
+                    else if (now == null) "Сегодня эффект выключен"
+                    else tr("Сегодня: {0}", tr(now.ru)),
+                    listOf("AUTO" to "Автоматически по дате") + Season.entries.map { it.name to it.ru },
                     settings.seasonalMode
                 ) { v -> KeyboardPrefs.edit(context) { putString("seasonal_mode", v) } }
                 ChoiceItem(
@@ -807,7 +803,43 @@ private fun SeasonalSection(settings: KeyboardSettings) {
                     listOf("LOW" to "Мало", "MEDIUM" to "Средне", "HIGH" to "Много"),
                     settings.seasonalDensity
                 ) { v -> KeyboardPrefs.edit(context) { putString("seasonal_density", v) } }
+                AnimatedVisibility(settings.seasonalMode == "AUTO") {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            tr("Какие эффекты показывать автоматически"),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp)
+                        )
+                        for (season in Season.entries) {
+                            ToggleItem(seasonIcon(season), season.ru, season.whenRu, season.name !in settings.seasonalOff) { on ->
+                                val off = if (on) settings.seasonalOff - season.name else settings.seasonalOff + season.name
+                                KeyboardPrefs.edit(context) { putString("seasonal_off", off.sorted().joinToString(",")) }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
+}
+
+private fun seasonIcon(season: Season) = when (season) {
+    Season.NEW_YEAR -> Icons.Rounded.Celebration
+    Season.INDEPENDENCE -> Icons.Rounded.Flag
+    Season.AVURUDU_FOOD -> Icons.Rounded.Cookie
+    Season.DEEPAVALI -> Icons.Rounded.LocalFireDepartment
+    Season.EID -> Icons.Rounded.Nightlight
+    Season.POYA -> Icons.Rounded.Brightness2
+    Season.PONGAL -> Icons.Rounded.WbSunny
+    Season.HEARTS -> Icons.Rounded.Favorite
+    Season.BUTTERFLIES -> Icons.Rounded.FlutterDash
+    Season.AVURUDU -> Icons.Rounded.LocalFlorist
+    Season.VESAK -> Icons.Rounded.Lightbulb
+    Season.MONSOON -> Icons.Rounded.WaterDrop
+    Season.PERAHERA -> Icons.Rounded.Whatshot
+    Season.KITES -> Icons.Rounded.Air
+    Season.FIREFLIES -> Icons.Rounded.AutoAwesome
+    Season.BUBBLES -> Icons.Rounded.BubbleChart
+    Season.CHRISTMAS -> Icons.Rounded.AcUnit
 }
