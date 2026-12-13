@@ -833,11 +833,11 @@ private fun seasonIcon(season: Season) = when (season) {
     Season.POYA -> Icons.Rounded.Brightness2
     Season.PONGAL -> Icons.Rounded.WbSunny
     Season.HEARTS -> Icons.Rounded.Favorite
-    Season.BUTTERFLIES -> Icons.Rounded.FlutterDash
+    Season.NIL_MANEL -> Icons.Rounded.Spa
     Season.AVURUDU -> Icons.Rounded.LocalFlorist
     Season.VESAK -> Icons.Rounded.Lightbulb
     Season.MONSOON -> Icons.Rounded.WaterDrop
-    Season.PERAHERA -> Icons.Rounded.Whatshot
+    Season.PERAHERA -> Icons.Rounded.Pets
     Season.KITES -> Icons.Rounded.Air
     Season.FIREFLIES -> Icons.Rounded.AutoAwesome
     Season.BUBBLES -> Icons.Rounded.BubbleChart

@@ -58,11 +58,11 @@ enum class Season(val ru: String, val whenRu: String) {
     POYA("Поя: полная луна и цветы арали", "Дни полнолуния (Поя)"),
     PONGAL("Тай Понгал: рассвет и бархатцы", "Январь"),
     HEARTS("Сердечки", "Февраль"),
-    BUTTERFLIES("Бабочки: сезон Саманала", "Март"),
+    NIL_MANEL("Нил манель: синие кувшинки", "Март"),
     AVURUDU("Авурудху: лепестки эрабаду", "Апрель"),
-    VESAK("Весак: фонари куду и огоньки", "Май"),
+    VESAK("Весак: фонари куду и гирлянды", "Май"),
     MONSOON("Муссон: дождь", "Июнь и ноябрь"),
-    PERAHERA("Эсала Перахера: искры факелов", "Июль"),
+    PERAHERA("Эсала Перахера: шествие слонов", "Июль"),
     KITES("Воздушные змеи", "Август"),
     FIREFLIES("Светлячки", "Сентябрь"),
     BUBBLES("Мыльные пузыри: День детей", "Октябрь"),
@@ -77,7 +77,7 @@ object Seasons {
     fun forMonth(month: Int): Season = when (month) {
         1 -> Season.PONGAL
         2 -> Season.HEARTS
-        3 -> Season.BUTTERFLIES
+        3 -> Season.NIL_MANEL
         4 -> Season.AVURUDU
         5 -> Season.VESAK
         6 -> Season.MONSOON
@@ -135,9 +135,10 @@ object Seasons {
             Season.MONSOON -> base * 3 / 2
             Season.NEW_YEAR -> base / 6
             Season.KITES -> base / 9
-            Season.BUTTERFLIES -> base / 4
-            Season.VESAK, Season.FIREFLIES, Season.DEEPAVALI, Season.EID -> base * 6 / 10
-            Season.PONGAL, Season.POYA, Season.AVURUDU_FOOD, Season.HEARTS, Season.BUBBLES -> base * 4 / 10
+            Season.VESAK -> max(3, base / 9)
+            Season.PERAHERA -> max(2, base / 12)
+            Season.FIREFLIES, Season.DEEPAVALI, Season.EID -> base * 6 / 10
+            Season.PONGAL, Season.POYA, Season.NIL_MANEL, Season.AVURUDU_FOOD, Season.HEARTS, Season.BUBBLES -> base * 4 / 10
             else -> base
         }
         return max(2, n)
@@ -246,7 +247,7 @@ private class SeasonField(val season: Season, val n: Int) {
         heading[i] = r() * 2f * PI.toFloat()
         when (season) {
             Season.CHRISTMAS -> {
-                dim[i] = 1.4f + r() * 3.2f
+                dim[i] = 2.8f + r() * 2.6f
                 speed[i] = 16f + r() * 24f + dim[i] * 3f
             }
             Season.AVURUDU -> {
@@ -260,9 +261,12 @@ private class SeasonField(val season: Season, val n: Int) {
                 tint[i] = rnd.nextInt(5) // 0,1 — кокис, 2 — кавум, 3 — кирибат, 4 — банан
             }
             Season.VESAK -> {
-                dim[i] = 4f + r() * 5f
-                speed[i] = 8f + r() * 12f
+                // фонари висят на нитях у верхнего края и покачиваются
+                dim[i] = 9f + r() * 4f
+                x[i] = w * (i + 0.5f) / n + (r() - 0.5f) * w / n * 0.4f
+                y[i] = 26f + r() * 46f // длина нити
                 tint[i] = rnd.nextInt(LANTERNS.size)
+                return
             }
             Season.MONSOON -> {
                 dim[i] = 9f + r() * 8f
@@ -301,19 +305,22 @@ private class SeasonField(val season: Season, val n: Int) {
                 tint[i] = rnd.nextInt(BUBBLES.size)
             }
             Season.PERAHERA -> {
-                dim[i] = 0.9f + r() * 1.8f
-                speed[i] = 22f + r() * 40f
-                tint[i] = rnd.nextInt(EMBERS.size)
+                // слоны идут цепочкой по нижнему краю слева направо
+                dim[i] = 12f
+                tint[i] = rnd.nextInt(CAPARISON.size)
+                x[i] = if (anywhere) w * i / n else -dim[i] * 2.5f - r() * dim[i] * 2f
+                y[i] = h
+                return
             }
             Season.DEEPAVALI -> {
                 tint[i] = if (rnd.nextInt(10) < 3) 0 else 1 // 0 — светильник дия, 1 — искра
                 dim[i] = if (tint[i] == 0) 6f + r() * 2.5f else 2.5f + r() * 3f
                 speed[i] = 8f + r() * 12f
             }
-            Season.BUTTERFLIES -> {
-                dim[i] = 5f + r() * 3f
-                speed[i] = 18f + r() * 16f
-                tint[i] = rnd.nextInt(BUTTERFLIES.size)
+            Season.NIL_MANEL -> {
+                dim[i] = 5f + r() * 2.5f
+                speed[i] = 12f + r() * 14f
+                tint[i] = rnd.nextInt(LILY.size)
             }
             Season.FIREFLIES -> {
                 dim[i] = 1.2f + r() * 1.2f
@@ -337,14 +344,13 @@ private class SeasonField(val season: Season, val n: Int) {
             anywhere -> r() * h
             season.rises() -> h + dim[i] * 2f
             season == Season.KITES -> rest[i]
-            season == Season.BUTTERFLIES || season == Season.FIREFLIES -> r() * h
+            season == Season.FIREFLIES -> r() * h
             else -> -dim[i] * 2f - r() * 20f
         }
         if (!anywhere && season == Season.KITES) x[i] = -dim[i] * 2f
     }
 
-    private fun Season.rises() = this == Season.VESAK || this == Season.HEARTS || this == Season.BUBBLES ||
-        this == Season.PERAHERA || this == Season.DEEPAVALI
+    private fun Season.rises() = this == Season.HEARTS || this == Season.BUBBLES || this == Season.DEEPAVALI
 
     fun step(dt: Float) {
         if (w <= 0f || h <= 0f) return
@@ -393,7 +399,19 @@ private class SeasonField(val season: Season, val n: Int) {
                         y[i] = r() * h * 0.9f
                     } else if (a > 0f) rest[i] = 0f
                 }
-                Season.BUTTERFLIES, Season.FIREFLIES -> {
+                Season.VESAK -> Unit // качание считается при рисовании
+                Season.PERAHERA -> {
+                    x[i] += ELEPHANT_SPEED * dt
+                    y[i] = h
+                    if (x[i] > w + dim[i] * 2.5f) {
+                        // встаём в хвост шествия, не наезжая на последнего слона
+                        var tailX = 0f
+                        for (j in 0 until n) if (j != i) tailX = min(tailX, x[j])
+                        spawn(i, anywhere = false)
+                        x[i] = min(x[i], tailX - dim[i] * 4.2f)
+                    }
+                }
+                Season.FIREFLIES -> {
                     heading[i] += (r() - 0.5f) * 5f * dt
                     // у края разворачиваемся к середине
                     if (x[i] < 0f || x[i] > w || y[i] < 0f || y[i] > h) {
@@ -409,8 +427,7 @@ private class SeasonField(val season: Season, val n: Int) {
                 }
                 else -> if (season.rises()) {
                     y[i] -= speed[i] * dt
-                    val sway = if (season == Season.PERAHERA) 14f else 6f
-                    x[i] += sin(time * 0.8f + phase[i]) * sway * dt
+                    x[i] += sin(time * 0.8f + phase[i]) * 6f * dt
                     if (y[i] < -dim[i] * 4f) spawn(i, anywhere = false)
                 } else {
                     // падающие: лепестки, еда, конфетти, бархатцы, цветы арали
@@ -436,6 +453,7 @@ private class SeasonField(val season: Season, val n: Int) {
             Season.PONGAL -> sun(d)
             Season.POYA -> fullMoon(d)
             Season.EID -> crescent(d)
+            Season.VESAK -> lightStrings(d)
             else -> Unit
         }
         for (i in 0 until n) {
@@ -451,7 +469,7 @@ private class SeasonField(val season: Season, val n: Int) {
                     drawOval(PETALS[tint[i]], Offset(c.x - s * 0.5f, c.y - s), Size(s, s * 2f))
                 }
                 Season.AVURUDU_FOOD -> food(c, s, tint[i], spin * 0.5f)
-                Season.VESAK -> if (i % 3 == 0) kudu(c, s * 1.3f, LANTERNS[tint[i]], i) else glow(c, s, LANTERNS[tint[i]], i)
+                Season.VESAK -> kudu(i, d)
                 Season.MONSOON -> drawLine(
                     RAIN, c, Offset(c.x - s * 0.18f, c.y - s),
                     strokeWidth = 1.1f * d, cap = StrokeCap.Round
@@ -473,15 +491,9 @@ private class SeasonField(val season: Season, val n: Int) {
                     drawCircle(Color.White.copy(alpha = 0.55f), s * wob, c, style = Stroke(0.9f * d))
                     drawCircle(Color.White.copy(alpha = 0.7f), s * 0.18f, Offset(c.x - s * 0.4f, c.y - s * 0.4f))
                 }
-                Season.PERAHERA -> {
-                    val life = (y[i] / h).coerceIn(0f, 1f)
-                    val flick = 0.6f + 0.4f * sin(time * 9f + phase[i] * 5f)
-                    val col = EMBERS[tint[i]]
-                    drawCircle(col.copy(alpha = 0.25f * life * flick), s * 3f, c)
-                    drawCircle(col.copy(alpha = 0.95f * life * flick), s, c)
-                }
+                Season.PERAHERA -> elephant(c, s, i, d)
                 Season.DEEPAVALI -> if (tint[i] == 0) diya(c, s, i) else sparkle(c, s * twinkle(i), GOLD, d)
-                Season.BUTTERFLIES -> butterfly(c, s, BUTTERFLIES[tint[i]], i, d)
+                Season.NIL_MANEL -> nilManel(c, s, LILY[tint[i]], spin)
                 Season.FIREFLIES -> {
                     val b = sin(time * 1.8f + phase[i]).coerceAtLeast(0f)
                     val a = b * b
@@ -504,10 +516,6 @@ private class SeasonField(val season: Season, val n: Int) {
     // ---------------------------------------------------------------- рисунки
 
     private fun DrawScope.snowflake(c: Offset, r: Float, angle: Float, col: Color, d: Float) {
-        if (r < 2.4f * d) {
-            drawCircle(col, r * 0.7f, c)
-            return
-        }
         val stroke = 0.8f * d
         for (j in 0 until 6) {
             val t = Math.toRadians((angle + j * 60f).toDouble())
@@ -527,32 +535,95 @@ private class SeasonField(val season: Season, val n: Int) {
         }
     }
 
-    private fun DrawScope.glow(c: Offset, s: Float, col: Color, i: Int) {
-        val flicker = 0.65f + 0.35f * sin(time * 3f + phase[i] * 4f)
-        drawCircle(
-            Brush.radialGradient(listOf(col.copy(alpha = 0.7f * flicker), col.copy(alpha = 0f)), c, s * 2.2f),
-            s * 2.2f, c
-        )
-        drawCircle(col.copy(alpha = 0.9f * flicker), s * 0.45f, c)
+    /**
+     * Весак куду: восьмиконечный фонарь-звезда (два наложенных квадрата) на нити от верхнего края,
+     * со светом внутри, рамкой из реек и бумажными хвостами снизу. Качается как маятник.
+     */
+    private fun DrawScope.kudu(i: Int, d: Float) {
+        val s = dim[i] * d
+        val anchor = Offset(x[i] * d, 0f)
+        val c = Offset(anchor.x, y[i] * d)
+        val col = LANTERNS[tint[i]]
+        val flicker = 0.8f + 0.2f * sin(time * 3f + phase[i] * 4f)
+        rotate(sin(time * 0.9f + phase[i]) * 7f, anchor) {
+            drawLine(KUDU_FRAME, anchor, Offset(c.x, c.y - s * 1.2f), 0.8f * d)
+            drawCircle(
+                Brush.radialGradient(listOf(WARM.copy(alpha = 0.5f * flicker), WARM.copy(alpha = 0f)), c, s * 2.4f),
+                s * 2.4f, c
+            )
+            // хвосты: три бумажные ленты снизу
+            val tails = floatArrayOf(-0.6f, 0f, 0.6f)
+            for ((k, tx) in tails.withIndex()) {
+                val tcol = KUDU_TAILS[(tint[i] + k) % KUDU_TAILS.size]
+                var prev = Offset(c.x + tx * s, c.y + s * 0.9f)
+                for (j in 1..5) {
+                    val p = Offset(
+                        prev.x + tx * s * 0.08f + sin(time * 2.4f + phase[i] + j * 0.8f + k) * s * 0.12f,
+                        prev.y + s * 0.46f
+                    )
+                    drawLine(tcol, prev, p, s * 0.14f, StrokeCap.Round)
+                    prev = p
+                }
+            }
+            // восьмиконечная звезда
+            polygon(c, 16, s * 1.2f, s * 0.72f, -90f)
+            drawPath(path, col.copy(alpha = 0.92f))
+            drawPath(path, KUDU_FRAME, style = Stroke(1f * d))
+            // светлое восьмиугольное окно с рейками каркаса
+            polygon(c, 8, s * 0.62f, s * 0.62f, -67.5f)
+            drawPath(path, Color.White.copy(alpha = 0.85f * flicker))
+            drawPath(path, KUDU_FRAME, style = Stroke(0.8f * d))
+            for (j in 0 until 8) {
+                val t = Math.toRadians(-90.0 + j * 45.0)
+                drawLine(
+                    KUDU_FRAME.copy(alpha = 0.6f), c,
+                    Offset(c.x + cos(t).toFloat() * s * 1.2f, c.y + sin(t).toFloat() * s * 1.2f), 0.5f * d
+                )
+            }
+            drawCircle(WARM, s * 0.22f, c)
+            // крышечка сверху
+            drawCircle(KUDU_FRAME, s * 0.12f, Offset(c.x, c.y - s * 1.2f))
+        }
     }
 
-    /** Весак куду: ромб-фонарь с внутренним окошком и двумя хвостами из бумажных лент. */
-    private fun DrawScope.kudu(c: Offset, s: Float, col: Color, i: Int) {
-        val flicker = 0.75f + 0.25f * sin(time * 3f + phase[i] * 4f)
-        drawCircle(
-            Brush.radialGradient(listOf(col.copy(alpha = 0.45f * flicker), col.copy(alpha = 0f)), c, s * 2.6f),
-            s * 2.6f, c
-        )
-        val sway = sin(time * 1.6f + phase[i]) * s * 0.5f
-        val tail = KUDU_TAILS[i % KUDU_TAILS.size]
-        drawLine(tail, Offset(c.x - s * 0.25f, c.y + s * 1.1f), Offset(c.x - s * 0.4f + sway, c.y + s * 3.6f), s * 0.18f, StrokeCap.Round)
-        drawLine(tail, Offset(c.x + s * 0.25f, c.y + s * 1.1f), Offset(c.x + s * 0.1f + sway, c.y + s * 3.9f), s * 0.18f, StrokeCap.Round)
-        diamond(c, s, s * 1.25f)
-        drawPath(path, col.copy(alpha = 0.92f))
-        diamond(c, s * 0.5f, s * 0.62f)
-        drawPath(path, Color.White.copy(alpha = 0.55f * flicker))
-        diamond(c, s, s * 1.25f)
-        drawPath(path, KUDU_FRAME, style = Stroke(s * 0.12f))
+    /** Гирлянды Весака: две провисающие нити лампочек вдоль верхнего края, огоньки бегут по кругу. */
+    private fun DrawScope.lightStrings(d: Float) {
+        val wpx = size.width
+        val step = 20f * d
+        for (row in 0 until 2) {
+            val y0 = if (row == 0) 3f * d else -4f * d
+            val sag = if (row == 0) 16f * d else 30f * d
+            fun at(t: Float) = Offset(t * wpx, y0 + sag * 4f * t * (1f - t))
+            var prev = at(0f)
+            for (j in 1..16) {
+                val p = at(j / 16f)
+                drawLine(WIRE, prev, p, 0.7f * d)
+                prev = p
+            }
+            val bulbs = (wpx / step).toInt()
+            val chase = (time * 3f).toInt()
+            for (j in 0..bulbs) {
+                val p = at(j / bulbs.toFloat())
+                val col = BULBS[(j + row) % BULBS.size]
+                val on = (j + chase + row) % 3 != 0
+                val a = if (on) 1f else 0.3f
+                if (on) drawCircle(col.copy(alpha = 0.35f), 4.5f * d, p)
+                drawCircle(col.copy(alpha = a), 1.8f * d, p)
+            }
+        }
+    }
+
+    /** Многоугольник или звезда: n вершин, чётные на радиусе outer, нечётные на inner. */
+    private fun polygon(c: Offset, n: Int, outer: Float, inner: Float, startDeg: Float) {
+        path.reset()
+        for (j in 0 until n) {
+            val t = Math.toRadians((startDeg + j * 360f / n).toDouble())
+            val r = if (j % 2 == 0) outer else inner
+            val px = c.x + cos(t).toFloat() * r
+            val py = c.y + sin(t).toFloat() * r
+            if (j == 0) path.moveTo(px, py) else path.lineTo(px, py)
+        }
+        path.close()
     }
 
     private fun diamond(c: Offset, hw: Float, hh: Float) {
@@ -673,15 +744,68 @@ private class SeasonField(val season: Season, val n: Int) {
         drawOval(Color.White.copy(alpha = 0.85f), Offset(flame.x - s * 0.08f, flame.y - fh * 0.2f), Size(s * 0.16f, fh * 0.45f))
     }
 
-    private fun DrawScope.butterfly(c: Offset, s: Float, col: Color, i: Int, d: Float) {
-        val flap = 0.25f + 0.75f * abs(sin(time * 11f + phase[i]))
-        val ww = s * flap
-        val dark = col.copy(red = col.red * 0.6f, green = col.green * 0.6f, blue = col.blue * 0.6f)
-        drawOval(col, Offset(c.x - ww, c.y - s * 0.95f), Size(ww, s))
-        drawOval(col, Offset(c.x, c.y - s * 0.95f), Size(ww, s))
-        drawOval(dark, Offset(c.x - ww * 0.8f, c.y - s * 0.05f), Size(ww * 0.8f, s * 0.7f))
-        drawOval(dark, Offset(c.x, c.y - s * 0.05f), Size(ww * 0.8f, s * 0.7f))
-        drawLine(BODY, Offset(c.x, c.y - s * 0.8f), Offset(c.x, c.y + s * 0.6f), 1.2f * d, StrokeCap.Round)
+    /** Нил манель (голубая кувшинка, национальный цветок): острые сине-лиловые лепестки в два ряда. */
+    private fun DrawScope.nilManel(c: Offset, s: Float, col: Color, angle: Float) {
+        for (j in 0 until 8) rotate(angle + j * 45f, c) {
+            drawOval(col, Offset(c.x - s * 0.22f, c.y - s * 1.15f), Size(s * 0.44f, s * 1.15f))
+        }
+        val inner = col.copy(red = min(1f, col.red + 0.2f), green = min(1f, col.green + 0.2f), blue = min(1f, col.blue + 0.1f))
+        for (j in 0 until 6) rotate(angle + 22f + j * 60f, c) {
+            drawOval(inner, Offset(c.x - s * 0.16f, c.y - s * 0.7f), Size(s * 0.32f, s * 0.7f))
+        }
+        drawCircle(LILY_CORE, s * 0.24f, c)
+    }
+
+    /**
+     * Слон Перахеры, смотрит вправо, c — точка на земле. Тёмный силуэт в праздничной попоне
+     * с мигающими огоньками по краю, ноги шагают, хобот покачивается.
+     */
+    private fun DrawScope.elephant(c: Offset, s: Float, i: Int, d: Float) {
+        val walk = time * 5f + phase[i]
+        val legW = s * 0.32f
+        val legTop = c.y - s * 0.85f
+        val legXs = floatArrayOf(-0.95f, -0.55f, 0.3f, 0.68f)
+        for ((k, lx) in legXs.withIndex()) {
+            val swing = sin(walk + if (k % 2 == 0) 0f else PI.toFloat()) * s * 0.1f
+            drawRoundRect(
+                ELEPHANT, Offset(c.x + lx * s + swing, legTop), Size(legW, c.y - legTop),
+                androidx.compose.ui.geometry.CornerRadius(legW * 0.3f)
+            )
+        }
+        // хвост
+        drawLine(ELEPHANT, Offset(c.x - s * 1.15f, c.y - s * 1.5f), Offset(c.x - s * 1.3f + sin(walk) * s * 0.08f, c.y - s * 0.8f), s * 0.08f, StrokeCap.Round)
+        // тело и голова
+        drawOval(ELEPHANT, Offset(c.x - s * 1.25f, c.y - s * 2f), Size(s * 2.2f, s * 1.35f))
+        val head = Offset(c.x + s * 1.05f, c.y - s * 1.65f)
+        drawCircle(ELEPHANT, s * 0.58f, head)
+        // хобот
+        val tip = Offset(head.x + s * 0.55f + sin(walk * 0.5f) * s * 0.12f, c.y - s * 0.35f)
+        path.reset()
+        path.moveTo(head.x + s * 0.3f, head.y)
+        path.quadraticTo(head.x + s * 0.75f, head.y + s * 0.4f, tip.x, tip.y)
+        drawPath(path, ELEPHANT, style = Stroke(s * 0.26f, cap = StrokeCap.Round))
+        // бивень
+        drawLine(TUSK, Offset(head.x + s * 0.3f, head.y + s * 0.4f), Offset(head.x + s * 0.65f, head.y + s * 0.6f), s * 0.09f, StrokeCap.Round)
+        // попона на спине и наголовник
+        val cap = CAPARISON[tint[i]]
+        drawRoundRect(cap, Offset(c.x - s * 0.95f, c.y - s * 2.05f), Size(s * 1.7f, s * 1.05f), androidx.compose.ui.geometry.CornerRadius(s * 0.25f))
+        drawRoundRect(GOLD, Offset(c.x - s * 0.95f, c.y - s * 1.1f), Size(s * 1.7f, s * 0.14f), androidx.compose.ui.geometry.CornerRadius(s * 0.07f))
+        path.reset()
+        path.moveTo(head.x - s * 0.15f, head.y - s * 0.55f)
+        path.lineTo(head.x + s * 0.45f, head.y - s * 0.3f)
+        path.lineTo(head.x + s * 0.3f, head.y + s * 0.35f)
+        path.lineTo(head.x - s * 0.2f, head.y + s * 0.1f)
+        path.close()
+        drawPath(path, cap)
+        // огоньки по краю попоны
+        for (j in 0..6) {
+            val p = Offset(c.x - s * 0.88f + j * s * 0.26f, c.y - s * 1.03f)
+            val on = sin(time * 4f + j * 1.3f + phase[i]) > -0.3f
+            if (on) drawCircle(BULB_WARM.copy(alpha = 0.35f), 2.6f * d, p)
+            drawCircle(BULB_WARM.copy(alpha = if (on) 1f else 0.35f), 1.1f * d, p)
+        }
+        drawCircle(BULB_WARM, 1.1f * d, Offset(head.x + s * 0.12f, head.y - s * 0.1f))
+        drawCircle(Color.White.copy(alpha = 0.85f), s * 0.07f, Offset(head.x + s * 0.28f, head.y - s * 0.12f))
     }
 
     private fun DrawScope.kite(c: Offset, s: Float, col: Color, i: Int, d: Float) {
@@ -743,7 +867,10 @@ private class SeasonField(val season: Season, val n: Int) {
         const val BURST = 1.4f
         const val SPARKS = 14
         val PETALS = listOf(Color(0xFFD32F2F), Color(0xFFE53935), Color(0xFFFF7043), Color(0xFFFFB300))
-        val LANTERNS = listOf(Color(0xFFFFE082), Color(0xFFFFCC80), Color(0xFFFFF59D), Color(0xFFF48FB1), Color(0xFF80DEEA))
+        val LANTERNS = listOf(Color(0xFFFFF3C4), Color(0xFFFFCC80), Color(0xFFF48FB1), Color(0xFF80DEEA), Color(0xFFC5E1A5))
+        val WARM = Color(0xFFFFD180)
+        val WIRE = Color(0x995D4037)
+        val BULBS = listOf(Color(0xFFFF5252), Color(0xFFFFD740), Color(0xFF69F0AE), Color(0xFF40C4FF), Color(0xFFE040FB))
         val KUDU_TAILS = listOf(Color(0xFFE53935), Color(0xFF43A047), Color(0xFF1E88E5), Color(0xFFFDD835))
         val KUDU_FRAME = Color(0xCC5D4037)
         val RAIN = Color(0x88CFE3F5)
@@ -769,13 +896,17 @@ private class SeasonField(val season: Season, val n: Int) {
         val MOON_SHADE = Color(0xFFBCAAA4)
         val HEARTS = listOf(Color(0xFFFF4081), Color(0xFFF06292), Color(0xFFE53935), Color(0xFFFF8A80))
         val BUBBLES = listOf(Color(0xFF80D8FF), Color(0xFFEA80FC), Color(0xFFB9F6CA), Color(0xFFFFFF8D))
-        val EMBERS = listOf(Color(0xFFFF6D00), Color(0xFFFFAB00), Color(0xFFFFD740), Color(0xFFFF3D00))
+        val CAPARISON = listOf(Color(0xFFC62828), Color(0xFF6A1B9A), Color(0xFF1565C0), Color(0xFF2E7D32))
+        val ELEPHANT = Color(0xFF55565C)
+        val TUSK = Color(0xFFFFF8E1)
+        val BULB_WARM = Color(0xFFFFE57F)
+        const val ELEPHANT_SPEED = 16f
         val GOLD = Color(0xFFFFD54F)
         val FLAME = Color(0xFFFFC046)
         val DIYA = Color(0xFFB4532A)
         val DIYA_RIM = Color(0xFF8A3A1A)
-        val BUTTERFLIES = listOf(Color(0xFFFFD600), Color(0xFFFF9100), Color(0xFF40C4FF), Color(0xFFFFFFFF), Color(0xFFB388FF))
-        val BODY = Color(0xFF3E2723)
+        val LILY = listOf(Color(0xFF7986CB), Color(0xFF9575CD), Color(0xFF64B5F6))
+        val LILY_CORE = Color(0xFFFFC107)
         val FIREFLY = Color(0xFFD4FF5A)
         val KITES = listOf(Color(0xFFE53935), Color(0xFF1E88E5), Color(0xFFFDD835), Color(0xFF43A047), Color(0xFF8E24AA))
         val KITE_LINE = Color(0xCC3E2723)
