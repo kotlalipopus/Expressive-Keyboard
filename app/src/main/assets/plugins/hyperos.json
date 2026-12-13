@@ -1,0 +1,181 @@
+{
+  "id": "builtin.hyperos",
+  "name": "HyperOS · Xiaomi",
+  "version": "1.0",
+  "author": "Expressive Keyboard",
+  "description": "В духе Xiaomi HyperOS: мягкие светлые клавиши с крупным скруглением без теней, серые служебные, синий акцент. Ночью — чистый чёрный фон для OLED.",
+  "icon": "🔶",
+  "skin": {
+    "keyboard": {
+      "background": "#EDEFF3",
+      "trail": "#3482FF",
+      "corner": 24,
+      "font": "sans"
+    },
+    "colors": {
+      "background": "#EDEFF3",
+      "key": "#FFFFFF",
+      "keyText": "#000000",
+      "func": "#D8DCE3",
+      "funcText": "#000000",
+      "accent": "#3482FF",
+      "accentText": "#FFFFFF"
+    },
+    "keys": {
+      "*": {
+        "material": "solid",
+        "background": "#FFFFFF",
+        "pressedBackground": "#DCDFE6",
+        "text": "#000000",
+        "radius": 12,
+        "pressedRadius": 16,
+        "press": "scale",
+        "pressScale": 0.96,
+        "inset": 1.2,
+        "shadow": 0,
+        "fontScale": 1.06,
+        "hideHint": true
+      },
+      "func": {
+        "background": "#D8DCE3",
+        "pressedBackground": "#C6CBD4"
+      },
+      "space": {
+        "text": "#8A8F99"
+      },
+      "enter": {
+        "background": "#3482FF",
+        "pressedBackground": "#1F6FEB",
+        "text": "#FFFFFF"
+      }
+    },
+    "popup": {
+      "radius": 14,
+      "background": "#FFFFFF",
+      "text": "#000000",
+      "pressedBackground": "#3482FF",
+      "pressedText": "#FFFFFF"
+    },
+    "chips": {
+      "material": "none",
+      "text": "#000000"
+    },
+    "buttons": {
+      "material": "none",
+      "shape": "pill",
+      "text": "#5A5F69"
+    },
+    "panel": {
+      "background": "#FFFFFF",
+      "radius": 24
+    },
+    "dark": {
+      "keyboard": {
+        "background": "#000000"
+      },
+      "colors": {
+        "background": "#000000",
+        "key": "#1F1F21",
+        "keyText": "#FFFFFF",
+        "func": "#2E2F33",
+        "funcText": "#FFFFFF",
+        "accent": "#3482FF",
+        "accentText": "#FFFFFF"
+      },
+      "keys": {
+        "*": {
+          "background": "#1F1F21",
+          "pressedBackground": "#3A3B40",
+          "text": "#FFFFFF"
+        },
+        "func": {
+          "background": "#2E2F33",
+          "pressedBackground": "#45464B"
+        },
+        "space": {
+          "text": "#8E9199"
+        },
+        "enter": {
+          "background": "#3482FF",
+          "pressedBackground": "#5A9BFF",
+          "text": "#FFFFFF"
+        }
+      },
+      "popup": {
+        "background": "#2E2F33",
+        "text": "#FFFFFF"
+      },
+      "chips": {
+        "text": "#FFFFFF"
+      },
+      "buttons": {
+        "text": "#B5B8BF"
+      },
+      "panel": {
+        "background": "#1A1A1C"
+      }
+    },
+    "options": [
+      {
+        "id": "blueEnter",
+        "title": "Синий Enter",
+        "type": "toggle",
+        "default": true,
+        "off": {
+          "keys": {
+            "enter": {
+              "background": "#D8DCE3",
+              "pressedBackground": "#C6CBD4",
+              "text": "#000000"
+            }
+          },
+          "dark": {
+            "keys": {
+              "enter": {
+                "background": "#2E2F33",
+                "pressedBackground": "#45464B",
+                "text": "#FFFFFF"
+              }
+            }
+          }
+        }
+      },
+      {
+        "id": "shape",
+        "title": "Форма клавиш",
+        "type": "choice",
+        "default": "soft",
+        "choices": [
+          {
+            "id": "soft",
+            "title": "Мягкие"
+          },
+          {
+            "id": "pill",
+            "title": "Капсулы",
+            "patch": {
+              "keys": {
+                "*": {
+                  "radius": 20,
+                  "pressedRadius": 20
+                }
+              }
+            }
+          },
+          {
+            "id": "square",
+            "title": "Строже",
+            "patch": {
+              "keys": {
+                "*": {
+                  "radius": 7,
+                  "pressedRadius": 7
+                }
+              }
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,156 @@
+{
+  "id": "builtin.perahera",
+  "name": "Перахера",
+  "version": "1.0",
+  "author": "Expressive Keyboard",
+  "description": "Праздничная тема в духе шествия Перахера в Канди: тёмно-бордовый фон с тёплыми огнями, бордовые клавиши с золотыми контурами и золотой Enter.",
+  "icon": "🐘",
+  "skin": {
+    "keyboard": {
+      "background": {
+        "colors": [
+          "#3A0D14",
+          "#2A080D",
+          "#22060A"
+        ],
+        "angle": 180
+      },
+      "orbs": [
+        {
+          "color": "#22F0B040",
+          "x": 0.15,
+          "y": 0.2,
+          "r": 0.26
+        },
+        {
+          "color": "#22F0B040",
+          "x": 0.85,
+          "y": 0.2,
+          "r": 0.26
+        },
+        {
+          "color": "#18FF8A3D",
+          "x": 0.5,
+          "y": 0.85,
+          "r": 0.5
+        }
+      ],
+      "trail": "#E9BC52",
+      "corner": 20,
+      "font": "serif"
+    },
+    "colors": {
+      "background": "#2A080D",
+      "key": "#5A1A22",
+      "keyText": "#F8E6B8",
+      "func": "#481319",
+      "funcText": "#F8E6B8",
+      "accent": "#E2B33F",
+      "accentText": "#3A0D14"
+    },
+    "keys": {
+      "*": {
+        "material": "outline",
+        "background": {
+          "colors": [
+            "#5E1C24",
+            "#521820"
+          ],
+          "angle": 90
+        },
+        "pressedBackground": "#7A2630",
+        "text": "#F8E6B8",
+        "pressedText": "#FFF3D6",
+        "glow": "#30E2B33F",
+        "radius": 8,
+        "pressedRadius": 12,
+        "press": "scale",
+        "pressScale": 0.97,
+        "inset": 0.8,
+        "hideHint": true,
+        "border": "#C9A24A",
+        "borderWidth": 1
+      },
+      "func": {
+        "background": {
+          "colors": [
+            "#4C141B",
+            "#421117"
+          ],
+          "angle": 90
+        },
+        "pressedBackground": "#6A2029"
+      },
+      "space": {
+        "text": "#D9BE84"
+      },
+      "enter": {
+        "background": {
+          "colors": [
+            "#E8BC4C",
+            "#CC952C"
+          ],
+          "angle": 90
+        },
+        "pressedBackground": "#F2CB62",
+        "text": "#3A0D14",
+        "pressedText": "#3A0D14",
+        "border": "#F6D98A"
+      }
+    },
+    "popup": {
+      "material": "outline",
+      "radius": 10,
+      "background": "#5A1A22",
+      "border": "#C9A24A",
+      "borderWidth": 1,
+      "text": "#F8E6B8",
+      "pressedBackground": "#E2B33F",
+      "pressedText": "#3A0D14"
+    },
+    "chips": {
+      "material": "none",
+      "text": "#F8E6B8"
+    },
+    "buttons": {
+      "material": "none",
+      "text": "#E0C68E"
+    },
+    "panel": {
+      "material": "outline",
+      "background": "#F02A080D",
+      "border": "#90C9A24A",
+      "borderWidth": 1,
+      "radius": 18
+    },
+    "options": [
+      {
+        "id": "goldOutlines",
+        "title": "Золотые контуры",
+        "type": "toggle",
+        "default": true,
+        "off": {
+          "keys": {
+            "*": {
+              "borderWidth": 0
+            },
+            "enter": {
+              "borderWidth": 0
+            }
+          }
+        }
+      },
+      {
+        "id": "lights",
+        "title": "Огни фестиваля",
+        "type": "toggle",
+        "default": true,
+        "off": {
+          "keyboard": {
+            "orbs": []
+          }
+        }
+      }
+    ]
+  }
+}

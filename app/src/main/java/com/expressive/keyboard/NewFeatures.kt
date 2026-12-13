@@ -1,6 +1,7 @@
 package com.expressive.keyboard
 
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.*
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
@@ -26,33 +27,33 @@ internal fun WhatsNewPage(onNavigate: (SettingsPage) -> Unit) {
     SettingsSection("В этом обновлении") {
         ActionItem(
             Icons.Rounded.Palette,
-            "Обновлённый Material 3 Expressive",
-            "Плавное затухание панелей, новая нижняя навигация (можно вернуть классический список), плавающее поле проверки и 2-колоночная галерея тем.",
+            "Полноценная студия тем",
+            "Настоящая живая клавиатура в редакторе, слои клавиш, умный генератор палитры из фото, переменные \$var, стекло, орбы, встроенные шрифты (.ttf/.otf), экспорт .zip/.json и синхронизация шрифтов и форм.",
             onClick = { onNavigate(SettingsPage.THEMES) }
         )
         ActionItem(
-            Icons.Rounded.TextFields,
-            "Отдельные разделы «Шрифт» и «Форма кнопок»",
-            "Шрифт и форма кнопок вынесены в «Внешний вид», «Плагины и моды» — рядом с «Новое», а «Энергосбережение» — в «Клавиатура».",
-            onClick = { onNavigate(SettingsPage.FONT) }
+            Icons.Rounded.Animation,
+            "Анимации открытия клавиатуры",
+            "7 выразительных стилей появления (Пружинный взлёт, Домино 3D, Ударная волна, Каскад рядов, Шторка, Оригами 3D, Цифровой дождь) с живым превью и быстрой проверкой (по умолчанию выключено).",
+            onClick = { onNavigate(SettingsPage.ANIMATIONS) }
         )
         ActionItem(
-            Icons.Rounded.Spellcheck,
-            "Улучшенный Т9 и языковая модель",
-            "Персональное обучение триграммам, точнее подсказки для русского и английского и исправление слитных написаний.",
-            onClick = { onNavigate(SettingsPage.TYPING) }
+            Icons.Rounded.MusicNote,
+            "Свой звук для каждой клавиши",
+            "Назначайте синтезированный звук или свой аудиофайл (.mp3, .ogg, .wav) для пробела, Enter, Backspace, Shift и отдельных букв — как в настройках, так и внутри своей темы.",
+            onClick = { onNavigate(SettingsPage.FEEDBACK) }
         )
         ActionItem(
-            Icons.Rounded.ContentPaste,
-            "Буфер обмена",
-            "Фильтр закреплённых в панели, скрытие скопированного при начале печати и надёжное удаление записей.",
-            onClick = { onNavigate(SettingsPage.CLIPBOARD) }
+            Icons.Rounded.Gesture,
+            "Нейросетевой свайп-набор и языки",
+            "Более точный свайп-набор с контекстной языковой моделью, поддержка сингальского ввода, улучшенный Telex, обновлённый русский словарь и исправленное переключение языков.",
+            onClick = { onNavigate(SettingsPage.LANGUAGES) }
         )
         ActionItem(
-            Icons.Rounded.Swipe,
-            "Курсор по пробелу и быстрый ⌫",
-            "Исправлена скорость курсора по пробелу, добавлено ускоренное удаление по словам при долгом удержании ⌫.",
-            onClick = { onNavigate(SettingsPage.GESTURES) }
+            Icons.Rounded.AutoAwesome,
+            "Обновлённый интерфейс M3 Expressive",
+            "Баннер новых обновлений сверху вкладок, адаптивная векторная иконка в заголовке, улучшенная анимация нижней навигации, кнопки «Отменить» и «Повторить действие» и полная английская локализация редактора.",
+            onClick = { onNavigate(SettingsPage.ABOUT) }
         )
     }
 }
@@ -84,7 +85,7 @@ internal fun PowerPage(settings: KeyboardSettings) {
         ToggleItem(Icons.Rounded.Gesture, "След при свайп-наборе", null, settings.ecoTrail) { set("eco_trail", it) }
         ToggleItem(Icons.Rounded.TouchApp, "Всплывающая буква при нажатии", null, settings.ecoPreview) { set("eco_preview", it) }
         ToggleItem(Icons.Rounded.Vibration, "Вибрация", null, settings.ecoHaptics) { set("eco_haptics", it) }
-        ToggleItem(Icons.Rounded.VolumeUp, "Звук нажатия клавиш", null, settings.ecoSound) { set("eco_sound", it) }
+        ToggleItem(Icons.AutoMirrored.Rounded.VolumeUp, "Звук нажатия клавиш", null, settings.ecoSound) { set("eco_sound", it) }
         ToggleItem(Icons.Rounded.Spellcheck, "Подсказки слов", null, settings.ecoSuggestions) { set("eco_suggestions", it) }
     }
 }

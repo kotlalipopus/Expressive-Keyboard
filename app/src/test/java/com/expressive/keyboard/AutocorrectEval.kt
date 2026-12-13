@@ -225,7 +225,7 @@ class AutocorrectEval {
         }
         log.appendLine("итог: " + params.joinToString { "${it.name}=${it.get()}" })
         val out = File("build/eval/tune.txt")
-        out.parentFile.mkdirs()
+        out.parentFile?.mkdirs()
         out.writeText(log.toString())
     }
 
@@ -257,7 +257,7 @@ class AutocorrectEval {
             report.append("RU незнакомые слова $strength: испорчено $b из 1000: ${samples.take(30)}\n")
         }
         val out = File("build/eval/autocorrect.txt")
-        out.parentFile.mkdirs()
+        out.parentFile?.mkdirs()
         out.writeText(report.toString())
         println(report)
     }

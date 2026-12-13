@@ -82,6 +82,8 @@ import androidx.compose.ui.draw.*
 import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.*
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.*
@@ -182,6 +184,11 @@ class PopupController {
     var state by mutableStateOf<PopupState?>(null)
         private set
 
+    private var pressSerial = 0L
+
+    fun beginPress(): Long = ++pressSerial
+    fun isLatestPress(serial: Long): Boolean = serial == pressSerial
+
     fun show(s: PopupState) {
         state = s
     }
@@ -194,6 +201,10 @@ class PopupController {
     fun clear(owner: Any) {
         if (state?.owner === owner) state = null
     }
+
+    fun clear() {
+        state = null
+    }
 }
 
 /** Чем закончилось касание буквы до выбора варианта. */
@@ -201,6 +212,28 @@ internal enum class KeyGesture { RELEASED, CANCELED, HOLD, SLIDE, GLIDE, SWIPE_U
 
 internal fun isIntentionalUpFlick(dx: Float, dy: Float, minDistance: Float, elapsedMs: Long): Boolean =
     elapsedMs >= 65L && dy < -minDistance && kotlin.math.abs(dx) < -dy * 0.7f
+
+/** A release or one bad position sample must not turn a tap into a symbol. */
+internal class UpFlick(private val minDistance: Float) {
+    private var last = Offset.Zero
+    private var upwardMoves = 0
+    private var armedAt = Long.MIN_VALUE
+
+    fun move(offset: Offset, elapsedMs: Long) {
+        val step = offset - last
+        last = offset
+        if (step.y < -minDistance * 0.13f && abs(step.x) < -step.y) upwardMoves++
+        if (step.y > minDistance * 0.25f || abs(offset.x) > minDistance * 0.75f) {
+            upwardMoves = 0
+            armedAt = Long.MIN_VALUE
+        }
+        if (upwardMoves >= 2 && isIntentionalUpFlick(offset.x, offset.y, minDistance, elapsedMs)) armedAt = elapsedMs
+    }
+
+    fun released(offset: Offset, elapsedMs: Long): Boolean =
+        armedAt != Long.MIN_VALUE && elapsedMs - armedAt in 0L..160L &&
+            isIntentionalUpFlick(offset.x, offset.y, minDistance, elapsedMs)
+}
 
 internal suspend fun AwaitPointerEventScope.awaitPressEnd(id: PointerId): Boolean {
     while (true) {
@@ -223,6 +256,17 @@ internal fun keyPosIn(holder: CoordsHolder, backdrop: Backdrop?): Offset? {
     val k = holder.coords ?: return null
     val r = backdrop?.coords ?: return null
     return r.safePositionOf(k)
+}
+
+internal fun enterActionSelector(enterAction: Int): String? = when (enterAction) {
+    EditorInfo.IME_ACTION_SEARCH -> "search"
+    EditorInfo.IME_ACTION_SEND -> "send"
+    EditorInfo.IME_ACTION_DONE -> "done"
+    EditorInfo.IME_ACTION_NEXT -> "next"
+    EditorInfo.IME_ACTION_GO -> "go"
+    EditorInfo.IME_ACTION_PREVIOUS -> "previous"
+    ENTER_NEWLINE -> "newline"
+    else -> null
 }
 
 @Composable
@@ -250,7 +294,9 @@ internal fun KeyView(
     liveUpper: () -> Boolean = { upper },
     /** Промежутки между клавишами (по горизонтали и между рядами): касание в половине промежутка — тоже эта клавиша. */
     gapX: Dp = 0.dp,
-    gapY: Dp = 0.dp
+    gapY: Dp = 0.dp,
+    rowIndex: Int = -1,
+    enterActionName: String? = null
 ) {
     val pluginState = PluginRepository.active
     // с рядом цифр цифра под буквой верхнего ряда лишняя — она и так на виду
@@ -284,6 +330,9 @@ internal fun KeyView(
     val scope = rememberCoroutineScope()
     val skin = LocalSkin.current
     val backdrop = LocalBackdrop.current
+    val isolated = LocalKeyboardIsolated.current
+    val studioBounds = LocalStudioBounds.current
+    val cIsolated by rememberUpdatedState(isolated)
     // без подложки плашки нет у обычных клавиш; Enter и включённый Shift остаются акцентными
     val plate = settings.keyBackground
     val accentKey = key.type == KeyType.ENTER || (key.type == KeyType.SHIFT && shift != ShiftState.OFF)
@@ -291,27 +340,50 @@ internal fun KeyView(
         val c = keyColors(key.type, shift, palette)
         if (!plate && !accentKey) c.copy(bg = Color.Transparent) else c
     }
-    val style = remember(skin, key.type, key.label, shift, colors, plate) {
-        val st = skin?.styleFor(key.type, key.label)
-        // включённый Shift заливается акцентом, иначе в стекле и контурах его состояние не видно
+    val resolvedEnterAction = enterActionName ?: if (key.type == KeyType.ENTER) enterActionSelector(enterAction) else null
+    val style = remember(skin, key.type, key.label, shift, colors, plate, rowIndex, resolvedEnterAction) {
+        val st = skin?.styleFor(key.type, key.label, rowIndex, resolvedEnterAction)
+        // включённый Shift заливается акцентом (или своим active/pressed стилем)
+        val shiftStyle = if (key.type == KeyType.SHIFT) skin?.styles?.get("shift") else null
         val merged = if (st != null && key.type == KeyType.SHIFT && shift != ShiftState.OFF) {
+            val activeFill = st.activeFill ?: shiftStyle?.pressedFill
+            val activeText = st.activeText ?: shiftStyle?.pressedText
+            val activeBorder = st.activeBorder
+            val activeGlow = st.activeGlow
+            val fill = activeFill ?: SkinFill.Solid(if (st.material == SkinMaterial.GLASS) colors.bg.copy(alpha = 0.85f) else colors.bg)
+            val glass = if (activeFill != null && st.material == SkinMaterial.GLASS) {
+                (st.glass ?: GlassSpec()).copy(tint = activeFill.primary)
+            } else st.glass
             st.copy(
-                fill = SkinFill.Solid(if (st.material == SkinMaterial.GLASS) colors.bg.copy(alpha = 0.85f) else colors.bg),
-                text = colors.fg, textGlow = null
+                fill = fill,
+                glass = glass,
+                text = activeText ?: colors.fg,
+                border = activeBorder ?: st.border,
+                borderWidth = st.borderWidth ?: if (activeBorder != null) 1f else null,
+                glow = activeGlow ?: st.glow,
+                textGlow = null
             )
         } else st
         if (merged != null && !plate && !accentKey) merged.withoutPlate() else merged
     }
-    val skinCache = remember { SkinKeyCache() }
-    // слияние с соседними клавишами: только у стекла, и только пока идёт анимация нажатия
-    val merges = settings.glassMerge && style?.material == SkinMaterial.GLASS && Build.VERSION.SDK_INT >= 33
-    if (merges && interactive) {
-        LaunchedEffect(holder) { snapshotFlow { anim.value }.collect { GlassMerge.update(holder, it) } }
-        DisposableEffect(holder) { onDispose { GlassMerge.remove(holder) } }
+    val merge = LocalGlassMerge.current
+    val mergeStyle = style?.takeIf { it.material == SkinMaterial.GLASS &&
+        (it.shape == null || it.shape == SkinShape.ROUNDED || it.shape == SkinShape.PILL) }
+    val merges = interactive && merge != null && mergeStyle != null
+    if (merges) {
+        DisposableEffect(merge, holder, mergeStyle, key.type, settings.cornerRadiusDp) {
+            merge.register(holder, mergeStyle, key.type, settings.cornerRadiusDp)
+            onDispose { merge.unregister(holder) }
+        }
+        LaunchedEffect(merge, holder, mergeStyle) {
+            snapshotFlow { anim.value }.collect { merge.update(holder, it) }
+        }
     }
+    val skinCache = remember { SkinKeyCache() }
     val isChar = key.type == KeyType.CHARACTER
-    val upHint = if (isChar) remember(label, variants, hold, userSet) {
-        hold ?: (if (userSet) UserVariants.primary(key.label) else null) ?: hintFor(label, variants)
+    val upHint = if (isChar) remember(label, variants, hold, userSet, key.hint) {
+        hold ?: (if (userSet) UserVariants.primary(key.label) else null)
+            ?: if (key.hint != null) key.hint.ifEmpty { null } else hintFor(label, variants)
     } else null
     val cKey by rememberUpdatedState(key)
     val cLabel by rememberUpdatedState(label)
@@ -331,16 +403,24 @@ internal fun KeyView(
     val fr = shapeFractions(key.type)
     val capPx = with(LocalDensity.current) { settings.cornerRadiusDp.dp.toPx() }
     val border = settings.showKeyBorders
-    val borderColor = palette.outline
+    val borderColor = if (style?.material == SkinMaterial.GLASS || skin?.usesGlass == true) {
+        glassOutline(palette.background)
+    } else palette.outline
     // в энергосбережении pressAnimation = 0: только смена цвета
     val press = settings.pressAnimation
     // анимация нажатия: выбранная в настройках «Анимации» или из темы
-    val pressAnim = remember(settings.animPress, settings.customAnims, style?.press, style?.pressScale) { Anims.forKey(settings, style) }
+    val pressAnim = remember(settings.animPress, settings.customAnims, style?.press, style?.pressScale, style?.pressAnim) { Anims.forKey(settings, style) }
     val cPressAnim by rememberUpdatedState(pressAnim)
     val speed2 = settings.pressAnimSpeed * settings.pressAnimSpeed
     val cSpeed2 by rememberUpdatedState(speed2)
     val weight = LocalKeyWeight.current
-    val hint = if (isChar && settings.showHints && !numberRow && style?.hideHint != true) upHint else null
+    // темы «как в Gboard» прячут подсказки (цифры, Shift), но свои подсказки языка (ඳ, ඤ у сингальского) — это знаки,
+    // которых нет на клавишах: их видно всегда, пока включены «Подсказки на клавишах»
+    val ownHint = !key.hint.isNullOrEmpty() && upHint == key.hint
+    val hintVisible = isChar && settings.showHints && (style?.hideHint != true || ownHint) &&
+        upHint != null && !(numberRow && upHint.length == 1 && upHint[0].isDigit())
+    val hint = if (hintVisible) upHint else null
+    val cHintVisible by rememberUpdatedState(hintVisible)
 
     // клавиша видна модам: kb.keys(), kb.pressKey()
     val handle = remember(key, label) {
@@ -352,19 +432,25 @@ internal fun KeyView(
             }
         }
     }
-    if (interactive) {
+    if (interactive && !isolated) {
         DisposableEffect(handle) {
             KeyboardGeometry.register(handle)
             onDispose { KeyboardGeometry.unregister(handle) }
         }
     }
+    if (studioBounds != null && interactive) {
+        DisposableEffect(studioBounds, key, rowIndex) {
+            studioBounds.registerKey(StudioKeyCoord(key, key.label, rowIndex, holder))
+            onDispose { studioBounds.unregisterKey(holder) }
+        }
+    }
 
-    // буквы регистрируются для печати свайпом
+    // буквы регистрируются для печати свайпом (по строчной букве — смена регистра не перерегистрирует все клавиши)
     if (interactive && isChar && label.length == 1 && label[0].isLetter()) {
-        DisposableEffect(label, glide) {
-            val l = label.lowercase()
-            glide.register(l, holder)
-            onDispose { glide.unregister(l, holder) }
+        val lower = label.lowercase()
+        DisposableEffect(lower, glide, interactive) {
+            glide.register(lower, holder)
+            onDispose { glide.unregister(lower, holder) }
         }
     }
 
@@ -404,6 +490,7 @@ internal fun KeyView(
                     val id = down.id
                     val k = cKey
                     val act = cActions
+                    val pressSerial = popup.beginPress()
                     Rollover.press(holder, null)
                     // сначала отклик (вибрация, звук), потом всё остальное
                     act.keyDown(k)
@@ -432,6 +519,7 @@ internal fun KeyView(
                                     val released = withTimeoutOrNull(cSettings.enterHoldMs.toLong()) { awaitPressEnd(id) }
                                     if (released == true) act.commitKey(k, cOutput)
                                     else if (released == null) {
+                                        act.keyTick()
                                         act.holdEnter()
                                         awaitPressEnd(id)
                                     }
@@ -661,7 +749,7 @@ internal fun KeyView(
                                 val glideOn = letterKey && cGlide && lbl.length == 1 && lbl[0].isLetter()
                                 // мгновенный ввод: буква/цифра уходит в поле в момент касания
                                 val instant = letterKey && cSettings.instantInput && out.length in 1..2 && out.all { it.isLetterOrDigit() }
-                                val upSymbol = if (letterKey && cSettings.swipeUpHint) {
+                                var upSymbol = if (letterKey && cSettings.swipeUpHint && cHintVisible) {
                                     if (caseChanged) hintFor(lbl, vars) else cUpHint
                                 } else null
                                 val a0 = anchor()
@@ -682,6 +770,8 @@ internal fun KeyView(
                                         shownAnchor = Offset(hit.center.x, hit.center.y - ih / 2f)
                                         touchX = hit.touch.dx
                                         touchY = hit.touch.dy
+                                        // динамическая зона подменила букву — свайп-подсказка прежней клавиши больше не актуальна
+                                        if (tapOut != out) upSymbol = null
                                     }
                                 }
                                 if (letterKey && cSettings.keyPreview && shownAnchor != null) {
@@ -702,20 +792,22 @@ internal fun KeyView(
                                     act.keyTouch(touchX, touchY)
                                     act.commitKey(k, tapOut)
                                 }
-                                val glideStart = max(slop * 1.5f, iw * 0.75f)
+                                val glideStart = max(slop, iw * 0.45f)
                                 val sensitivity = cSettings.flickSensitivity
-                                val upDist = max(15.dp.toPx(), ih * (0.95f - 0.50f * sensitivity))
+                                // Требуем полноценный осознанный взмах вверх (~высота клавиши), чтобы перенос пальца «а»→«к» не вставлял «@»
+                                val upDist = max(26.dp.toPx(), ih * (1.22f - 0.44f * sensitivity))
                                 val slideDist = max((28f - 12f * sensitivity).dp.toPx(), iw * 0.5f)
                                 // удержание кнопки языка может делать своё действие (настройка), а не открывать список языков
                                 val globeAction = k.type == KeyType.GLOBE && cSettings.globeLongPress != "LANGUAGES"
                                 val holdable = vars.size > 1 || (vars.size == 1 && vars[0] != out)
+                                val downWall = SystemClock.uptimeMillis()
                                 var holdAt = if ((holdable && !globeAction) || (globeAction && cSettings.globeLongPress != "OFF")) {
-                                    down.uptimeMillis + cSettings.longPressMs.toLong()
+                                    downWall + cSettings.longPressMs.toLong()
                                 } else Long.MAX_VALUE
                                 var gesture = KeyGesture.CANCELED
                                 var last = down.position
                                 var lastT = down.uptimeMillis
-                                var flickArmed = false
+                                val flick = if (upSymbol != null) UpFlick(upDist) else null
                                 // куда «перепрыгнул» палец: на старых экранах отпускание пальца иногда теряется, и
                                 // следующее нажатие приходит тем же касанием — скачком через клавиатуру. Это два
                                 // нажатия, а не росчерк: раньше из него угадывалось слово, и «При» становилось
@@ -732,11 +824,11 @@ internal fun KeyView(
                                     }
                                     val ch = ev.changes.firstOrNull { it.id == id } ?: break
                                     val d = ch.position - down.position
-                                    if (ch.pressed && isIntentionalUpFlick(d.x, d.y, upDist, ch.uptimeMillis - down.uptimeMillis)) flickArmed = true
+                                    if (ch.pressed) flick?.move(d, ch.uptimeMillis - down.uptimeMillis)
                                     val prev = last
                                     last = ch.position
                                     lastT = ch.uptimeMillis
-                                    if (letterKey && !rolled && ch.pressed && (prev - down.position).getDistance() < glideStart) {
+                                    if (letterKey && !glideOn && !rolled && ch.pressed && (prev - down.position).getDistance() < glideStart) {
                                         var from = prev
                                         var jump = 0f
                                         for (h in ch.historical) {
@@ -744,7 +836,7 @@ internal fun KeyView(
                                             from = h.position
                                         }
                                         jump = max(jump, (ch.position - from).getDistance())
-                                        if (jump > iw * 1.3f) {
+                                        if (ch.historical.isEmpty() && jump > iw * 1.3f) {
                                             jumpTo = ch.position
                                             gesture = KeyGesture.RELEASED
                                             break
@@ -757,23 +849,27 @@ internal fun KeyView(
                                         continue
                                     }
                                     if (!ch.pressed) {
-                                        gesture = if (upSymbol != null && flickArmed && isIntentionalUpFlick(d.x, d.y, upDist, ch.uptimeMillis - down.uptimeMillis)) {
+                                        val dt = ch.uptimeMillis - down.uptimeMillis
+                                        gesture = if (popup.isLatestPress(pressSerial) && dt >= 95L &&
+                                            abs(d.x) < -d.y * 0.48f && flick?.released(d, dt) == true
+                                        ) {
                                             KeyGesture.SWIPE_UP
                                         } else KeyGesture.RELEASED
                                         break
                                     }
                                     if (glideOn && d.getDistance() > glideStart) {
+                                        ch.consume()
                                         gesture = KeyGesture.GLIDE
                                         break
                                     }
                                     if (!glideOn && !globeAction && vars.size > 1 &&
-                                        ch.uptimeMillis - down.uptimeMillis >= 90L &&
+                                        ch.uptimeMillis - down.uptimeMillis >= (if (letterKey) 150L else 90L) &&
                                         abs(d.x) > slideDist && abs(d.x) > abs(d.y) * 1.35f
                                     ) {
                                         gesture = KeyGesture.SLIDE
                                         break
                                     }
-                                    if (letterKey && d.getDistance() > max(slop, ih * 0.35f)) holdAt = Long.MAX_VALUE
+                                    if (letterKey && d.getDistance() > min(slop * 0.65f, iw * 0.24f)) holdAt = Long.MAX_VALUE
                                 }
                                 Rollover.done(holder)
                                 if (rolled) {
@@ -793,7 +889,7 @@ internal fun KeyView(
                                         jumpTo?.let { p ->
                                             popup.clear(holder)
                                             val o = origin()
-                                            val next = if (o != null) KeyboardGeometry.charKeyNear(o + p) else null
+                                            val next = if (!cIsolated && o != null) KeyboardGeometry.charKeyNear(o + p) else null
                                             if (next != null) {
                                                 act.keyDown(next.key)
                                                 act.keyTouch(0f, 0f)
@@ -835,6 +931,7 @@ internal fun KeyView(
                                             val ch = awaitPointerEvent().changes.firstOrNull { it.id == id } ?: break
                                             if (!ch.pressed) {
                                                 val chosen = vars.getOrElse(sel) { out }
+                                                if (!popup.isLatestPress(pressSerial)) break
                                                 if (instant) {
                                                     if (chosen != tapOut) act.replaceLast(tapOut, chosen)
                                                 } else {
@@ -867,34 +964,47 @@ internal fun KeyView(
                                         // раньше она стиралась в начале свайпа — буквы пропадали и появлялись
                                         val o = origin() ?: Offset.Zero
                                         glide.trail.clear()
+                                        glide.trailTimes.clear()
                                         glide.trail.add(o + down.position)
+                                        glide.trailTimes.add(down.uptimeMillis.toDouble())
                                         glide.trail.add(o + last)
+                                        glide.trailTimes.add(lastT.toDouble())
                                         act.keyTick()
                                         var released = false
                                         while (true) {
                                             val ch = awaitPointerEvent().changes.firstOrNull { it.id == id } ?: break
                                             // промежуточные точки между кадрами: без них быстрый росчерк срезал углы
                                             val movement = ch.position - down.position
-                                            if (ch.pressed && isIntentionalUpFlick(movement.x, movement.y, upDist, ch.uptimeMillis - down.uptimeMillis)) flickArmed = true
-                                            for (h in ch.historical) glide.trail.add(o + h.position)
+                                            if (ch.pressed) flick?.move(movement, ch.uptimeMillis - down.uptimeMillis)
+                                            for (h in ch.historical) {
+                                                glide.trail.add(o + h.position)
+                                                glide.trailTimes.add(h.uptimeMillis.toDouble())
+                                            }
                                             glide.trail.add(o + ch.position)
+                                            glide.trailTimes.add(ch.uptimeMillis.toDouble())
+                                            lastT = ch.uptimeMillis
                                             if (!ch.pressed) {
                                                 released = true
                                                 break
                                             }
                                             ch.consume()
-                                            lastT = ch.uptimeMillis
                                         }
                                         val pts = glide.trail.toList()
+                                        val times = glide.trailTimes.toList()
                                         glide.trail.clear()
+                                        glide.trailTimes.clear()
                                         if (released && pts.size >= 2) {
                                             val net = pts.last() - pts.first()
                                             var len = 0f
                                             for (i in 1 until pts.size) len += (pts[i] - pts[i - 1]).getDistance()
+                                            val elapsed = max(lastT - down.uptimeMillis, SystemClock.uptimeMillis() - downWall)
                                             val snap = layer.coords?.let { glide.snapshot(it) }
-                                            if (upSymbol != null && flickArmed && isIntentionalUpFlick(net.x, net.y, upDist, lastT - down.uptimeMillis) && len < iw * 2.2f) {
+                                            val flickDt = lastT - down.uptimeMillis
+                                            if (upSymbol != null && popup.isLatestPress(pressSerial) &&
+                                                flickDt >= 95L && abs(net.x) < -net.y * 0.48f &&
+                                                flick?.released(net, flickDt) == true && len < iw * 2.0f) {
                                                 if (instant) act.replaceLast(tapOut, upSymbol) else act.commitKey(k, upSymbol)
-                                            } else if (snap == null || len < iw * 1.25f || !looksLikeGlide(pts, snap.first, iw, lastT - down.uptimeMillis)) {
+                                            } else if (snap == null || len < snap.second * 0.95f || !looksLikeGlide(pts, snap.first, snap.second, elapsed)) {
                                                 // короткий или слишком быстрый мазок при быстром наборе — это нажатие, а не слово:
                                                 // раньше палец, чуть съехавший с «п» на «а», вставлял «пап» и «папа»
                                                 if (!instant) {
@@ -902,7 +1012,7 @@ internal fun KeyView(
                                                     act.commitKey(k, tapOut)
                                                 }
                                             } else {
-                                                act.commitGlide(pts, snap.first, snap.second, if (instant) tapOut else null)
+                                                act.commitGlide(pts, snap.first, snap.second, if (instant) tapOut else null, times)
                                             }
                                         }
                                     }
@@ -923,119 +1033,148 @@ internal fun KeyView(
             },
         contentAlignment = Alignment.Center
     ) {
+    val isDarkBg = remember(palette.background) { palette.background.luminance() < 0.4f }
     Box(
         modifier = Modifier.fillMaxSize()
             .padding(horizontal = gapX / 2, vertical = gapY / 2)
             .onGloballyPositioned { holder.coords = it }
             .graphicsLayer {
-                Anims.apply(this, pressAnim, anim.value.coerceIn(-0.6f, 1.3f), press)
-                applyKeyFx(KeyboardGeometry.nameOf(key, label), key.type == KeyType.CHARACTER)
+                // Keep the frame aligned with the bridge while the glass stretches.
+                if (!merges) Anims.apply(this, pressAnim, anim.value.coerceIn(-0.6f, 1.3f), press)
+                if (!isolated) applyKeyFx(KeyboardGeometry.nameOf(key, label), key.type == KeyType.CHARACTER)
             }
             // тени и свечение — снаружи кэшируемого слоя (иначе обрежутся по краю клавиши)
             .drawBehind {
                 val st = style ?: return@drawBehind
                 val m = min(size.width, size.height)
-                var rest = fr.first * m
-                if (isChar) rest = min(rest, capPx)
-                drawSkinKey(st, colors, drawP, rest, fr.second * m, skinCache, backdrop, SKIN_SHADOW) { keyPosIn(holder, backdrop) }
+                var rest = if (settings.cornerRadiusUser) min(0.5f * m, capPx) else fr.first * m
+                if (isChar && !settings.cornerRadiusUser) rest = min(rest, capPx)
+                drawSkinKey(st, colors, drawP, rest, fr.second * m, skinCache, backdrop, SKIN_SHADOW, isDarkBg) { keyPosIn(holder, backdrop) }
             }
-            // сама клавиша оформления — в отдельном слое-текстуре: неизменившиеся клавиши не перерисовываются каждый кадр
-            .then(if (style != null) Modifier.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen } else Modifier)
+            // аппаратный RenderNode-слой (Auto, без тяжёлого Offscreen FBO на 40 клавишах каждый кадр)
+            .then(if (style != null) Modifier.graphicsLayer() else Modifier)
             .drawBehind {
                 val p = drawP
                 val m = min(size.width, size.height)
-                var rest = fr.first * m
-                if (isChar) rest = min(rest, capPx)
+                var rest = if (settings.cornerRadiusUser) min(0.5f * m, capPx) else fr.first * m
+                if (isChar && !settings.cornerRadiusUser) rest = min(rest, capPx)
                 val st = style
                 if (st != null) {
-                    drawSkinKey(st, colors, p, rest, fr.second * m, skinCache, backdrop, SKIN_BODY) { keyPosIn(holder, backdrop) }
+                    drawSkinKey(st, colors, p, rest, fr.second * m, skinCache, backdrop, SKIN_BODY,
+                        isDarkBg,
+                        userOutline = borderColor.takeIf { border }, mergeStrength = if (merges) p else 0f
+                    ) { keyPosIn(holder, backdrop) }
                 } else {
                     val r = lerpF(rest, fr.second * m, p)
                     val cr = CornerRadius(r, r)
                     drawRoundRect(color = lerp(colors.bg, colors.activeBg, p), cornerRadius = cr)
-                    if (border) drawRoundRect(color = borderColor, cornerRadius = cr, style = Stroke(1.dp.toPx()))
+                    if (border) drawRoundRect(color = borderColor, cornerRadius = cr, style = Stroke(1.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
                 }
             },
         contentAlignment = Alignment.Center
     ) {
         val st = style
         val fg = pressedLabelColor(st, colors, pressed)
+        val shiftActive = key.type == KeyType.SHIFT && shift != ShiftState.OFF
+        val iconTint = if (pressed || shiftActive) fg else (st?.iconColor ?: fg)
+        val iconScale = st?.iconScale ?: 1f
         val scale = st?.fontScale ?: 1f
         val custom = st?.label
         val dens = LocalDensity.current.density
-        val textStyle = remember(st, dens) {
+        val themeCustomFont = LocalThemeCustomFont.current
+        val keyFont = remember(st?.font, font, themeCustomFont) {
+            st?.font?.let { resolveFontFamily(it, font, themeCustomFont) } ?: font
+        }
+        val textStyle = remember(st, dens, pressed, keyFont) {
             TextStyle(
+                fontFamily = keyFont,
                 fontStyle = if (st?.italic == true) FontStyle.Italic else null,
-                // жёсткая тень без размытия (Minecraft) или мягкое свечение
+                letterSpacing = st?.letterSpacing?.sp ?: TextUnit.Unspecified,
+                // жёсткая тень без размытия (Minecraft) или мягкое свечение (убираем при нажатии с контрастным pressedText)
                 shadow = st?.textShadow?.takeIf { it.alpha > 0.01f }?.let { Shadow(it, Offset(1.6f * dens, 1.6f * dens), 0f) }
-                    ?: st?.textGlow?.let { Shadow(it, Offset.Zero, 18f) }
+                    ?: st?.textGlow?.takeIf { it.alpha > 0.01f && (!pressed || st.pressedText == null) }?.let { Shadow(it, Offset.Zero, 16f) }
             )
         }
-        val w = st?.fontWeight?.let { FontWeight(it) } ?: weight
+        // «Толщина букв» из настроек действует во всех темах
+        val w = weight
         // буквы из точек, как на точечной матрице: текст рисуется в слой и вырезается сеткой точек
         val labelFx = (if (st?.labelEffect == LabelEffect.DOTS) Modifier.dotMatrix() else Modifier)
-            .then(if (ModFx.labelActive) Modifier.modLabel(KeyboardGeometry.nameOf(key, label), key.type == KeyType.CHARACTER) else Modifier)
+            .then(if (!isolated && ModFx.labelActive) Modifier.modLabel(KeyboardGeometry.nameOf(key, label), key.type == KeyType.CHARACTER) else Modifier)
         when {
             custom != null && key.type != KeyType.CHARACTER -> Text(
-                custom, color = fg, fontFamily = font, fontWeight = w, fontSize = (16f * scale).sp, maxLines = 1,
+                custom, color = fg, fontFamily = keyFont, fontWeight = w, fontSize = (16f * scale).sp, maxLines = 1,
                 softWrap = false, style = textStyle, modifier = labelFx
             )
             key.type == KeyType.SHIFT -> if (shift == ShiftState.CAPS_LOCK) {
-                SlotIcon("caps", fg, (22f * scale).dp) { GlyphIcon(Glyph.CAPS, fg, (22f * scale).dp) }
-            } else SlotIcon("shift", fg, (22f * scale).dp) { GlyphIcon(Glyph.SHIFT, fg, (22f * scale).dp) }
-            key.type == KeyType.BACKSPACE -> SlotIcon("backspace", fg, (22f * scale).dp) { GlyphIcon(Glyph.BACKSPACE, fg, (22f * scale).dp) }
-            key.type == KeyType.GLOBE -> SlotIcon("globe", fg, (24f * scale).dp) { GlyphIcon(Glyph.GLOBE, fg, (24f * scale).dp) }
-            key.type == KeyType.STICKERS -> SlotIcon("emoji_key", fg, (26f * scale).dp) { GlyphIcon(Glyph.EMOJI, fg, (26f * scale).dp) }
+                SlotIcon("caps", iconTint, (22f * scale * iconScale).dp) { GlyphIcon(Glyph.CAPS, iconTint, (22f * scale * iconScale).dp) }
+            } else if (shift != ShiftState.OFF && LocalSkin.current?.iconStyle == "lucide" && IconStore.get("shift") == null) {
+                LucideIcon("shift_on", iconTint, (22f * scale * iconScale).dp)
+            } else SlotIcon("shift", iconTint, (22f * scale * iconScale).dp) { GlyphIcon(Glyph.SHIFT, iconTint, (22f * scale * iconScale).dp) }
+            key.type == KeyType.BACKSPACE -> SlotIcon("backspace", iconTint, (22f * scale * iconScale).dp) { GlyphIcon(Glyph.BACKSPACE, iconTint, (22f * scale * iconScale).dp) }
+            key.type == KeyType.GLOBE -> SlotIcon("globe", iconTint, (24f * scale * iconScale).dp) { GlyphIcon(Glyph.GLOBE, iconTint, (24f * scale * iconScale).dp) }
+            key.type == KeyType.STICKERS -> SlotIcon("emoji_key", iconTint, (26f * scale * iconScale).dp) { GlyphIcon(Glyph.EMOJI, iconTint, (26f * scale * iconScale).dp) }
             key.type == KeyType.ENTER -> when (enterAction) {
-                EditorInfo.IME_ACTION_SEARCH -> SlotIcon("search", fg, (26f * scale).dp) { Icon(Icons.Rounded.Search, null, tint = fg, modifier = Modifier.size((26f * scale).dp)) }
-                EditorInfo.IME_ACTION_SEND -> SlotIcon("send", fg, (24f * scale).dp) { Icon(Icons.AutoMirrored.Rounded.Send, null, tint = fg, modifier = Modifier.size((24f * scale).dp)) }
-                EditorInfo.IME_ACTION_DONE -> SlotIcon("done", fg, (28f * scale).dp) { Icon(Icons.Rounded.Check, null, tint = fg, modifier = Modifier.size((28f * scale).dp)) }
-                ENTER_NEWLINE -> SlotIcon("enter", fg, (24f * scale).dp) { GlyphIcon(Glyph.RETURN, fg, (24f * scale).dp) }
-                else -> SlotIcon("go", fg, (24f * scale).dp) { GlyphIcon(Glyph.ARROW, fg, (24f * scale).dp) }
+                EditorInfo.IME_ACTION_SEARCH -> SlotIcon("search", iconTint, (26f * scale * iconScale).dp) { Icon(Icons.Rounded.Search, null, tint = iconTint, modifier = Modifier.size((26f * scale * iconScale).dp)) }
+                EditorInfo.IME_ACTION_SEND -> SlotIcon("send", iconTint, (24f * scale * iconScale).dp) { Icon(Icons.AutoMirrored.Rounded.Send, null, tint = iconTint, modifier = Modifier.size((24f * scale * iconScale).dp)) }
+                EditorInfo.IME_ACTION_DONE -> SlotIcon("done", iconTint, (28f * scale * iconScale).dp) { Icon(Icons.Rounded.Check, null, tint = iconTint, modifier = Modifier.size((28f * scale * iconScale).dp)) }
+                ENTER_NEWLINE -> SlotIcon("enter", iconTint, (24f * scale * iconScale).dp) { GlyphIcon(Glyph.RETURN, iconTint, (24f * scale * iconScale).dp) }
+                else -> SlotIcon("go", iconTint, (24f * scale * iconScale).dp) { GlyphIcon(Glyph.ARROW, iconTint, (24f * scale * iconScale).dp) }
             }
             key.label == Languages.PERSIAN_HALF_SPACE_LABEL && key.output == Languages.ZERO_WIDTH_NON_JOINER.toString() -> Text(
                 "نیم\nفاصله", color = fg, fontSize = (12f * scale).sp, lineHeight = (13f * scale).sp,
-                fontWeight = w, fontFamily = font, textAlign = TextAlign.Center, maxLines = 2, modifier = labelFx
+                fontWeight = w, fontFamily = keyFont, textAlign = TextAlign.Center, maxLines = 2, style = textStyle, modifier = labelFx
             )
             key.type == KeyType.SPACE && key.label == KeyboardLayouts.NUMBER_PAD_SPACE_LABEL -> Icon(
-                Icons.Rounded.SpaceBar, tr("Пробел"), tint = fg, modifier = Modifier.size((26f * scale).dp)
+                Icons.Rounded.SpaceBar, tr("Пробел"), tint = iconTint, modifier = Modifier.size((26f * scale * iconScale).dp)
             )
             key.type == KeyType.SPACE -> Text(
                 label, color = fg.copy(alpha = 0.72f), fontSize = (13f * scale).sp, fontWeight = w,
-                fontFamily = font, maxLines = 1, style = textStyle, modifier = labelFx
+                fontFamily = keyFont, maxLines = 1, style = textStyle, modifier = labelFx
             )
             key.type == KeyType.SPACER -> Unit
-            else -> Text(
-                text = if (custom != null && !upper) custom else if (custom != null) custom.uppercase() else label,
-                color = fg,
-                fontFamily = font,
-                fontWeight = w,
-                fontSize = when {
-                    key.type == KeyType.MODE_SYMBOLS || key.type == KeyType.SYMBOLS_PAGE -> (15f * scale).sp
-                    // цифры верхнего ряда — того же размера, что буквы: раньше были заметно мельче,
-                    // а «Размер букв» масштабировал их от другого основания
-                    else -> ((settings.keyHeightDp * 0.4f).coerceIn(14f, 25f) * settings.keyLabelScale * scale).sp
-                },
-                maxLines = 1,
-                softWrap = false,
-                textAlign = TextAlign.Center,
-                style = textStyle,
-                modifier = labelFx
-            )
+            else -> {
+                val rawText = if (custom != null && !upper) custom else if (custom != null) custom.uppercase() else label
+                val displayText = if (key.type == KeyType.CHARACTER) {
+                    when (st?.textTransform) {
+                        "upper" -> rawText.uppercase()
+                        "lower" -> rawText.lowercase()
+                        else -> rawText
+                    }
+                } else rawText
+                Text(
+                    text = displayText,
+                    color = fg,
+                    fontFamily = keyFont,
+                    fontWeight = w,
+                    fontSize = when {
+                        key.type == KeyType.MODE_SYMBOLS || key.type == KeyType.SYMBOLS_PAGE -> (15f * scale).sp
+                        // цифры верхнего ряда — того же размера, что буквы: раньше были заметно мельче,
+                        // а «Размер букв» масштабировал их от другого основания
+                        else -> ((settings.keyHeightDp * 0.4f).coerceIn(14f, 25f) * settings.keyLabelScale * scale).sp
+                    },
+                    maxLines = 1,
+                    softWrap = false,
+                    textAlign = TextAlign.Center,
+                    style = textStyle,
+                    modifier = labelFx
+                )
+            }
         }
         if (hint != null) {
             // у скруглённой клавиши угол «съедает» подсказку: отступ растёт вместе со скруглением,
             // иначе «@» у правого верхнего края вылезает за плашку
             val hintPad = 2.dp + (settings.cornerRadiusDp * 0.25f).dp
+            val hintColor = st?.hintColor ?: fg.copy(alpha = if (st?.material == SkinMaterial.GLASS) 0.78f else 0.55f)
+            val hintSize = (9f * (st?.hintScale ?: 1f)).sp
             Text(
                 hint,
                 // в самом углу клавиши, как в Gboard: подальше от буквы, чтобы не сливался с ней
                 modifier = Modifier.align(Alignment.TopEnd).padding(top = hintPad, end = hintPad),
-                color = fg.copy(alpha = 0.5f),
-                fontFamily = font,
+                color = hintColor,
+                fontFamily = keyFont,
                 fontWeight = FontWeight.Bold,
-                fontSize = 9.sp,
-                lineHeight = 9.sp,
+                fontSize = hintSize,
+                lineHeight = hintSize,
                 maxLines = 1
             )
         }
@@ -1068,39 +1207,87 @@ internal fun Modifier.dotMatrix(cell: Dp = 2.3.dp): Modifier = this
 
 /** Слой всплывающих «печенек»: один Canvas, без shadow/border, не перехватывает касания. */
 @Composable
-internal fun BoxScope.PopupLayer(popup: PopupController, palette: KeyPalette, font: FontFamily, spec: WavySpec, animStyle: String = "POP", speed: Float = 1f, popupStyle: String = "SHAPE") {
+internal fun BoxScope.PopupLayer(
+    popup: PopupController,
+    palette: KeyPalette,
+    font: FontFamily,
+    spec: WavySpec,
+    animStyle: String = "POP",
+    speed: Float = 1f,
+    popupStyle: String = "SHAPE",
+    popupBackdrop: GraphicsLayer? = null
+) {
     // один измеритель текста на все подсказки: не создаётся заново на каждое нажатие
     val measurer = rememberTextMeasurer(cacheSize = 32)
-    val s = popup.state ?: return
-    key(s.owner) { PopupBubbles(s, palette, font, spec, animStyle, speed, measurer, popupStyle) }
+    val studioBounds = LocalStudioBounds.current
+    val s = popup.state
+    if (s == null) {
+        if (studioBounds != null) {
+            SideEffect {
+                if (studioBounds.popupRect != null) studioBounds.popupRect = null
+            }
+        }
+        return
+    }
+    if (studioBounds != null) {
+        DisposableEffect(studioBounds) {
+            onDispose { studioBounds.popupRect = null }
+        }
+    }
+    key(s.owner) { PopupBubbles(s, palette, font, spec, animStyle, speed, measurer, popupStyle, popupBackdrop) }
 }
 
 @Composable
 internal fun BoxScope.PopupBubbles(
     s: PopupState, palette: KeyPalette, font: FontFamily, spec: WavySpec, animStyle: String = "POP", speed: Float = 1f,
     measurer: TextMeasurer = rememberTextMeasurer(),
-    popupStyle: String = "SHAPE"
+    popupStyle: String = "SHAPE",
+    popupBackdrop: GraphicsLayer? = null
 ) {
     val skinPopup = LocalSkin.current?.popup
     val glass = skinPopup?.material == SkinMaterial.GLASS
-    val baseFill = skinPopup?.fill?.primary ?: if (glass) Color.White.copy(alpha = 0.2f) else palette.accentSoft
+    val neonPanel = skinPopup?.material == SkinMaterial.OUTLINE
+    val neumorphPanel = skinPopup?.material == SkinMaterial.NEUMORPH
+    val solidPanel = skinPopup?.material == SkinMaterial.SOLID
+    val popupFill = skinPopup?.fill?.primary ?: if (glass) Color.White.copy(alpha = 0.25f) else palette.accentSoft
     val selFill = skinPopup?.pressedFill?.primary ?: palette.accent
     val baseText = skinPopup?.text ?: palette.onAccentSoft
     val selText = skinPopup?.pressedText ?: palette.onAccent
+    val darkPopup = baseText.luminance() > 0.5f
+    // The blurred app or keyboard underneath may have the opposite brightness.
+    val baseFill = if (glass) popupFill.copy(alpha = max(popupFill.alpha, 0.82f)) else popupFill
+    val useCustomShape = popupStyle == "SHAPE" && (
+        spec.profile == ShapeProfile.SINE ||
+            spec.profile == ShapeProfile.LOBES ||
+            (spec.profile == ShapeProfile.FIXED && spec.preset in ExpressiveShapePreset.decorative)
+    )
     // без волнистых форм всплывающая буква — скруглённый прямоугольник, как в M3
-    val boxRadius = skinPopup?.radius ?: when {
-        popupStyle == "BOX" || popupStyle == "PANEL" -> 14f
+    val boxRadius = when {
+        popupStyle == "BOX" -> 8f
+        popupStyle == "PANEL" -> skinPopup?.radius ?: 14f
         popupStyle == "CIRCLE" -> null
+        useCustomShape -> null
+        skinPopup?.radius != null -> skinPopup.radius
         spec.profile == ShapeProfile.CIRCLE -> 16f
         // полукруг, стрелка и т.п. для буквы не годятся
         spec.profile == ShapeProfile.FIXED && spec.preset !in ExpressiveShapePreset.decorative -> 16f
         else -> null
     }
     val shapeSpec = if (popupStyle == "CIRCLE") WavySpec.Circle else spec
-    // одна панель со всеми символами (как в Gboard) вместо отдельной фигуры на каждый
-    val panel = popupStyle == "PANEL" && skinPopup?.radius == null
+    // одна панель со всеми символами (Gboard, Liquid Glass, Неон, Неоморфизм, Nothing) вместо отдельной фигуры на каждый;
+    // если выбрана выразительная форма кнопок в режиме SHAPE — показываем её на всплывающих фигурах
+    val panel = popupStyle == "PANEL" || (popupStyle == "SHAPE" && !useCustomShape && (glass || neonPanel || neumorphPanel || solidPanel))
     val popupBorder = skinPopup?.border?.primary
-    val style = remember(font) { TextStyle(fontFamily = font, fontWeight = FontWeight.ExtraBold, fontSize = 24.sp) }
+    val popupBorderW = skinPopup?.borderWidth ?: 1.2f
+    val popupGlow = skinPopup?.glow?.takeIf { it.alpha > 0.01f }
+    val popupShadowCol = skinPopup?.shadowColor ?: if (darkPopup) Color(0xD912151B) else Color(0x99A5AEBE)
+    val style = remember(font, glass, skinPopup?.fontWeight) {
+        TextStyle(
+            fontFamily = font,
+            fontWeight = skinPopup?.fontWeight?.let { FontWeight(it) } ?: if (glass) FontWeight.Normal else FontWeight.ExtraBold,
+            fontSize = 24.sp
+        )
+    }
     val items = if (s.expanded) s.variants else listOf(s.primary)
     val layouts = remember(items, style) { items.map { measurer.measure(AnnotatedString(it), style = style) } }
     val selPos by animateFloatAsState(
@@ -1120,107 +1307,320 @@ internal fun BoxScope.PopupBubbles(
         }
     }
     val path = remember { Path() }
-    val neck = remember { Path() }
-    val keyWidth = ((s.owner as? CoordsHolder)?.coords?.size?.width ?: 0).toFloat()
-    Canvas(Modifier.matchParentSize().graphicsLayer {
-        when (animStyle) {
-            "SLIDE" -> {
-                translationY = (1f - appear.value) * 14.dp.toPx()
-                alpha = appear.value.coerceIn(0f, 1f)
-            }
-            "FADE" -> alpha = appear.value.coerceIn(0f, 1f)
-        }
-    }) {
-        val n = layouts.size
-        val (rowLeft, slot) = popupRow(n, s.anchorX, size.width, density)
-        // много вариантов — ячейки уже, и кружки уменьшаются вместе с ними
-        val fit = (slot / 50.dp.toPx()).coerceAtMost(1f)
-        val baseR = 22.dp.toPx() * fit
-        val selR = 29.dp.toPx() * fit
-        val ring = 2.5.dp.toPx()
-        val margin = 4.dp.toPx()
-        val width = if (n == 1) selR * 2f else n * slot
-        val left = if (n == 1) (s.anchorX - width / 2f).coerceIn(margin, max(margin, size.width - width - margin)) else rowLeft
-        val baseCy = max(s.anchorTop - 4.dp.toPx() - selR, selR + margin)
-        val emph = { i: Int -> if (n == 1) 1f else (1f - abs(i - selPos)).coerceIn(0f, 1f) }
-        val sc = if (animStyle == "SLIDE" || animStyle == "FADE") 1f else appear.value
-        // жидкое стекло: подсказка «вытекает» из клавиши каплей — перемычка с вогнутыми боками
-        if (glass && n == 1 && keyWidth > 0f) {
-            val r = selR * sc
-            val cx = left + width / 2f
-            val top = baseCy - 4.dp.toPx() + r * 0.55f
-            val bottom = s.anchorTop + 8.dp.toPx()
-            if (bottom > top) {
-                val hwTop = r * 0.62f
-                val hwBot = keyWidth * 0.36f
-                val mid = (top + bottom) / 2f
-                neck.reset()
-                neck.moveTo(cx - hwTop, top)
-                neck.cubicTo(cx - hwTop * 0.45f, mid, s.anchorX - hwBot * 0.55f, mid, s.anchorX - hwBot, bottom)
-                neck.lineTo(s.anchorX + hwBot, bottom)
-                neck.cubicTo(s.anchorX + hwBot * 0.55f, mid, cx + hwTop * 0.45f, mid, cx + hwTop, top)
-                neck.close()
-                drawPath(neck, baseFill)
-                drawPath(neck, Brush.horizontalGradient(
-                    0f to Color.White.copy(alpha = 0.35f), 0.25f to Color.Transparent, 0.75f to Color.Transparent, 1f to Color.White.copy(alpha = 0.25f),
-                    startX = cx - hwTop, endX = cx + hwTop
-                ))
-            }
-        }
-        if (panel && n > 1) {
-            val h = selR * 2f
-            val top = baseCy - selR
-            val rr = 16.dp.toPx()
-            path.reset()
-            path.addRoundRect(RoundRect(Rect(left, top, left + width, top + h), CornerRadius(rr, rr)))
-            if (!glass) {
-                drawPath(path, palette.background, style = Stroke(ring * 2f))
-                translate(top = 1.5.dp.toPx()) { drawPath(path, Color.Black.copy(alpha = 0.18f)) }
-            }
-            drawPath(path, baseFill)
-            if (popupBorder != null) drawPath(path, popupBorder, style = Stroke(1.2.dp.toPx()))
-            // выбранная ячейка — плашка, плавно переезжающая за пальцем
-            val inset = 3.dp.toPx()
-            val sx = left + slot * selPos
-            path.reset()
-            path.addRoundRect(RoundRect(Rect(sx + inset, top + inset, sx + slot - inset, top + h - inset), CornerRadius(rr - inset, rr - inset)))
-            drawPath(path, selFill)
-            for (i in 0 until n) {
-                val e = emph(i)
-                val cx = left + slot * (i + 0.5f)
-                val lay = layouts[i]
-                scale(scale = (fit * 0.85f).coerceAtMost(1f), pivot = Offset(cx, baseCy)) {
-                    drawText(lay, color = lerp(baseText, selText, e), topLeft = Offset(cx - lay.size.width / 2f, baseCy - lay.size.height / 2f))
+    val selPath = remember { Path() }
+    val popupCache = remember { SkinKeyCache() }
+    val selCache = remember { SkinKeyCache() }
+    val backdrop = LocalBackdrop.current
+    val studioBounds = LocalStudioBounds.current
+    var popupBoxCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val densityObj = LocalDensity.current
+    BoxWithConstraints(
+        Modifier.matchParentSize()
+            .then(if (studioBounds != null) Modifier.onGloballyPositioned { popupBoxCoords = it } else Modifier)
+            .graphicsLayer {
+            when (animStyle) {
+                "SLIDE" -> {
+                    translationY = (1f - appear.value) * 14.dp.toPx()
+                    alpha = appear.value.coerceIn(0f, 1f)
                 }
+                "FADE" -> alpha = appear.value.coerceIn(0f, 1f)
             }
-            return@Canvas
         }
-        for (i in (0 until n).sortedBy { emph(it) }) {
-            val e = emph(i)
-            val r = lerpF(baseR, selR, e) * sc
-            val cx = if (n == 1) left + width / 2f else left + slot * (i + 0.5f)
-            val cy = baseCy - e * 4.dp.toPx()
-            if (boxRadius != null) {
-                path.reset()
-                val hw = r * 0.82f
-                val rr = min(boxRadius.dp.toPx(), hw)
-                path.addRoundRect(RoundRect(Rect(cx - hw, cy - r, cx + hw, cy + r), CornerRadius(rr, rr)))
-            } else buildWavyPath(shapeSpec, cx, cy, r, path)
-            if (!glass) drawPath(path, palette.background, style = Stroke(ring * 2f))
-            if (boxRadius != null && !glass) {
-                // мягкая тень под прямоугольной подсказкой
-                translate(top = 1.5.dp.toPx()) { drawPath(path, Color.Black.copy(alpha = 0.18f)) }
+    ) {
+        val layerW = constraints.maxWidth.toFloat()
+        val dens = densityObj.density
+        val n = layouts.size
+        val (rowLeft, slot) = popupRow(n, s.anchorX, layerW, dens)
+        val fit = (slot / (50f * dens)).coerceAtMost(1f)
+        val baseR = 22f * dens * fit
+        val selR = 29f * dens * fit
+        val margin = 4f * dens
+        val width = if (n == 1) selR * 2f else n * slot
+        val left = if (n == 1) (s.anchorX - width / 2f).coerceIn(margin, max(margin, layerW - width - margin)) else rowLeft
+        val baseCy = max(s.anchorTop - 4f * dens - selR, selR + margin)
+        val panelH = if (glass) min(selR * 2f, 54f * dens) else selR * 2f
+        val panelTop = baseCy - panelH / 2f
+        val panelRr = ((boxRadius ?: 14f) * dens).coerceAtMost(panelH / 2f)
+
+        if (studioBounds != null) {
+            val localRect = if (panel && n > 1) {
+                Rect(left, panelTop, left + width, panelTop + panelH)
+            } else {
+                Rect(left, baseCy - selR - 4f * dens, left + width, baseCy + selR)
             }
-            drawPath(path, lerp(baseFill, selFill, e))
-            if (glass) drawPath(path, Color.White.copy(alpha = 0.55f), style = Stroke(1.2.dp.toPx()))
-            else if (popupBorder != null) drawPath(path, popupBorder, style = Stroke(1.2.dp.toPx()))
-            val lay = layouts[i]
-            scale(scale = r / selR, pivot = Offset(cx, cy)) {
-                drawText(
-                    lay,
-                    color = lerp(baseText, selText, e),
-                    topLeft = Offset(cx - lay.size.width / 2f, cy - lay.size.height / 2f)
-                )
+            val bc = backdrop?.coords
+            val pc = popupBoxCoords
+            val relOffset = if (bc != null && pc != null) bc.safePositionOf(pc) ?: Offset.Zero else Offset.Zero
+            val mappedRect = localRect.translate(relOffset)
+            SideEffect {
+                if (studioBounds.popupRect != mappedRect) studioBounds.popupRect = mappedRect
+            }
+        }
+
+        // Реальное размытие клавиш под стеклянной панелью при удержании:
+        // снимаем записанный слой клавиатуры после кадра и размываем вырезанную область (работает на всех Android/GPU)
+        var blurredBmp by remember(s.owner, s.expanded) { mutableStateOf<ImageBitmap?>(null) }
+        val overWinBlur = backdrop?.overWindowBlur == true
+        LaunchedEffect(glass, panel, n, s.expanded, left, panelTop, width, panelH, popupBackdrop, overWinBlur) {
+            if (!glass || !panel || n <= 1 || !s.expanded || popupBackdrop == null || width <= 2f || panelH <= 2f) {
+                blurredBmp = null
+                return@LaunchedEffect
+            }
+            withFrameNanos { }
+            if (popupBackdrop.size.width <= 0 || popupBackdrop.size.height <= 0) withFrameNanos { }
+            val full = runCatching { popupBackdrop.toImageBitmap() }.getOrNull() ?: return@LaunchedEffect
+            val rect = Rect(left, panelTop, left + width, panelTop + panelH)
+            val bgFill = if (overWinBlur) null else palette.background
+            blurredBmp = withContext(Dispatchers.Default) {
+                blurPopupRegion(full, rect, 14f, dens, bgFill)
+            }
+        }
+
+        Canvas(Modifier.matchParentSize()) {
+            val ring = 2.5.dp.toPx()
+            val emph = { i: Int -> if (n == 1) 1f else (1f - abs(i - selPos)).coerceIn(0f, 1f) }
+            val sc = if (animStyle == "SLIDE" || animStyle == "FADE") 1f else appear.value
+            if (panel && n > 1) {
+                val panelRect = Rect(left, panelTop, left + width, panelTop + panelH)
+                path.reset()
+                path.addRoundRect(RoundRect(panelRect, CornerRadius(panelRr, panelRr)))
+                if (neumorphPanel) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        val lightCol = if (darkPopup) Color(0x884A5366) else Color(0xE8FFFFFF)
+                        drawIntoCanvas { cv ->
+                            val nc = cv.nativeCanvas
+                            val ap = path.asAndroidPath()
+                            nc.save()
+                            nc.clipOutPath(ap)
+                            popupCache.paint.style = AndroidPaint.Style.FILL
+                            popupCache.paint.shader = null
+                            popupCache.paint.color = AndroidColor.BLACK
+                            popupCache.paint.setShadowLayer(10.dp.toPx(), 4.dp.toPx(), 5.dp.toPx(), popupShadowCol.toArgb())
+                            nc.drawPath(ap, popupCache.paint)
+                            popupCache.paint.setShadowLayer(8.dp.toPx(), -3.dp.toPx(), -3.dp.toPx(), lightCol.toArgb())
+                            nc.drawPath(ap, popupCache.paint)
+                            popupCache.paint.clearShadowLayer()
+                            nc.restore()
+                        }
+                    }
+                    drawPath(path, baseFill)
+                    clipPath(path) {
+                        drawPath(
+                            path,
+                            Brush.linearGradient(
+                                0f to (if (darkPopup) Color(0xFF5C667B).copy(alpha = 0.36f) else Color.White.copy(alpha = 0.85f)),
+                                0.5f to Color.Transparent,
+                                1f to (if (darkPopup) Color(0xFF0E1117).copy(alpha = 0.45f) else Color(0xFF9EA8B8).copy(alpha = 0.35f)),
+                                start = panelRect.topLeft, end = panelRect.bottomRight
+                            ),
+                            style = Stroke(1.5.dp.toPx())
+                        )
+                    }
+                } else if (neonPanel) {
+                    if (popupGlow != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        drawIntoCanvas { cv ->
+                            val nc = cv.nativeCanvas
+                            val ap = path.asAndroidPath()
+                            nc.save()
+                            nc.clipOutPath(ap)
+                            popupCache.paint.style = AndroidPaint.Style.FILL
+                            popupCache.paint.shader = null
+                            popupCache.paint.color = AndroidColor.BLACK
+                            popupCache.paint.setShadowLayer(12.dp.toPx(), 0f, 0f, popupGlow.toArgb())
+                            nc.drawPath(ap, popupCache.paint)
+                            popupCache.paint.clearShadowLayer()
+                            nc.restore()
+                        }
+                    }
+                    drawPath(path, baseFill)
+                    if (popupBorder != null && popupBorderW > 0.001f) drawPath(path, popupBorder, style = Stroke(popupBorderW.dp.toPx()))
+                } else if (solidPanel) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        drawIntoCanvas { cv ->
+                            val nc = cv.nativeCanvas
+                            val ap = path.asAndroidPath()
+                            nc.save()
+                            nc.clipOutPath(ap)
+                            popupCache.paint.style = AndroidPaint.Style.FILL
+                            popupCache.paint.shader = null
+                            popupCache.paint.color = AndroidColor.BLACK
+                            popupCache.paint.setShadowLayer(
+                                8.dp.toPx(), 0f, 3.dp.toPx(),
+                                Color.Black.copy(alpha = if (darkPopup) 0.55f else 0.16f).toArgb()
+                            )
+                            nc.drawPath(ap, popupCache.paint)
+                            popupCache.paint.clearShadowLayer()
+                            nc.restore()
+                        }
+                    }
+                    drawPath(path, baseFill)
+                    if (popupBorder != null && popupBorderW > 0.001f) drawPath(path, popupBorder, style = Stroke(popupBorderW.dp.toPx()))
+                } else if (!glass) {
+                    drawPath(path, palette.background, style = Stroke(ring * 2f))
+                    translate(top = 1.5.dp.toPx()) { drawPath(path, Color.Black.copy(alpha = 0.18f)) }
+                    drawPath(path, baseFill)
+                    if (popupBorder != null && popupBorderW > 0.001f) drawPath(path, popupBorder, style = Stroke(popupBorderW.dp.toPx()))
+                } else {
+                    // мягкая тень под стеклянной капсулой
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        drawIntoCanvas { cv ->
+                            val nc = cv.nativeCanvas
+                            val ap = path.asAndroidPath()
+                            nc.save()
+                            nc.clipOutPath(ap)
+                            popupCache.paint.style = AndroidPaint.Style.FILL
+                            popupCache.paint.shader = null
+                            popupCache.paint.color = AndroidColor.BLACK
+                            popupCache.paint.setShadowLayer(
+                                10.dp.toPx(), 0f, 3.dp.toPx(),
+                                Color.Black.copy(alpha = if (darkPopup) 0.36f else 0.12f).toArgb()
+                            )
+                            nc.drawPath(ap, popupCache.paint)
+                            popupCache.paint.clearShadowLayer()
+                            nc.restore()
+                        }
+                    }
+                    blurredBmp?.let { bmp ->
+                        clipPath(path) {
+                            drawImage(
+                                bmp,
+                                dstOffset = IntOffset(left.roundToInt(), panelTop.roundToInt()),
+                                dstSize = IntSize(width.roundToInt().coerceAtLeast(1), panelH.roundToInt().coerceAtLeast(1)),
+                                filterQuality = FilterQuality.Medium
+                            )
+                        }
+                    }
+                    drawPath(path, baseFill)
+                    drawGlassInnerTopShadow(popupCache, panelRect, panelRr, 0.55f, darkPopup, path)
+                    drawGlassRim(popupCache, panelRect, 0.35f, darkPopup, path)
+                }
+                // выбранная ячейка — матовая капсула, плавно переезжающая за пальцем
+                val inset = if (neonPanel || neumorphPanel || solidPanel) 4.dp.toPx() else 3.dp.toPx()
+                val sx = left + slot * selPos
+                val selRect = Rect(sx + inset, panelTop + inset, sx + slot - inset, panelTop + panelH - inset)
+                val selRr = (panelRr - inset).coerceAtLeast(4.dp.toPx())
+                selPath.reset()
+                selPath.addRoundRect(RoundRect(selRect, CornerRadius(selRr, selRr)))
+                drawPath(selPath, selFill)
+                if (neonPanel && popupBorder != null) {
+                    drawPath(selPath, popupBorder.copy(alpha = 0.9f), style = Stroke(1.dp.toPx()))
+                } else if (glass) {
+                    drawGlassInnerTopShadow(selCache, selRect, selRr, 0.55f, darkPopup, selPath)
+                    drawGlassRim(selCache, selRect, 0.3f, darkPopup, selPath)
+                }
+                for (i in 0 until n) {
+                    val e = emph(i)
+                    val cx = left + slot * (i + 0.5f)
+                    val lay = layouts[i]
+                    scale(scale = (fit * 0.85f).coerceAtMost(1f), pivot = Offset(cx, baseCy)) {
+                        drawText(lay, color = lerp(baseText, selText, e), topLeft = Offset(cx - lay.size.width / 2f, baseCy - lay.size.height / 2f))
+                    }
+                }
+                return@Canvas
+            }
+            for (i in (0 until n).sortedBy { emph(it) }) {
+                val e = emph(i)
+                val r = lerpF(baseR, selR, e) * sc
+                val cx = if (n == 1) left + width / 2f else left + slot * (i + 0.5f)
+                val cy = baseCy - e * 4.dp.toPx()
+                val pillRect = Rect(cx - r * 0.78f, cy - r * 0.92f, cx + r * 0.78f, cy + r * 0.92f)
+                val pillRr = min((boxRadius ?: 14f).dp.toPx(), pillRect.width / 2f)
+                if (boxRadius != null) {
+                    path.reset()
+                    path.addRoundRect(RoundRect(pillRect, CornerRadius(pillRr, pillRr)))
+                } else buildWavyPath(shapeSpec, cx, cy, r, path)
+                if (neumorphPanel) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        val lightCol = if (darkPopup) Color(0x884A5366) else Color(0xE8FFFFFF)
+                        drawIntoCanvas { cv ->
+                            val nc = cv.nativeCanvas
+                            val ap = path.asAndroidPath()
+                            nc.save()
+                            nc.clipOutPath(ap)
+                            popupCache.paint.style = AndroidPaint.Style.FILL
+                            popupCache.paint.shader = null
+                            popupCache.paint.color = AndroidColor.BLACK
+                            popupCache.paint.setShadowLayer(8.dp.toPx(), 3.dp.toPx(), 4.dp.toPx(), popupShadowCol.toArgb())
+                            nc.drawPath(ap, popupCache.paint)
+                            popupCache.paint.setShadowLayer(7.dp.toPx(), -2.5.dp.toPx(), -2.5.dp.toPx(), lightCol.toArgb())
+                            nc.drawPath(ap, popupCache.paint)
+                            popupCache.paint.clearShadowLayer()
+                            nc.restore()
+                        }
+                    }
+                    drawPath(path, baseFill)
+                    clipPath(path) {
+                        drawPath(
+                            path,
+                            Brush.linearGradient(
+                                0f to (if (darkPopup) Color(0xFF5C667B).copy(alpha = 0.36f) else Color.White.copy(alpha = 0.85f)),
+                                0.5f to Color.Transparent,
+                                1f to (if (darkPopup) Color(0xFF0E1117).copy(alpha = 0.45f) else Color(0xFF9EA8B8).copy(alpha = 0.35f)),
+                                start = pillRect.topLeft, end = pillRect.bottomRight
+                            ),
+                            style = Stroke(1.4.dp.toPx())
+                        )
+                    }
+                } else if (neonPanel) {
+                    if (popupGlow != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        drawIntoCanvas { cv ->
+                            val nc = cv.nativeCanvas
+                            val ap = path.asAndroidPath()
+                            nc.save()
+                            nc.clipOutPath(ap)
+                            popupCache.paint.style = AndroidPaint.Style.FILL
+                            popupCache.paint.shader = null
+                            popupCache.paint.color = AndroidColor.BLACK
+                            popupCache.paint.setShadowLayer(12.dp.toPx(), 0f, 0f, popupGlow.toArgb())
+                            nc.drawPath(ap, popupCache.paint)
+                            popupCache.paint.clearShadowLayer()
+                            nc.restore()
+                        }
+                    }
+                    drawPath(path, lerp(baseFill, selFill, e))
+                    if (popupBorder != null) drawPath(path, popupBorder, style = Stroke(popupBorderW.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+                } else if (solidPanel) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        drawIntoCanvas { cv ->
+                            val nc = cv.nativeCanvas
+                            val ap = path.asAndroidPath()
+                            nc.save()
+                            nc.clipOutPath(ap)
+                            popupCache.paint.style = AndroidPaint.Style.FILL
+                            popupCache.paint.shader = null
+                            popupCache.paint.color = AndroidColor.BLACK
+                            popupCache.paint.setShadowLayer(
+                                7.dp.toPx(), 0f, 2.5.dp.toPx(),
+                                Color.Black.copy(alpha = if (darkPopup) 0.55f else 0.16f).toArgb()
+                            )
+                            nc.drawPath(ap, popupCache.paint)
+                            popupCache.paint.clearShadowLayer()
+                            nc.restore()
+                        }
+                    }
+                    drawPath(path, baseFill)
+                    if (popupBorder != null) drawPath(path, popupBorder, style = Stroke(popupBorderW.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+                } else if (!glass) {
+                    drawPath(path, palette.background, style = Stroke(ring * 2f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                    if (boxRadius != null) {
+                        // мягкая тень под прямоугольной подсказкой
+                        translate(top = 1.5.dp.toPx()) { drawPath(path, Color.Black.copy(alpha = 0.18f)) }
+                    }
+                    drawPath(path, lerp(baseFill, selFill, e))
+                    if (popupBorder != null) drawPath(path, popupBorder, style = Stroke(popupBorderW.dp.toPx()))
+                } else {
+                    drawPath(path, lerp(baseFill, selFill, e))
+                    drawGlassInnerTopShadow(popupCache, pillRect, pillRr, 0.55f, darkPopup, path)
+                    drawGlassRim(popupCache, pillRect, 0.30f, darkPopup, path)
+                }
+                val lay = layouts[i]
+                scale(scale = r / selR, pivot = Offset(cx, cy)) {
+                    drawText(
+                        lay,
+                        color = if ((neumorphPanel || solidPanel) && n == 1) baseText else lerp(baseText, selText, e),
+                        topLeft = Offset(cx - lay.size.width / 2f, cy - lay.size.height / 2f)
+                    )
+                }
             }
         }
     }

@@ -14,7 +14,7 @@ Highly customizable and extensible with plugins and JavaScript mods.
 
 ## Download
 
-Get the latest APK from [Releases](https://github.com/kotlalipopus/Expressive-Keyboard/releases/latest).
+Get the latest APK from [Releases](https://github.com/manula-sameera/Expressive-Keyboard/releases/latest).
 
 Requires Android 8.0 or newer.
 
@@ -36,7 +36,7 @@ Requires Android 8.0 or newer.
 
 ## Installation
 
-1. Download and install the APK from [Releases](https://github.com/kotlalipopus/Expressive-Keyboard/releases/latest).
+1. Download and install the APK from [Releases](https://github.com/manula-sameera/Expressive-Keyboard/releases/latest).
 2. Open the app and enable the keyboard in system settings.
 3. Select Expressive Keyboard as your input method.
 
@@ -62,13 +62,33 @@ You need Android Studio (or JDK 17 and Android SDK 35). The Expressive APIs come
 `material3:1.5.0-alpha13`, the newest version that still builds with compileSdk 35 and AGP 8.7.
 
 ```bash
-git clone https://github.com/kotlalipopus/Expressive-Keyboard.git
+git clone https://github.com/manula-sameera/Expressive-Keyboard.git
 cd Expressive-Keyboard
 ./gradlew assembleDebug
 ```
 
 Install Android NDK (Side by side) version `28.2.13676358` from the Android Studio SDK Manager to build QuickJS.
 The APK will be in `app/build/outputs/apk/debug/`.
+
+### Publishing a release
+
+The **Release** workflow (`.github/workflows/release.yml`) builds a signed APK and attaches it to a GitHub Release;
+the in-app update check reads those releases. It needs the repository secrets `KEYSTORE_BASE64`
+(`base64 -w0 release.jks`), `KEYSTORE_PASSWORD`, `KEY_ALIAS` and `KEY_PASSWORD`.
+
+1. Bump `versionCode` and `versionName` in `app/build.gradle.kts` and push.
+2. Open **Actions → Build APK → Run workflow**, pick the branch, keep **Publish a release** ticked and run it.
+   The release is tagged `v<versionName>` on that commit. (Running **Actions → Release** by hand, or pushing a
+   tag such as `v11.5.0`, does the same.)
+
+A version that is already released is refused: bump the version first. Untick **Publish a release** to only
+build an APK artifact; pushes to `main` and pull requests also just build artifacts.
+
+Emoji image styles and the large Russian dictionary (word pairs, triples, rare words) are not inside the APK.
+The build packs them into `app/build/packs/*.zip` (names contain a content hash), the Release workflow uploads
+them to a pre-release named `packs`, and the app downloads a pack when it is needed and checks its SHA-256.
+Theme fonts in `app/src/main/res/font` are subset with `tools/fonts/subset_fonts.sh`; run it again after
+replacing a font.
 
 To enable GIF search, put your own Giphy key into `GIPHY_API_KEY` in
 `app/src/main/java/com/expressive/keyboard/Common.kt`. Without a key, a built-in GIF set is used.

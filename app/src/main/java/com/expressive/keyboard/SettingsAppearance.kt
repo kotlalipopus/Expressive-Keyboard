@@ -160,25 +160,44 @@ internal fun FontPage(settings: KeyboardSettings) {
             val name = withContext(Dispatchers.IO) { importCustomFont(context, uri) }
             if (name != null) {
                 KeyboardPrefs.saveCustomFont(context, name)
+                if (settings.skinPlugin.isNotEmpty()) {
+                    ThemeOptions.set(context, settings, settings.skinPlugin, "font", "app")
+                }
                 Toast.makeText(context, tr("Шрифт «{0}» применён", name), Toast.LENGTH_SHORT).show()
             } else Toast.makeText(context, tr("Нужен корректный файл .ttf или .otf"), Toast.LENGTH_LONG).show()
         }
     }
+    val activeSkin = remember(settings.skinPlugin, PluginRepository.plugins) {
+        PluginRepository.skinPlugin(settings)?.skin
+    }
+    val usingBundledThemeFont = activeSkin?.customFont != null && !settings.fontStyleUser
     SettingsSection("Шрифт") {
         if (settings.skinPlugin.isNotEmpty()) {
             GroupItem {
                 Text(
-                    tr("У темы может быть свой шрифт — выбрать, какой важнее, можно в «Темы» → «Шрифт в этой теме»."),
+                    tr("Выбранный здесь шрифт действует и в темах. При смене темы шрифт подстраивается под новую тему."),
                     Modifier.padding(horizontal = 16.dp, vertical = 10.dp), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant
                 )
             }
         }
         ChoiceItem(
             Icons.Rounded.TextFields, "Начертание",
-            if (settings.fontStyle == "CUSTOM") tr("Свой шрифт: {0}", settings.customFontName) else "Округлый — как на макете",
-            listOf("ROUNDED" to "Округлый", "SYSTEM" to "Системный", "SERIF" to "Serif", "MONOSPACE" to "Mono", "PIXEL" to "Пиксели"),
+            when {
+                usingBundledThemeFont -> tr("Используется встроенный шрифт темы")
+                settings.fontStyle == "CUSTOM" -> tr("Свой шрифт: {0}", settings.customFontName)
+                else -> "Округлый — как на макете"
+            },
+            listOf("ROUNDED" to "Округлый", "SYSTEM" to "Системный", "INTER" to "Inter", "GEIST" to "Geist", "SERIF" to "Serif", "MONOSPACE" to "Mono", "PIXEL" to "Пиксели", "TEKTUR" to "Tektur", "MATRIX" to "Matrix", "MATRIX_SC" to "Matrix SC"),
             settings.fontStyle
-        ) { f -> KeyboardPrefs.edit(context) { putString("font_style", f) } }
+        ) { f ->
+            KeyboardPrefs.edit(context) {
+                putString("font_style", f)
+                putBoolean("font_style_user", true)
+            }
+            if (settings.skinPlugin.isNotEmpty()) {
+                ThemeOptions.set(context, settings, settings.skinPlugin, "font", "app")
+            }
+        }
         SliderItem(
             icon = Icons.Rounded.FormatBold, title = "Толщина букв",
             value = settings.fontWeight.toFloat(), range = 300f..900f, steps = 5,
@@ -312,7 +331,7 @@ internal fun ColorsPage(settings: KeyboardSettings) {
         if (settings.skinPlugin.isNotEmpty()) {
             GroupItem {
                 Text(
-                    tr("У темы свои цвета клавиш — здесь они меняются только там, где тема их не задаёт."),
+                    tr("Ручные цвета перекрывают выбранную тему. При смене темы или нажатии «Вернуть цвета темы» они сбрасываются."),
                     Modifier.padding(horizontal = 16.dp, vertical = 10.dp), style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant
                 )
             }
@@ -412,7 +431,7 @@ internal fun BackgroundPage(settings: KeyboardSettings) {
         ) { v -> KeyboardPrefs.edit(context) { putString("window_blur", v) } }
         if (settings.windowBlur != "OFF") {
             SliderItem(
-                Icons.Rounded.Opacity, "Сила размытия", settings.windowBlurDp, 4f..100f, { "${it.roundToInt()} dp" },
+                Icons.Rounded.Opacity, "Сила размытия", settings.windowBlurDp, 4f..140f, { "${it.roundToInt()} dp" },
                 onCommit = { v -> KeyboardPrefs.edit(context) { putFloat("window_blur_dp", v) } }
             )
         }
@@ -490,6 +509,7 @@ internal fun BackgroundPage(settings: KeyboardSettings) {
             }
         }
     }
+    SeasonalSection(settings)
 
 }
 
@@ -529,7 +549,12 @@ internal fun KeyboardSizePage(settings: KeyboardSettings) {
             icon = Icons.Rounded.RoundedCorner, title = "Скругление клавиш",
             value = settings.cornerRadiusDp, range = 6f..30f,
             format = { "${it.roundToInt()} dp" },
-            onCommit = { v -> KeyboardPrefs.edit(context) { putFloat("corner_radius_dp", v) } }
+            onCommit = { v ->
+                KeyboardPrefs.edit(context) {
+                    putFloat("corner_radius_dp", v)
+                    putBoolean("corner_radius_user", true)
+                }
+            }
         )
         SliderItem(
             icon = Icons.Rounded.SpaceBar, title = "Промежуток между клавишами",
@@ -609,7 +634,7 @@ internal fun KeysPage(settings: KeyboardSettings, onNavigate: (SettingsPage) -> 
             )
         }
         SliderItem(
-            icon = Icons.Rounded.KeyboardReturn, title = "Ширина клавиши ввода",
+            icon = Icons.AutoMirrored.Rounded.KeyboardReturn, title = "Ширина клавиши ввода",
             value = settings.enterWidth, range = 1f..1.8f,
             format = { "${(it * 100).roundToInt()}%" },
             onCommit = { v -> KeyboardPrefs.edit(context) { putFloat("enter_width", v) } }
@@ -624,8 +649,8 @@ internal fun KeysPage(settings: KeyboardSettings, onNavigate: (SettingsPage) -> 
             listOf("VARIANTS" to "Варианты", "SYMBOLS" to "Как в Gboard"), settings.holdMode
         ) { v -> KeyboardPrefs.edit(context) { putString("hold_mode", v) } }
         ToggleItem(
-            Icons.Rounded.ScreenRotation, "Раздельная клавиатура в альбомной",
-            "Повернули телефон — клавиатура делится на две половины по краям, до всех букв легко дотянуться",
+            Icons.Rounded.ScreenRotation, "Раздельная клавиатура на широких экранах",
+            "В альбомной ориентации и на разложенных складных экранах клавиатура делится на две половины по краям",
             settings.landscapeSplit
         ) { KeyboardPrefs.edit(context) { putBoolean("landscape_split", it) } }
         ChoiceItem(
@@ -670,6 +695,11 @@ internal fun KeysPage(settings: KeyboardSettings, onNavigate: (SettingsPage) -> 
         ToggleItem(Icons.Rounded.MoreHoriz, "Запятая и точка на странице ?123", "По бокам пробела. Удержание — другие знаки: ; : ' \" ? ! …", settings.punctuationKeys) {
             KeyboardPrefs.edit(context) { putBoolean("punctuation_keys", it) }
         }
+        ToggleItem(
+            Icons.Rounded.Keyboard, "Возврат к буквам со страницы ?123",
+            "После пробела или апострофа на странице символов возвращаться к буквам",
+            settings.symbolsReturnToKeyboard
+        ) { KeyboardPrefs.edit(context) { putBoolean("symbols_return_keyboard", it) } }
         ToggleItem(Icons.Rounded.EmojiEmotions, "Кнопка эмодзи", null, settings.showEmojiKey) {
             KeyboardPrefs.edit(context) { putBoolean("show_emoji_key", it) }
         }
@@ -707,6 +737,13 @@ internal fun KeysPage(settings: KeyboardSettings, onNavigate: (SettingsPage) -> 
             "Подсказки, микрофон и кнопки над клавиатурой. Если выключить, клавиатура станет ниже",
             settings.showHeader
         ) { KeyboardPrefs.edit(context) { putBoolean("show_header", it) } }
+        AnimatedVisibility(!settings.showHeader) {
+            ToggleItem(
+                Icons.Rounded.RoundedCorner, "Скруглять верхние углы",
+                "Оставлять верхние углы клавиатуры закруглёнными без верхней панели",
+                settings.roundTopWithoutHeader
+            ) { KeyboardPrefs.edit(context) { putBoolean("round_top_without_header", it) } }
+        }
         ToggleItem(Icons.Rounded.Lightbulb, "Строка подсказок", "Если выключить, наверху всегда будут инструменты", settings.showSuggestions) {
             KeyboardPrefs.edit(context) { putBoolean("show_suggestions", it) }
         }
@@ -740,3 +777,69 @@ private fun SpaceSlotItem(icon: ImageVector, title: String, value: String, prefK
 }
 
 // ----------------------------------------------------------------------- ввод
+
+@Composable
+private fun SeasonalSection(settings: KeyboardSettings) {
+    val context = LocalContext.current
+    SettingsSection("Сезонные эффекты") {
+        ToggleItem(
+            Icons.Rounded.AcUnit, "Сезонные эффекты",
+            "Снежинки, фейерверк, кокис, фонари Весака и другие эффекты над клавишами. Выключаются в режиме энергосбережения",
+            settings.seasonalEffects
+        ) { KeyboardPrefs.edit(context) { putBoolean("seasonal_effects", it) } }
+        AnimatedVisibility(settings.seasonalEffects) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                val now = Seasons.forDate(off = settings.seasonalOff)
+                ChoiceItem(
+                    Icons.Rounded.CalendarMonth, "Сезон",
+                    if (settings.seasonalMode != "AUTO") null
+                    else if (now == null) "Сегодня эффект выключен"
+                    else tr("Сегодня: {0}", tr(now.ru)),
+                    listOf("AUTO" to "Автоматически по дате") + Season.entries.map { it.name to it.ru },
+                    settings.seasonalMode
+                ) { v -> KeyboardPrefs.edit(context) { putString("seasonal_mode", v) } }
+                ChoiceItem(
+                    Icons.Rounded.Grain, "Плотность", null,
+                    listOf("LOW" to "Мало", "MEDIUM" to "Средне", "HIGH" to "Много"),
+                    settings.seasonalDensity
+                ) { v -> KeyboardPrefs.edit(context) { putString("seasonal_density", v) } }
+                AnimatedVisibility(settings.seasonalMode == "AUTO") {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            tr("Какие эффекты показывать автоматически"),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp)
+                        )
+                        for (season in Season.entries) {
+                            ToggleItem(seasonIcon(season), season.ru, season.whenRu, season.name !in settings.seasonalOff) { on ->
+                                val off = if (on) settings.seasonalOff - season.name else settings.seasonalOff + season.name
+                                KeyboardPrefs.edit(context) { putString("seasonal_off", off.sorted().joinToString(",")) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun seasonIcon(season: Season) = when (season) {
+    Season.NEW_YEAR -> Icons.Rounded.Celebration
+    Season.INDEPENDENCE -> Icons.Rounded.Flag
+    Season.AVURUDU_FOOD -> Icons.Rounded.Cookie
+    Season.DEEPAVALI -> Icons.Rounded.LocalFireDepartment
+    Season.EID -> Icons.Rounded.Nightlight
+    Season.POYA -> Icons.Rounded.Brightness2
+    Season.PONGAL -> Icons.Rounded.WbSunny
+    Season.HEARTS -> Icons.Rounded.Favorite
+    Season.NIL_MANEL -> Icons.Rounded.Spa
+    Season.AVURUDU -> Icons.Rounded.LocalFlorist
+    Season.VESAK -> Icons.Rounded.Lightbulb
+    Season.MONSOON -> Icons.Rounded.WaterDrop
+    Season.PERAHERA -> Icons.Rounded.Pets
+    Season.KITES -> Icons.Rounded.Air
+    Season.FIREFLIES -> Icons.Rounded.AutoAwesome
+    Season.BUBBLES -> Icons.Rounded.BubbleChart
+    Season.CHRISTMAS -> Icons.Rounded.AcUnit
+}

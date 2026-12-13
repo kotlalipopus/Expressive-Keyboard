@@ -1,0 +1,49 @@
+name: Publish packs
+
+# Uploads the download-on-demand packs (emoji styles, Russian dictionary, AI models and ONNX Runtime engine)
+# to the "packs" release without publishing an app release. Pack file names contain a content hash,
+# so uploading from any branch never breaks installed versions. Runs by hand, or on a push that changes
+# what goes into a pack.
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/packs.yml"
+      - "app/src/main/assets/ml/rubert_*"
+      - "app/src/main/assets/ml/sinhala_*"
+      - "app/build.gradle.kts"
+      - "app/src/main/assets/dict/ru_bi.txt"
+      - "app/src/main/assets/dict/ru_tri.txt"
+      - "app/src/main/assets/dict/ru_more.txt"
+      - "app/src/main/assets/emoji/*/**"
+
+permissions:
+  contents: write
+
+jobs:
+  packs:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Android setup
+        uses: ./.github/actions/android-setup
+
+      - name: Build packs
+        run: ./gradlew packAssets --stacktrace
+        env:
+          CI: "true"
+
+      - name: Upload packs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ls -la app/build/packs
+          if ! gh release view packs --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release create packs --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "Download packs" --prerelease --latest=false \
+              --notes "Emoji styles and dictionaries that Expressive Keyboard downloads on demand. Not an app release."
+          fi
+          gh release upload packs app/build/packs/*.zip --clobber --repo "$GITHUB_REPOSITORY"

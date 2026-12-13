@@ -6,6 +6,8 @@ buildscript {
     dependencies {
         // R8 из AGP 8.7.3 портит огромный конструктор KeyboardSettings (VerifyError на телефоне) — берём свежий
         classpath("com.android.tools:r8:8.9.35")
+        // сжатие больших словарей в XZ при сборке (app/build.gradle.kts, XzAssets)
+        classpath("org.tukaani:xz:1.10")
     }
 }
 

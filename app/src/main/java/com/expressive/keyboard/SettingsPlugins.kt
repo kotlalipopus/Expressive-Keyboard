@@ -157,6 +157,20 @@ internal fun PluginsPage() {
     var previewUrl by remember { mutableStateOf("") }
     var checkingLinks by remember { mutableStateOf(false) }
     var linkRevision by remember { mutableIntStateOf(0) }
+    // Updates found by one check, offered one after another: source URL to (json, plugin).
+    var updateQueue by remember { mutableStateOf<List<Pair<String, Pair<String, KeyboardPlugin>>>>(emptyList()) }
+    var updateTotal by remember { mutableIntStateOf(0) }
+
+    fun nextUpdate() {
+        val next = updateQueue.firstOrNull()
+        if (next == null) {
+            updateTotal = 0
+            return
+        }
+        updateQueue = updateQueue.drop(1)
+        previewUrl = next.first
+        linkPreview = next.second
+    }
 
     fun onImported(r: Result<KeyboardPlugin>) {
         r.onSuccess { p ->
@@ -214,17 +228,19 @@ internal fun PluginsPage() {
                         checkingLinks = true
                         var failed = false
                         try {
-                            val update = withContext(Dispatchers.IO) {
-                                linked.firstNotNullOfOrNull { (installed, source) ->
+                            val updates = withContext(Dispatchers.IO) {
+                                linked.mapNotNull { (installed, source) ->
                                     runCatching { PluginRepository.previewLink(source) }.onFailure { failed = true }
                                         .getOrNull()?.takeIf { (_, plugin) ->
                                             plugin.id == installed.id && PluginLink.newer(plugin.version, installed.version)
                                         }?.let { source to it }
                                 }
                             }
-                            if (update != null) {
-                                previewUrl = update.first
-                                linkPreview = update.second
+                            if (updates.isNotEmpty()) {
+                                if (failed) Toast.makeText(context, tr("Не удалось проверить все обновления"), Toast.LENGTH_SHORT).show()
+                                updateTotal = updates.size
+                                updateQueue = updates
+                                nextUpdate()
                             } else {
                                 Toast.makeText(context, tr(if (failed) "Не удалось проверить все обновления" else "Обновлений плагинов нет"), Toast.LENGTH_SHORT).show()
                             }
@@ -295,6 +311,8 @@ internal fun PluginsPage() {
                         val result = withContext(Dispatchers.IO) { runCatching { PluginRepository.previewLink(requested) } }
                         result.onSuccess {
                             linkDialog = false
+                            updateQueue = emptyList()
+                            updateTotal = 0
                             previewUrl = requested
                             linkPreview = it
                         }.onFailure { linkError = true }
@@ -308,8 +326,11 @@ internal fun PluginsPage() {
     )
     linkPreview?.let { (json, plugin) ->
         AlertDialog(
-            onDismissRequest = { linkPreview = null },
-            title = { Text(tr("Установить «{0}»?", plugin.name)) },
+            onDismissRequest = { linkPreview = null; nextUpdate() },
+            title = {
+                val step = updateTotal - updateQueue.size
+                Text(tr("Установить «{0}»?", plugin.name) + if (updateTotal > 1) " ($step/$updateTotal)" else "")
+            },
             text = { Text(listOf(plugin.id, plugin.version, plugin.author, plugin.permissions.joinToString(", "))
                 .filter(String::isNotBlank).joinToString("\n")) },
             confirmButton = { Button(onClick = {
@@ -321,9 +342,11 @@ internal fun PluginsPage() {
                     }
                     if (installed.isSuccess) linkRevision++
                     onImported(installed)
+                    // A plugin with permissions asks about them first; the next update follows that dialog.
+                    if (pendingNetwork == null) nextUpdate()
                 }
             }) { Text(tr("Установить")) } },
-            dismissButton = { TextButton(onClick = { linkPreview = null }) { Text(tr("Отмена")) } }
+            dismissButton = { TextButton(onClick = { linkPreview = null; nextUpdate() }) { Text(tr("Отмена")) } }
         )
     }
 
@@ -344,7 +367,7 @@ internal fun PluginsPage() {
     }
     pendingNetwork?.let { p ->
         AlertDialog(
-            onDismissRequest = { pendingNetwork = null },
+            onDismissRequest = { pendingNetwork = null; nextUpdate() },
             icon = { Icon(Icons.Rounded.Security, null) },
             title = { Text(tr("Разрешения плагина")) },
             text = {
@@ -366,11 +389,12 @@ internal fun PluginsPage() {
                     }.joinToString("\n") + "\n\n" + tr("Устанавливайте моды только из источников, которым доверяете. Оставить плагин включённым?")
                 )
             },
-            confirmButton = { Button(onClick = { pendingNetwork = null }) { Text(tr("Оставить")) } },
+            confirmButton = { Button(onClick = { pendingNetwork = null; nextUpdate() }) { Text(tr("Оставить")) } },
             dismissButton = {
                 TextButton(onClick = {
                     PluginRepository.setEnabled(context, p.id, false)
                     pendingNetwork = null
+                    nextUpdate()
                 }) { Text(tr("Выключить")) }
             }
         )

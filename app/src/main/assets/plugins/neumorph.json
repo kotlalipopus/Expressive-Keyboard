@@ -1,109 +1,282 @@
 {
   "id": "builtin.neumorph",
   "name": "Неоморфизм",
-  "version": "4.0",
+  "version": "5.0",
   "author": "Expressive Keyboard",
-  "description": "Мягкие скульптурные клавиши с деликатным светом, бархатными тенями и тактильным вдавливанием. Светлый и тёмный вариант.",
+  "description": "Настоящий Soft UI по гайдлайнам: единый матовый материал, двойной свет 135°, честное вдавливание с внутренними тенями, углублённая строка подсказок и высокий контраст WCAG.",
   "icon": "☁️",
   "skin": {
     "keyboard": {
-      "background": {
-        "colors": ["#EEF2F8", "#E4EAF3"],
-        "angle": 160
-      },
-      "corner": 28
+      "background": "#E4E7EC",
+      "trail": "#4A5CE0",
+      "corner": 26
     },
     "colors": {
-      "background": "#E9EEF6", "key": "#EEF2F8", "keyText": "#2D3548",
-      "func": "#E2E8F2", "funcText": "#5B6682", "accent": "#5B6EF5", "accentText": "#FFFFFF"
+      "background": "#E4E7EC",
+      "key": "#E4E7EC",
+      "keyText": "#1F2636",
+      "func": "#DCE0E6",
+      "funcText": "#3A4458",
+      "accent": "#4A5CE0",
+      "accentText": "#FFFFFF"
     },
     "keys": {
       "*": {
         "material": "neumorph",
-        "background": { "colors": ["#F7F9FD", "#E2E8F2"], "angle": 135 },
-        "pressedBackground": { "colors": ["#DCE3EE", "#EEF2F8"], "angle": 135 },
-        "border": "#B3FFFFFF",
-        "borderWidth": 0.8,
-        "shadow": 7,
-        "shadowY": 3.5,
-        "shadowColor": "#66A3B2C8",
+        "background": {
+          "colors": [
+            "#E7E9EE",
+            "#E0E3E9"
+          ],
+          "angle": 135
+        },
+        "pressedBackground": {
+          "colors": [
+            "#DCE0E6",
+            "#E6E8ED"
+          ],
+          "angle": 135
+        },
+        "text": "#1F2636",
+        "pressedText": "#3C4ED4",
+        "shadow": 5.0,
+        "shadowY": 2.4,
+        "shadowColor": "#8FB2B9C5",
         "press": "sink",
-        "radius": 15,
-        "pressedRadius": 15,
-        "inset": 2.5,
+        "radius": 13,
+        "pressedRadius": 13,
+        "inset": 2.0,
         "hideHint": true
       },
       "func": {
-        "background": { "colors": ["#E8EEF7", "#D9E1EE"], "angle": 135 },
-        "pressedBackground": { "colors": ["#D2DBE9", "#E5ECF6"], "angle": 135 },
-        "border": "#80FFFFFF",
-        "text": "#5B6682"
+        "background": {
+          "colors": [
+            "#DFE2E8",
+            "#D8DCE3"
+          ],
+          "angle": 135
+        },
+        "pressedBackground": {
+          "colors": [
+            "#D4D8E0",
+            "#DFE2E8"
+          ],
+          "angle": 135
+        },
+        "text": "#3A4458",
+        "pressedText": "#3C4ED4",
+        "shadow": 4.0,
+        "shadowY": 2.0,
+        "shadowColor": "#82B2B9C5"
       },
-      "shift": { "text": "#5B6EF5" },
+      "space": {
+        "background": {
+          "colors": [
+            "#E6E8ED",
+            "#E0E3E9"
+          ],
+          "angle": 135
+        },
+        "text": "#485368",
+        "shadow": 4.8,
+        "shadowY": 2.2
+      },
       "enter": {
         "material": "neumorph",
-        "background": { "colors": ["#7D90FF", "#5265EC"], "angle": 135 },
-        "pressedBackground": "#4759DC",
-        "border": "#4DFFFFFF",
-        "borderWidth": 0.8,
+        "background": {
+          "colors": [
+            "#5668EC",
+            "#4456D8"
+          ],
+          "angle": 135
+        },
+        "pressedBackground": {
+          "colors": [
+            "#3B4DC8",
+            "#4D5FE0"
+          ],
+          "angle": 135
+        },
         "text": "#FFFFFF",
-        "shadow": 8,
-        "shadowY": 4,
-        "shadowColor": "#735265EC"
+        "pressedText": "#FFFFFF",
+        "shadow": 5.5,
+        "shadowY": 2.6,
+        "shadowColor": "#733F51C6"
       }
     },
-    "popup": { "radius": 16, "background": "#F4F7FC", "text": "#2D3548", "pressedBackground": "#5B6EF5", "pressedText": "#FFFFFF" },
-    "chips": { "material": "none", "text": "#2D3548" },
+    "popup": {
+      "material": "neumorph",
+      "radius": 16,
+      "background": "#E7E9EE",
+      "shadowColor": "#99AEB6C4",
+      "text": "#1F2636",
+      "pressedBackground": "#4A5CE0",
+      "pressedText": "#FFFFFF",
+      "fontWeight": 600
+    },
+    "chips": {
+      "material": "neumorph",
+      "background": "#DFE2E8",
+      "shadowColor": "#85B2B9C5",
+      "text": "#2B3447",
+      "pressedText": "#3C4ED4"
+    },
     "buttons": {
       "material": "neumorph",
-      "background": { "colors": ["#F5F8FC", "#E1E7F1"], "angle": 135 },
-      "border": "#A6FFFFFF", "borderWidth": 0.8,
-      "shadow": 6, "shadowY": 3, "shadowColor": "#66A3B2C8", "text": "#5B6682"
+      "background": {
+        "colors": [
+          "#E7E9EE",
+          "#E0E3E9"
+        ],
+        "angle": 135
+      },
+      "pressedBackground": {
+        "colors": [
+          "#DCE0E6",
+          "#E6E8ED"
+        ],
+        "angle": 135
+      },
+      "shadow": 4.6,
+      "shadowY": 2.2,
+      "shadowColor": "#8FB2B9C5",
+      "text": "#3A4458",
+      "pressedText": "#3C4ED4"
     },
     "panel": {
       "material": "neumorph",
-      "background": "#E9EEF6",
-      "shadow": 9, "shadowY": 4, "shadowColor": "#66A3B2C8",
-      "radius": 24, "inset": 4
+      "background": "#E4E7EC",
+      "shadow": 7.0,
+      "shadowY": 3.2,
+      "shadowColor": "#8AB2B9C5",
+      "radius": 22,
+      "inset": 4
     },
     "dark": {
       "keyboard": {
-        "background": {
-          "colors": ["#1E222B", "#181B23"],
-          "angle": 160
-        }
+        "background": "#2B303A",
+        "trail": "#7C8EFF"
       },
       "colors": {
-        "background": "#1C2029", "key": "#232833", "keyText": "#E6EBF5",
-        "func": "#1E232D", "funcText": "#9BA5BC", "accent": "#7689FF", "accentText": "#FFFFFF"
+        "background": "#2B303A",
+        "key": "#2B303A",
+        "keyText": "#EEF2F8",
+        "func": "#252A33",
+        "funcText": "#B8C2D4",
+        "accent": "#5264E4",
+        "accentText": "#FFFFFF"
       },
       "keys": {
         "*": {
-          "background": { "colors": ["#282E3A", "#1C2029"], "angle": 135 },
-          "pressedBackground": { "colors": ["#171A22", "#242934"], "angle": 135 },
-          "border": "#1AFFFFFF",
-          "borderWidth": 0.8,
-          "shadow": 7,
-          "shadowY": 3.5,
-          "shadowColor": "#E60C0E14"
+          "background": {
+            "colors": [
+              "#2E333E",
+              "#282D37"
+            ],
+            "angle": 135
+          },
+          "pressedBackground": {
+            "colors": [
+              "#242932",
+              "#2D323D"
+            ],
+            "angle": 135
+          },
+          "text": "#EEF2F8",
+          "pressedText": "#96A6FF",
+          "shadow": 5.2,
+          "shadowY": 2.4,
+          "shadowColor": "#D916191F"
         },
         "func": {
-          "background": { "colors": ["#222732", "#181C24"], "angle": 135 },
-          "border": "#12FFFFFF",
-          "text": "#9BA5BC"
+          "background": {
+            "colors": [
+              "#262B34",
+              "#232831"
+            ],
+            "angle": 135
+          },
+          "pressedBackground": {
+            "colors": [
+              "#20242D",
+              "#272C36"
+            ],
+            "angle": 135
+          },
+          "text": "#B8C2D4",
+          "pressedText": "#96A6FF",
+          "shadow": 4.2,
+          "shadowY": 2.0,
+          "shadowColor": "#CC16191F"
         },
-        "shift": { "text": "#7689FF" },
+        "space": {
+          "background": {
+            "colors": [
+              "#2D323D",
+              "#282D37"
+            ],
+            "angle": 135
+          },
+          "text": "#9BA7BD"
+        },
         "enter": {
-          "background": { "colors": ["#8597FF", "#586CF0"], "angle": 135 },
-          "pressedBackground": "#4B5EE2",
-          "border": "#33FFFFFF",
-          "shadowColor": "#80586CF0"
+          "background": {
+            "colors": [
+              "#5E71EF",
+              "#495BD6"
+            ],
+            "angle": 135
+          },
+          "pressedBackground": {
+            "colors": [
+              "#3F50C8",
+              "#5567E4"
+            ],
+            "angle": 135
+          },
+          "text": "#FFFFFF",
+          "pressedText": "#FFFFFF",
+          "shadowColor": "#991A2259"
         }
       },
-      "popup": { "background": "#2A303D", "text": "#EEF2FA", "pressedBackground": "#7689FF" },
-      "chips": { "text": "#E6EBF5" },
-      "buttons": { "background": { "colors": ["#282E3A", "#1C2029"], "angle": 135 }, "border": "#1AFFFFFF", "shadowColor": "#E60C0E14", "text": "#9BA5BC" },
-      "panel": { "background": "#1C2029", "shadowColor": "#D90C0E14" }
+      "popup": {
+        "material": "neumorph",
+        "background": "#2F3540",
+        "shadowColor": "#E012151B",
+        "text": "#EEF2F8",
+        "pressedBackground": "#5264E4",
+        "pressedText": "#FFFFFF"
+      },
+      "chips": {
+        "material": "neumorph",
+        "background": "#252A33",
+        "shadowColor": "#D915181F",
+        "text": "#D5DDEB",
+        "pressedText": "#96A6FF"
+      },
+      "buttons": {
+        "background": {
+          "colors": [
+            "#2E333E",
+            "#282D37"
+          ],
+          "angle": 135
+        },
+        "pressedBackground": {
+          "colors": [
+            "#242932",
+            "#2D323D"
+          ],
+          "angle": 135
+        },
+        "shadowColor": "#D916191F",
+        "text": "#C2CCE0",
+        "pressedText": "#96A6FF"
+      },
+      "panel": {
+        "background": "#2B303A",
+        "shadowColor": "#D916191F"
+      }
     }
   }
 }

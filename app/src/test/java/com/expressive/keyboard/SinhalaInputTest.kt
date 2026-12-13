@@ -47,6 +47,8 @@ class SinhalaInputTest {
             assertEquals("මම වෙ", type("ෙව", visual, start = "මම "))
             // ්‍ය после слога с ෙ: ෙ ක ්‍ය → ක්‍යෙ
             assertEquals("ක්‍යෙ", type("ෙ", "ක", "්‍ය", visual = visual))
+            // ්‍ර (удержание ු) так же: ෙ ක ්‍ර → ක්‍රෙ
+            assertEquals("ක්‍රෙ", type("ෙ", "ක", "්‍ර", visual = visual))
         }
     }
 

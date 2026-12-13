@@ -1,0 +1,103 @@
+name: Release
+
+# Publishes a signed APK as a GitHub release of this repository. The app's update checker
+# (Updater.kt) reads these releases.
+#
+# Three ways to start it:
+#  - run "Build APK" by hand (Actions -> Build APK -> Run workflow) with "Publish a release" ticked;
+#  - run this workflow by hand (Actions -> Release -> Run workflow) on any branch;
+#  - push a tag like v11.5.0.
+# The release is named after versionName in app/build.gradle.kts (tag v<versionName>), and versionCode
+# must be higher than in the previous release. Run on a version that is already released, it stops
+# with an error: bump versionName/versionCode first.
+
+on:
+  push:
+    tags: [ "v*" ]
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Work out the release tag
+        id: version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version=$(sed -n 's/^ *versionName = "\(.*\)"/\1/p' app/build.gradle.kts | head -1)
+          if [ -z "$version" ]; then
+            echo "::error::versionName not found in app/build.gradle.kts"
+            exit 1
+          fi
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            # started by pushing a tag: it must name the same version as the code
+            if [ "${GITHUB_REF_NAME#v}" != "$version" ]; then
+              echo "::error::Tag $GITHUB_REF_NAME does not match versionName $version in app/build.gradle.kts"
+              exit 1
+            fi
+          fi
+          tag="v$version"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "::error::Release $tag already exists. Bump versionName and versionCode in app/build.gradle.kts to publish a new one."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Android setup
+        uses: ./.github/actions/android-setup
+
+      - name: Release signing
+        uses: ./.github/actions/release-signing
+        with:
+          keystore-base64: ${{ secrets.KEYSTORE_BASE64 }}
+          keystore-password: ${{ secrets.KEYSTORE_PASSWORD }}
+          key-alias: ${{ secrets.KEY_ALIAS }}
+          key-password: ${{ secrets.KEY_PASSWORD }}
+
+      - name: Build signed release APK
+        run: ./gradlew assembleRelease --stacktrace
+
+      - name: Check signature and rename APK
+        run: |
+          apksigner=$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          apk=$(ls app/build/outputs/apk/release/*.apk | head -1)
+          "$apksigner" verify --print-certs "$apk"
+          mkdir -p dist
+          # the update checker prefers assets named ExpressiveKeyboard-*.apk and skips names containing "debug"
+          cp "$apk" "dist/ExpressiveKeyboard-${{ steps.version.outputs.version }}.apk"
+
+      # Emoji styles and the large Russian dictionary are not in the APK: the app downloads them from the
+      # "packs" release (Packs.kt). File names contain a content hash, so uploading never breaks older versions.
+      - name: Publish download packs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ls -la app/build/packs
+          if ! gh release view packs --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release create packs --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "Download packs" --prerelease --latest=false \
+              --notes "Emoji styles and dictionaries that Expressive Keyboard downloads on demand. Not an app release."
+          fi
+          gh release upload packs app/build/packs/*.zip --clobber --repo "$GITHUB_REPOSITORY"
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # --target creates the tag on this commit when the run was started by hand (not by a tag push)
+          gh release create "${{ steps.version.outputs.tag }}" dist/*.apk \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "${{ steps.version.outputs.tag }}" \
+            --generate-notes \
+            --latest

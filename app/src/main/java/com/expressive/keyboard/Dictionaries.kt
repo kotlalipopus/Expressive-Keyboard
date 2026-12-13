@@ -332,43 +332,178 @@ class RareWords private constructor(
 }
 
 /**
+ * Текстовые файлы из assets. Большие словари лежат в APK сжатыми XZ («<путь>.xz», см. xzAssets в
+ * app/build.gradle.kts) — так APK меньше на ~3 МБ; если .xz нет (тесты, старая сборка), читается сам .txt.
+ */
+object AssetText {
+    fun open(context: Context, path: String): java.io.BufferedReader {
+        val am = context.assets
+        // скачанный набор (Packs) главнее того, что в APK
+        Packs.file(context, "$path.xz")?.let { f ->
+            return java.io.BufferedReader(java.io.InputStreamReader(org.tukaani.xz.XZInputStream(f.inputStream().buffered(1 shl 16)), Charsets.UTF_8), 1 shl 16)
+        }
+        val input = try {
+            org.tukaani.xz.XZInputStream(am.open("$path.xz", android.content.res.AssetManager.ACCESS_STREAMING).buffered(1 shl 16))
+        } catch (e: java.io.FileNotFoundException) {
+            am.open(path, android.content.res.AssetManager.ACCESS_STREAMING)
+        }
+        return java.io.BufferedReader(java.io.InputStreamReader(input, Charsets.UTF_8), 1 shl 16)
+    }
+}
+
+/**
  * Пары слов из Google Books Ngrams (dict/<code>_bi.txt): что идёт за предыдущим словом и насколько вероятно.
  * Хранится массивами, а не картой строк: 200 000 пар занимают единицы мегабайт памяти.
  * Строка файла: «слово следующее/вес следующее/вес …», вес = round(-2·ln P), варианты по убыванию вероятности.
  */
-class BigramModel(lines: List<String>) {
-    private val vocab: Array<String>
-    private val starts: IntArray
-    private val prevs: IntArray
-    private val nexts: IntArray
-    private val weights: ByteArray
+class BigramModel private constructor(
+    private val vocab: Array<String>,
+    private val starts: IntArray,
+    private val prevs: IntArray,
+    private val nexts: IntArray,
+    private val weights: ByteArray,
+) {
+    constructor(lines: List<String>) : this(Builder().apply { lines.forEach { add(it) } })
 
-    init {
-        val all = java.util.TreeSet<String>()
-        val rows = lines.mapNotNull { l -> l.split(' ').takeIf { it.size >= 2 } }
-        for (r in rows) {
-            all += r[0]
-            for (i in 1 until r.size) all += r[i].substringBefore('/')
-        }
-        vocab = all.toTypedArray()
-        val sorted = rows.sortedBy { it[0] }
-        val total = sorted.sumOf { it.size - 1 }
-        prevs = IntArray(sorted.size)
-        starts = IntArray(sorted.size + 1)
-        nexts = IntArray(total)
-        weights = ByteArray(total)
-        var k = 0
-        sorted.forEachIndexed { n, r ->
-            prevs[n] = java.util.Arrays.binarySearch(vocab, r[0])
-            starts[n] = k
-            for (i in 1 until r.size) {
-                val cut = r[i].lastIndexOf('/')
-                nexts[k] = java.util.Arrays.binarySearch(vocab, r[i].substring(0, cut))
-                weights[k] = (r[i].substring(cut + 1).toIntOrNull() ?: 40).toByte()
-                k++
+    private constructor(b: Builder) : this(b.vocab(), b.starts, b.prevs, b.nexts, b.weights)
+
+    /**
+     * Разбор строк по одной, без split: слова сразу превращаются в номера. Раньше весь файл читался в список строк
+     * и каждая резалась на подстроки — для русских пар это сотни мегабайт мусора и долгие паузы сборщика.
+     */
+    private class Builder {
+        private val ids = HashMap<String, Int>(1 shl 16)
+        private val words = ArrayList<String>(1 shl 16)
+        private var rowPrev = IntArray(1024)
+        private var rowStart = IntArray(1025)
+        private var rows = 0
+        private var next = IntArray(1 shl 14)
+        private var weight = ByteArray(1 shl 14)
+        private var total = 0
+        lateinit var starts: IntArray
+        lateinit var prevs: IntArray
+        lateinit var nexts: IntArray
+        lateinit var weights: ByteArray
+        private var sortedWords: Array<String>? = null
+
+        private fun id(w: String): Int = ids.getOrPut(w) { words.add(w); words.size - 1 }
+
+        /** Строка «слово следующее/вес следующее/вес …»; join — склеить первые два слова через «|» (тройки). */
+        fun add(line: String, join: Boolean = false) {
+            var head = line.indexOf(' ')
+            if (head <= 0) return
+            if (join) {
+                val second = line.indexOf(' ', head + 1)
+                if (second < 0) return
+                head = second
             }
+            if (head + 1 >= line.length) return
+            val prevWord = if (join) line.substring(0, line.indexOf(' ')) + "|" + line.substring(line.indexOf(' ') + 1, head)
+                else line.substring(0, head)
+            if (rows + 1 >= rowPrev.size) {
+                rowPrev = rowPrev.copyOf(rowPrev.size * 2)
+                rowStart = rowStart.copyOf(rowStart.size * 2)
+            }
+            rowPrev[rows] = id(prevWord)
+            rowStart[rows] = total
+            var i = head + 1
+            while (i < line.length) {
+                var end = line.indexOf(' ', i)
+                if (end < 0) end = line.length
+                if (end > i) {
+                    val cut = line.lastIndexOf('/', end - 1).takeIf { it >= i } ?: end
+                    if (total == next.size) {
+                        next = next.copyOf(total * 2)
+                        weight = weight.copyOf(total * 2)
+                    }
+                    next[total] = id(line.substring(i, cut))
+                    weight[total] = (if (cut < end) parseWeight(line, cut + 1, end) else 40).toByte()
+                    total++
+                }
+                i = end + 1
+            }
+            rows++
         }
-        starts[sorted.size] = k
+
+        private fun parseWeight(s: String, from: Int, to: Int): Int {
+            var v = 0
+            for (k in from until to) {
+                val d = s[k] - '0'
+                if (d !in 0..9) return 40
+                v = v * 10 + d
+            }
+            return if (to > from) v else 40
+        }
+
+        /** Словарь по алфавиту, номера слов — в нём; строки — по предыдущему слову (как раньше). */
+        fun vocab(): Array<String> {
+            sortedWords?.let { return it }
+            val order = (0 until words.size).sortedWith { x, y -> words[x].compareTo(words[y]) }
+            val remap = IntArray(words.size)
+            order.forEachIndexed { pos, old -> remap[old] = pos }
+            val sorted = Array(words.size) { words[order[it]] }
+            rowStart[rows] = total
+            val rowOrder = (0 until rows).sortedBy { remap[rowPrev[it]] }
+            prevs = IntArray(rows)
+            starts = IntArray(rows + 1)
+            nexts = IntArray(total)
+            weights = ByteArray(total)
+            var k = 0
+            rowOrder.forEachIndexed { n, r ->
+                prevs[n] = remap[rowPrev[r]]
+                starts[n] = k
+                for (j in rowStart[r] until rowStart[r + 1]) {
+                    nexts[k] = remap[next[j]]
+                    weights[k] = weight[j]
+                    k++
+                }
+            }
+            starts[rows] = k
+            sortedWords = sorted
+            return sorted
+        }
+    }
+
+    /** Двоичный кэш: при следующих запусках модель читается за десятки миллисекунд, без разбора текста. */
+    fun save(file: java.io.File) {
+        java.io.DataOutputStream(file.outputStream().buffered(1 shl 16)).use { o ->
+            o.writeInt(CACHE_VERSION)
+            o.writeInt(vocab.size)
+            for (w in vocab) o.writeUTF(w)
+            o.writeInt(prevs.size)
+            o.writeInt(nexts.size)
+            val b = java.nio.ByteBuffer.allocate((prevs.size + starts.size + nexts.size) * 4)
+            b.asIntBuffer().also { it.put(prevs); it.put(starts); it.put(nexts) }
+            o.write(b.array())
+            o.write(weights)
+        }
+    }
+
+    companion object {
+        private const val CACHE_VERSION = 1
+
+        fun parse(reader: java.io.BufferedReader, trigrams: Boolean = false): BigramModel {
+            val b = Builder()
+            reader.useLines { lines -> lines.forEach { b.add(it, trigrams) } }
+            return BigramModel(b)
+        }
+
+        fun load(file: java.io.File): BigramModel? = runCatching {
+            if (!file.exists()) return null
+            java.io.DataInputStream(file.inputStream().buffered(1 shl 16)).use { i ->
+                if (i.readInt() != CACHE_VERSION) return null
+                val vocab = Array(i.readInt()) { i.readUTF() }
+                val rows = i.readInt()
+                val total = i.readInt()
+                val bytes = ByteArray((rows + rows + 1 + total) * 4).also { i.readFully(it) }
+                val ints = java.nio.ByteBuffer.wrap(bytes).asIntBuffer()
+                val prevs = IntArray(rows).also { ints.get(it) }
+                val starts = IntArray(rows + 1).also { ints.get(it) }
+                val nexts = IntArray(total).also { ints.get(it) }
+                val weights = ByteArray(total).also { i.readFully(it) }
+                BigramModel(vocab, starts, prevs, nexts, weights)
+            }
+        }.getOrNull()
     }
 
     private fun row(prev: String): Int {
@@ -396,6 +531,61 @@ class BigramModel(lines: List<String>) {
     }
 }
 
+/** Сворачивает диакритику в базовую букву (румынские ă â î ș/ş ț/ţ, латиница, ё→е; кириллические й/ї не трогает). */
+internal fun foldChar(c: Char): Char = when (c) {
+    'ё' -> 'е'
+    'ă', 'â', 'á', 'à', 'ä', 'ã', 'å', 'ā', 'ą' -> 'a'
+    'ć', 'č', 'ç', 'ĉ', 'ċ' -> 'c'
+    'ď', 'đ' -> 'd'
+    'é', 'è', 'ê', 'ë', 'ě', 'ę', 'ē', 'ė' -> 'e'
+    'ğ', 'ĝ', 'ģ', 'ġ' -> 'g'
+    'î', 'í', 'ì', 'ï', 'ī', 'į', 'ı' -> 'i'
+    'ĺ', 'ľ', 'ļ', 'ł' -> 'l'
+    'ń', 'ň', 'ñ', 'ņ' -> 'n'
+    'ó', 'ò', 'ô', 'ö', 'õ', 'ő', 'ō', 'ø' -> 'o'
+    'ŕ', 'ř', 'ŗ' -> 'r'
+    'ș', 'ş', 'ś', 'š', 'ŝ' -> 's'
+    'ț', 'ţ', 'ť' -> 't'
+    'ú', 'ù', 'û', 'ü', 'ů', 'ű', 'ū', 'ų', 'ŭ' -> 'u'
+    'ý', 'ÿ', 'ŷ' -> 'y'
+    'ź', 'ż', 'ž' -> 'z'
+    else -> when {
+        c.code < 0xC0 -> c
+        c in '\u0400'..'\u04FF' -> c
+        else -> {
+            val d = java.text.Normalizer.normalize(c.toString(), java.text.Normalizer.Form.NFD)
+            // сворачиваем только надстрочные знаки (é → e + ◌́); составные огласовки (сингальская ො = ෙ + ා) — это другие буквы
+            if (d.length > 1 && d.drop(1).all { Character.getType(it) == Character.NON_SPACING_MARK.toInt() }) d[0] else c
+        }
+    }
+}
+
+internal fun foldWord(s: String): String {
+    var sb: StringBuilder? = null
+    for (i in s.indices) {
+        val c = s[i]
+        val f = foldChar(c)
+        if (f != c) {
+            if (sb == null) sb = StringBuilder(s.length).apply { append(s, 0, i) }
+            sb.append(f)
+        } else sb?.append(c)
+    }
+    return sb?.toString() ?: s
+}
+
+/** Проверяет, подходит ли [candidate] под [typed]: явно введённая диакритика должна совпасть точно, обычная буква — с любой диакритикой. */
+internal fun matchesTypedPrefix(candidate: String, typed: String): Boolean {
+    if (candidate.length < typed.length) return false
+    for (i in typed.indices) {
+        val tc = typed[i]
+        val cc = candidate[i]
+        if (tc == cc) continue
+        if (foldChar(tc) != tc) return false
+        if (foldChar(cc) != tc) return false
+    }
+    return true
+}
+
 /** Словарь одного языка: слова по убыванию частоты, редкие формы и частые ошибки написания. */
 class LangDict(words: List<String>, rare: RareWords? = null, typos: Map<String, String> = emptyMap()) {
     /** Дочитываются после частых слов: подсказки работают сразу, не дожидаясь их. */
@@ -412,6 +602,54 @@ class LangDict(words: List<String>, rare: RareWords? = null, typos: Map<String, 
     val rank: HashMap<String, Int> = HashMap<String, Int>(words.size * 2).also { m -> words.forEachIndexed { i, w -> m.putIfAbsent(w, i) } }
     /** По алфавиту — для поиска продолжений по префиксу. */
     val sorted: Array<String> = this.words.copyOf().also { it.sort() }
+    /** Индексы слов с диакритикой по их свёрнутой (без диакритики) форме — для подсказок вроде sa→să, stii→știi. */
+    private val foldedVariants: HashMap<String, IntArray>
+    private val foldedKeys: Array<String>
+    private val foldedIdx: IntArray
+
+    init {
+        val varMap = HashMap<String, ArrayList<Int>>()
+        val pairs = ArrayList<Pair<String, Int>>()
+        for (i in this.words.indices) {
+            val w = this.words[i]
+            val f = foldWord(w)
+            if (f != w) {
+                varMap.getOrPut(f) { ArrayList(2) }.add(i)
+                pairs += f to i
+            }
+        }
+        foldedVariants = HashMap<String, IntArray>(varMap.size * 2).also { m ->
+            for ((k, list) in varMap) m[k] = list.toIntArray()
+        }
+        pairs.sortBy { it.first }
+        foldedKeys = Array(pairs.size) { pairs[it].first }
+        foldedIdx = IntArray(pairs.size) { pairs[it].second }
+    }
+
+    /** Индексы слов с диакритикой, которые сворачиваются в [plain] (по убыванию частоты). */
+    fun diacriticMatches(plain: String): IntArray = foldedVariants[plain] ?: EMPTY_INT_ARRAY
+
+    /** Слова с диакритикой, чья свёрнутая форма начинается с [typed] (включая той же длины: sa→să, stii→știi). */
+    fun foldedCompletions(typed: String, limit: Int): List<Pair<String, Int>> {
+        if (foldedKeys.isEmpty() || typed.isEmpty()) return emptyList()
+        val plain = foldWord(typed)
+        var lo = 0
+        var hi = foldedKeys.size
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (foldedKeys[mid] < plain) lo = mid + 1 else hi = mid
+        }
+        val top = ArrayList<Pair<String, Int>>()
+        var i = lo
+        while (i < foldedKeys.size && foldedKeys[i].startsWith(plain)) {
+            val idx = foldedIdx[i]
+            val w = words[idx]
+            if (w != typed && matchesTypedPrefix(w, typed)) top += w to idx
+            i++
+        }
+        top.sortBy { it.second }
+        return if (top.size > limit) top.subList(0, limit) else top
+    }
     /**
      * Индекс опечаток SymSpell («симметричное удаление»): для 40 000 самых частых слов — хэши самого слова и
      * всех его вариантов без одной буквы. Похожие слова находятся парой десятков двоичных поисков вместо
@@ -474,6 +712,7 @@ class LangDict(words: List<String>, rare: RareWords? = null, typos: Map<String, 
     fun rankOf(w: String): Int = rank[w] ?: rare?.rankOf(w) ?: -1
 
     companion object {
+        private val EMPTY_INT_ARRAY = IntArray(0)
         private const val SYMSPELL_WORDS = 40_000
         private const val SYMSPELL_MAX_LEN = 20
 
@@ -508,7 +747,15 @@ object Dictionaries {
 
     fun bundled(context: Context, code: String): Boolean {
         val list = bundledList ?: runCatching { context.assets.list("dict")?.toSet() }.getOrNull().orEmpty().also { bundledList = it }
-        return "$code.txt" in list
+        return "$code.txt" in list || "$code.txt.xz" in list || Packs.file(context, "dict/$code.txt.xz") != null
+    }
+
+    fun forgetBundled() { bundledList = null }
+
+    /** Метка для кэшей: меняется с обновлением приложения и с установкой набора, где лежит файл. */
+    private fun dataStamp(context: Context, name: String): Long {
+        val app = runCatching { context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime }.getOrDefault(0L)
+        return maxOf(app, Packs.file(context, "dict/$name.txt.xz")?.lastModified() ?: 0L)
     }
 
     fun file(context: Context, code: String) = File(File(context.applicationContext.filesDir, DIR), "$code.txt")
@@ -518,29 +765,48 @@ object Dictionaries {
     fun read(context: Context, code: String): List<String>? = runCatching {
         val f = file(context, code)
         when {
+            bundled(context, code) -> {
+                dropDownloaded(context, code)
+                AssetText.open(context, "dict/$code.txt").use { it.readLines() }
+            }
             f.exists() && f.length() > 0 -> f.readLines()
-            bundled(context, code) -> context.assets.open("dict/$code.txt").bufferedReader().use { it.readLines() }
             else -> null
         }
     }.getOrNull()
 
-    /** Встроенные в приложение редкие слова языка (dict/<code>_more.txt) — только для ru и en. */
+    /**
+     * Словарь теперь встроен, а скачанный раньше остался: встроенный главнее. Скачанный сингальский (FrequencyWords)
+     * был без огласовок — с ним подсказок не было после первой же огласовки, — поэтому старые файлы удаляются.
+     */
+    private fun dropDownloaded(context: Context, code: String) {
+        file(context, code).delete()
+        moreFile(context, code).delete()
+        moreMarker(context, code).delete()
+    }
+
+    /** Встроенные в приложение редкие слова языка (dict/<code>_more.txt) — для ru, en и si. */
     fun moreMarker(context: Context, code: String) = File(File(context.applicationContext.filesDir, DIR), "${code}_more.$MORE_VERSION")
 
     fun moreFile(context: Context, code: String) = File(File(context.applicationContext.filesDir, DIR), "${code}_more.txt")
 
+    /** Для румынского приводим устаревшие седиль ş/ţ (U+015F/U+0163) к правильным запятым снизу ș/ț (U+0219/U+021B). */
+    internal fun normalizeWord(code: String, w: String): String =
+        if (code == "ro" && ('ş' in w || 'ţ' in w)) w.replace('ş', 'ș').replace('ţ', 'ț') else w
+
     fun readRare(context: Context, code: String): List<Pair<String, Int>>? = runCatching {
         val own = moreFile(context, code)
-        if (own.exists() && own.length() > 0) RareWords.parse(own.readLines())
+        val raw = if (!bundled(context, code) && own.exists() && own.length() > 0) RareWords.parse(own.readLines())
         else if (!bundled(context, code + "_more")) null
-        else RareWords.parse(context.assets.open("dict/${code}_more.txt").bufferedReader().use { it.readLines() })
+        else RareWords.parse(AssetText.open(context, "dict/${code}_more.txt").use { it.readLines() })
+        if (raw == null || code != "ro") raw
+        else raw.map { (w, r) -> normalizeWord(code, w) to r }.distinctBy { it.first }
     }.getOrNull()
 
     /** Редкие слова: из кэша, а при первом запуске новой версии — из текста, с сохранением в кэш. */
     fun loadRare(context: Context, code: String, firstRank: Int): RareWords? {
         val own = moreFile(context, code)
         val stamp = if (own.exists() && own.length() > 0) own.lastModified()
-            else runCatching { context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime }.getOrDefault(0L)
+            else dataStamp(context, code + "_more")
         val dir = java.io.File(context.cacheDir, "dict").apply { mkdirs() }
         val cache = java.io.File(dir, "$code-$stamp.bin")
         RareWords.load(cache, firstRank)?.let { return it }
@@ -554,31 +820,40 @@ object Dictionaries {
         return rare
     }
 
-    fun readBigrams(context: Context, code: String): BigramModel? = runCatching {
-        if (!bundled(context, code + "_bi")) null
-        else BigramModel(context.assets.open("dict/${code}_bi.txt").bufferedReader().use { it.readLines() })
-    }.getOrNull()
+    fun readBigrams(context: Context, code: String): BigramModel? =
+        cachedModel(context, code + "_bi") { BigramModel.parse(AssetText.open(context, "dict/${code}_bi.txt")) }
 
     /** Тройки: строки «слово слово следующее/вес …» → модель с контекстом «слово|слово». */
-    fun readTrigrams(context: Context, code: String): BigramModel? = runCatching {
-        if (!bundled(context, code + "_tri")) null
-        else BigramModel(context.assets.open("dict/${code}_tri.txt").bufferedReader().use { r ->
-            r.readLines().mapNotNull { l ->
-                val a = l.indexOf(' ')
-                if (a <= 0) null else l.substring(0, a) + "|" + l.substring(a + 1)
+    fun readTrigrams(context: Context, code: String): BigramModel? =
+        cachedModel(context, code + "_tri") { BigramModel.parse(AssetText.open(context, "dict/${code}_tri.txt"), trigrams = true) }
+
+    /** Пары и тройки разбираются из текста один раз на версию приложения, дальше читаются из двоичного кэша. */
+    private fun cachedModel(context: Context, name: String, build: () -> BigramModel): BigramModel? = runCatching {
+        if (!bundled(context, name)) return null
+        val stamp = dataStamp(context, name)
+        val dir = File(context.cacheDir, "dict")
+        val cache = File(dir, "$name-$stamp.bin")
+        BigramModel.load(cache)?.let { return it }
+        build().also { model ->
+            runCatching {
+                dir.mkdirs()
+                dir.listFiles()?.filter { it.name.startsWith("$name-") }?.forEach { it.delete() }
+                val tmp = File(dir, cache.name + ".tmp")
+                model.save(tmp)
+                tmp.renameTo(cache)
             }
-        })
+        }
     }.getOrNull()
 
     fun readNames(context: Context, code: String): Set<String> = runCatching {
         if (!bundled(context, code + "_names")) emptySet()
-        else context.assets.open("dict/${code}_names.txt").bufferedReader().use { r -> r.readLines().filter { it.isNotBlank() }.toHashSet() }
+        else AssetText.open(context, "dict/${code}_names.txt").use { r -> r.readLines().filter { it.isNotBlank() }.toHashSet() }
     }.getOrDefault(emptySet())
 
     /** Частые ошибки написания «ошибка правильно» (dict/<code>_typos.txt). */
     fun readTypos(context: Context, code: String): Map<String, String> = runCatching {
         if (!bundled(context, code + "_typos")) emptyMap()
-        else context.assets.open("dict/${code}_typos.txt").bufferedReader().use { r ->
+        else AssetText.open(context, "dict/${code}_typos.txt").use { r ->
             r.readLines().mapNotNull { l -> l.split(' ').takeIf { it.size == 2 }?.let { it[0] to it[1] } }.toMap()
         }
     }.getOrDefault(emptyMap())
@@ -607,7 +882,7 @@ object Dictionaries {
                             for (line in lines) {
                                 if (out.size >= LIMIT && more.size >= MORE_LIMIT) break
                                 val parts = line.trim().split(' ')
-                                val w = parts[0].lowercase()
+                                val w = normalizeWord(code, parts[0].lowercase())
                                 if (w.isEmpty() || !WORD.matches(w) || w.endsWith("'") || w.endsWith("-") || !seen.add(w)) continue
                                 if (out.size < LIMIT) out += w
                                 else {
@@ -659,6 +934,8 @@ object Dictionaries {
     /** Один раз за запуск: если словаря языка нет — скачать в фоне. */
     fun ensureAsync(context: Context, lang: KeyboardLanguage) {
         val code = lang.dict ?: return
+        // большой русский словарь (пары, тройки, редкие слова) — отдельный скачиваемый набор
+        if (code == "ru" && KeyboardPrefs.current(context).dictAutoDownload) Packs.ensure(context, Packs.RU_DICT)
         if (!tried.add(code)) return
         // словарь, скачанный раньше (50 000 слов без редких форм), обновляем до большого — один раз
         val old = !bundled(context, code) && file(context, code).let { it.exists() && it.length() > 0 } && !moreMarker(context, code).exists()
@@ -883,7 +1160,8 @@ object SystemSpell {
             runCatching { sentences(results) }
         }
 
-        private fun sentences(results: Array<out SentenceSuggestionsInfo>?) {
+        // элементы приходят из системы и на некоторых телефонах бывают null
+        private fun sentences(results: Array<out SentenceSuggestionsInfo?>?) {
             // пустой ответ — тоже ответ, иначе пробел ждал бы его до таймаута
             if (results.isNullOrEmpty()) return deliver(null)
             for (s in results) {

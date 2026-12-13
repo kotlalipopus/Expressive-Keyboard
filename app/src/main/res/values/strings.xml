@@ -3,6 +3,25 @@
     <string name="app_name">Expressive Keyboard</string>
     <string name="ime_name">Expressive Keyboard</string>
     <string name="subtype_en">English (US)</string>
+    <string name="subtype_en_gb">English (UK)</string>
     <string name="subtype_ru">Русский</string>
+    <string name="subtype_uk">Українська</string>
+    <string name="subtype_be">Беларуская</string>
+    <string name="subtype_kk">Қазақ</string>
+    <string name="subtype_de">Deutsch</string>
+    <string name="subtype_fr">Français</string>
+    <string name="subtype_es">Español</string>
+    <string name="subtype_it">Italiano</string>
+    <string name="subtype_pt">Português</string>
+    <string name="subtype_pl">Polski</string>
+    <string name="subtype_tr">Türkçe</string>
+    <string name="subtype_nl">Nederlands</string>
+    <string name="subtype_cs">Čeština</string>
     <string name="subtype_ar_eg">العربية (مصر)</string>
+    <string name="subtype_he">עברית</string>
+    <string name="subtype_id">Bahasa Indonesia</string>
+    <string name="subtype_vi">Tiếng Việt</string>
+    <string name="subtype_ko">한국어</string>
+    <string name="subtype_ja">日本語</string>
+    <string name="subtype_zh">中文</string>
 </resources>

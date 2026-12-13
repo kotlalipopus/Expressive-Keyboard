@@ -5,39 +5,71 @@ on:
     branches: [ "main", "master" ]
   pull_request:
   workflow_dispatch:
+    inputs:
+      release:
+        description: "Publish a release (APK on the Releases page, seen by the in-app update check)"
+        type: boolean
+        default: true
 
 permissions:
   contents: read
 
 jobs:
+  # Run by hand with "Publish a release" ticked: build, sign and publish in the Release workflow
+  release:
+    if: github.event_name == 'workflow_dispatch' && inputs.release
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release.yml
+    secrets: inherit
+
   build:
+    if: github.event_name != 'workflow_dispatch' || !inputs.release
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Android setup
         uses: ./.github/actions/android-setup
 
-      - name: Build Release APK (fast, recommended)
-        continue-on-error: true
+      # Secrets are not passed to pull requests from forks: those build only a debug APK
+      - name: Release signing
+        id: signing
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        uses: ./.github/actions/release-signing
+        with:
+          keystore-base64: ${{ secrets.KEYSTORE_BASE64 }}
+          keystore-password: ${{ secrets.KEYSTORE_PASSWORD }}
+          key-alias: ${{ secrets.KEY_ALIAS }}
+          key-password: ${{ secrets.KEY_PASSWORD }}
+
+      - name: Build signed release APK
+        if: steps.signing.outcome == 'success'
         run: ./gradlew assembleRelease --stacktrace
 
-      - name: Build Debug APK
+      - name: Check release signature
+        if: steps.signing.outcome == 'success'
+        run: |
+          apksigner=$(ls -d "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          "$apksigner" verify --print-certs app/build/outputs/apk/release/*.apk
+
+      - name: Build debug APK
+        if: steps.signing.outcome != 'success'
         run: ./gradlew assembleDebug --stacktrace
 
-      - name: Upload Release APK
-        if: always()
-        uses: actions/upload-artifact@v4
+      - name: Upload release APK
+        if: steps.signing.outcome == 'success'
+        uses: actions/upload-artifact@v6
         with:
           name: ExpressiveKeyboard-release-apk
           path: app/build/outputs/apk/release/*.apk
-          if-no-files-found: warn
+          if-no-files-found: error
 
-      - name: Upload Debug APK
-        if: always()
-        uses: actions/upload-artifact@v4
+      - name: Upload debug APK
+        if: steps.signing.outcome != 'success'
+        uses: actions/upload-artifact@v6
         with:
           name: ExpressiveKeyboard-debug-apk
           path: app/build/outputs/apk/debug/*.apk

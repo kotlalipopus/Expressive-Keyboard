@@ -14,8 +14,8 @@
       "background": "#ECECEF",
       "key": "#FFFFFF",
       "keyText": "#111111",
-      "func": "#DCDCE2",
-      "funcText": "#1A1A1A",
+      "func": "#FFFFFF",
+      "funcText": "#111111",
       "accent": "#3E91FF",
       "accentText": "#FFFFFF"
     },
@@ -28,32 +28,25 @@
         "radius": 9,
         "pressedRadius": 9,
         "press": "none",
-        "fontWeight": 400,
         "fontScale": 1.06,
         "inset": 1,
         "shadow": 1.5,
         "shadowY": 1,
         "shadowColor": "#1F000000"
       },
-      "func": {
-        "background": "#DCDCE2",
-        "pressedBackground": "#C7C8CE",
-        "text": "#1A1A1A"
-      },
       "mode": {
-        "fontWeight": 500,
         "fontScale": 0.95
       },
       "space": {
         "background": "#FFFFFF"
       },
       "enter": {
-        "background": "#DCDCE2",
-        "pressedBackground": "#C7C8CE",
-        "text": "#1A1A1A"
+        "background": "#3E91FF",
+        "pressedBackground": "#2F7BE6",
+        "text": "#FFFFFF"
       },
       "shift": {
-        "text": "#1A1A1A"
+        "text": "#111111"
       }
     },
     "popup": {
@@ -80,8 +73,8 @@
         "background": "#101012",
         "key": "#2B2B2E",
         "keyText": "#F2F2F2",
-        "func": "#202022",
-        "funcText": "#E6E6E6",
+        "func": "#2B2B2E",
+        "funcText": "#F2F2F2",
         "accent": "#3E91FF",
         "accentText": "#FFFFFF"
       },
@@ -92,21 +85,16 @@
           "text": "#F2F2F2",
           "shadowColor": "#66000000"
         },
-        "func": {
-          "background": "#202022",
-          "pressedBackground": "#3A3A3E",
-          "text": "#E6E6E6"
-        },
         "space": {
           "background": "#2B2B2E"
         },
         "enter": {
-          "background": "#202022",
-          "pressedBackground": "#3A3A3E",
-          "text": "#E6E6E6"
+          "background": "#3E91FF",
+          "pressedBackground": "#2F7BE6",
+          "text": "#FFFFFF"
         },
         "shift": {
-          "text": "#E6E6E6"
+          "text": "#F2F2F2"
         }
       },
       "popup": {
@@ -128,21 +116,21 @@
         "id": "blueEnter",
         "title": "Синий Enter",
         "type": "toggle",
-        "default": false,
-        "on": {
+        "default": true,
+        "off": {
           "keys": {
             "enter": {
-              "background": "#3E91FF",
-              "pressedBackground": "#2F7BE6",
-              "text": "#FFFFFF"
+              "background": "#FFFFFF",
+              "pressedBackground": "#D5D6DB",
+              "text": "#111111"
             }
           },
           "dark": {
             "keys": {
               "enter": {
-                "background": "#3E91FF",
-                "pressedBackground": "#2F7BE6",
-                "text": "#FFFFFF"
+                "background": "#2B2B2E",
+                "pressedBackground": "#46464B",
+                "text": "#F2F2F2"
               }
             }
           }

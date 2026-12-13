@@ -1,0 +1,176 @@
+{
+  "id": "builtin.oxygenos",
+  "name": "OxygenOS · OnePlus",
+  "version": "1.0",
+  "author": "Expressive Keyboard",
+  "description": "В духе OnePlus OxygenOS: графитовые клавиши на почти чёрном фоне, фирменный красный Enter и светлый вариант с белыми клавишами. Строгое скругление, без лишних эффектов.",
+  "icon": "🔴",
+  "skin": {
+    "keyboard": {
+      "background": "#F2F2F2",
+      "trail": "#EB0029",
+      "corner": 20,
+      "font": "sans"
+    },
+    "colors": {
+      "background": "#F2F2F2",
+      "key": "#FFFFFF",
+      "keyText": "#141414",
+      "func": "#E1E1E1",
+      "funcText": "#141414",
+      "accent": "#EB0029",
+      "accentText": "#FFFFFF"
+    },
+    "keys": {
+      "*": {
+        "material": "solid",
+        "background": "#FFFFFF",
+        "pressedBackground": "#E4E4E4",
+        "text": "#141414",
+        "radius": 9,
+        "pressedRadius": 9,
+        "press": "none",
+        "inset": 1,
+        "shadow": 0.8,
+        "shadowY": 1,
+        "shadowColor": "#1A000000",
+        "fontScale": 1.05,
+        "hideHint": true
+      },
+      "func": {
+        "background": "#E1E1E1",
+        "pressedBackground": "#D0D0D0"
+      },
+      "enter": {
+        "background": "#EB0029",
+        "pressedBackground": "#C90023",
+        "text": "#FFFFFF"
+      }
+    },
+    "popup": {
+      "radius": 10,
+      "background": "#FFFFFF",
+      "text": "#141414",
+      "pressedBackground": "#EB0029",
+      "pressedText": "#FFFFFF"
+    },
+    "chips": {
+      "material": "none",
+      "text": "#141414"
+    },
+    "buttons": {
+      "material": "none",
+      "text": "#5C5C5C"
+    },
+    "panel": {
+      "background": "#FFFFFF",
+      "radius": 18
+    },
+    "dark": {
+      "keyboard": {
+        "background": "#0D0D0D"
+      },
+      "colors": {
+        "background": "#0D0D0D",
+        "key": "#232323",
+        "keyText": "#F5F5F5",
+        "func": "#2F2F2F",
+        "funcText": "#F5F5F5",
+        "accent": "#EB0029",
+        "accentText": "#FFFFFF"
+      },
+      "keys": {
+        "*": {
+          "background": "#232323",
+          "pressedBackground": "#3A3A3A",
+          "text": "#F5F5F5",
+          "shadowColor": "#80000000"
+        },
+        "func": {
+          "background": "#2F2F2F",
+          "pressedBackground": "#444444"
+        },
+        "enter": {
+          "background": "#EB0029",
+          "pressedBackground": "#FF2A47",
+          "text": "#FFFFFF"
+        }
+      },
+      "popup": {
+        "background": "#2F2F2F",
+        "text": "#F5F5F5"
+      },
+      "chips": {
+        "text": "#F5F5F5"
+      },
+      "buttons": {
+        "text": "#BDBDBD"
+      },
+      "panel": {
+        "background": "#1A1A1A"
+      }
+    },
+    "options": [
+      {
+        "id": "redEnter",
+        "title": "Красный Enter",
+        "type": "toggle",
+        "default": true,
+        "off": {
+          "keys": {
+            "enter": {
+              "background": "#E1E1E1",
+              "pressedBackground": "#D0D0D0",
+              "text": "#141414"
+            }
+          },
+          "dark": {
+            "keys": {
+              "enter": {
+                "background": "#2F2F2F",
+                "pressedBackground": "#444444",
+                "text": "#F5F5F5"
+              }
+            }
+          }
+        }
+      },
+      {
+        "id": "style",
+        "title": "Стиль клавиш",
+        "type": "choice",
+        "default": "raised",
+        "choices": [
+          {
+            "id": "flat",
+            "title": "Плоские",
+            "patch": {
+              "keys": {
+                "*": {
+                  "shadow": 0,
+                  "shadowY": 0
+                }
+              }
+            }
+          },
+          {
+            "id": "raised",
+            "title": "С тенью"
+          },
+          {
+            "id": "round",
+            "title": "Круглее",
+            "patch": {
+              "keys": {
+                "*": {
+                  "radius": 14,
+                  "pressedRadius": 14
+                }
+              }
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

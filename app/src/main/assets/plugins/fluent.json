@@ -1,0 +1,184 @@
+{
+  "id": "builtin.fluent",
+  "name": "Fluent · Microsoft",
+  "version": "1.0",
+  "author": "Expressive Keyboard",
+  "description": "В духе Fluent Design от Microsoft (Windows 11): спокойный фон Mica, клавиши с тонкой обводкой и маленьким скруглением, синий акцент Windows. Светлый и тёмный вариант.",
+  "icon": "🪟",
+  "skin": {
+    "keyboard": {
+      "background": {
+        "colors": [
+          "#F3F3F3",
+          "#EEF0F5"
+        ],
+        "angle": 90
+      },
+      "trail": "#0067C0",
+      "corner": 8,
+      "font": "sans"
+    },
+    "colors": {
+      "background": "#F3F3F3",
+      "key": "#FFFFFF",
+      "keyText": "#1B1B1B",
+      "func": "#F9F9F9",
+      "funcText": "#1B1B1B",
+      "accent": "#0067C0",
+      "accentText": "#FFFFFF"
+    },
+    "keys": {
+      "*": {
+        "material": "solid",
+        "background": "#FFFFFF",
+        "pressedBackground": "#F0F0F0",
+        "text": "#1B1B1B",
+        "border": "#E3E3E3",
+        "borderWidth": 1,
+        "radius": 4,
+        "pressedRadius": 4,
+        "press": "none",
+        "inset": 1,
+        "shadow": 0.6,
+        "shadowY": 1,
+        "shadowColor": "#14000000",
+        "fontScale": 1.02,
+        "hideHint": true
+      },
+      "func": {
+        "background": "#F9F9F9",
+        "pressedBackground": "#EBEBEB"
+      },
+      "enter": {
+        "background": "#0067C0",
+        "pressedBackground": "#1975C5",
+        "text": "#FFFFFF",
+        "border": "#0A5AA6"
+      }
+    },
+    "popup": {
+      "radius": 6,
+      "background": "#FFFFFF",
+      "border": "#E3E3E3",
+      "borderWidth": 1,
+      "text": "#1B1B1B",
+      "pressedBackground": "#0067C0",
+      "pressedText": "#FFFFFF"
+    },
+    "chips": {
+      "material": "none",
+      "text": "#1B1B1B"
+    },
+    "buttons": {
+      "material": "none",
+      "text": "#5D5D5D"
+    },
+    "panel": {
+      "background": "#FBFBFB",
+      "border": "#E3E3E3",
+      "borderWidth": 1,
+      "radius": 8
+    },
+    "dark": {
+      "keyboard": {
+        "background": {
+          "colors": [
+            "#202020",
+            "#1C1F26"
+          ],
+          "angle": 90
+        },
+        "trail": "#4CC2FF"
+      },
+      "colors": {
+        "background": "#202020",
+        "key": "#2D2D2D",
+        "keyText": "#FFFFFF",
+        "func": "#272727",
+        "funcText": "#FFFFFF",
+        "accent": "#4CC2FF",
+        "accentText": "#000000"
+      },
+      "keys": {
+        "*": {
+          "background": "#2D2D2D",
+          "pressedBackground": "#383838",
+          "text": "#FFFFFF",
+          "border": "#3A3A3A",
+          "shadowColor": "#40000000"
+        },
+        "func": {
+          "background": "#272727",
+          "pressedBackground": "#333333"
+        },
+        "enter": {
+          "background": "#4CC2FF",
+          "pressedBackground": "#47B1E8",
+          "text": "#000000",
+          "border": "#5FCBFF"
+        }
+      },
+      "popup": {
+        "background": "#2D2D2D",
+        "border": "#3A3A3A",
+        "text": "#FFFFFF",
+        "pressedBackground": "#4CC2FF",
+        "pressedText": "#000000"
+      },
+      "chips": {
+        "text": "#FFFFFF"
+      },
+      "buttons": {
+        "text": "#C5C5C5"
+      },
+      "panel": {
+        "background": "#2B2B2B",
+        "border": "#3A3A3A"
+      }
+    },
+    "options": [
+      {
+        "id": "outlines",
+        "title": "Контуры клавиш",
+        "type": "toggle",
+        "default": true,
+        "off": {
+          "keys": {
+            "*": {
+              "borderWidth": 0
+            },
+            "enter": {
+              "borderWidth": 0
+            }
+          }
+        }
+      },
+      {
+        "id": "blueEnter",
+        "title": "Синий Enter",
+        "type": "toggle",
+        "default": true,
+        "off": {
+          "keys": {
+            "enter": {
+              "background": "#F9F9F9",
+              "pressedBackground": "#EBEBEB",
+              "text": "#1B1B1B",
+              "border": "#E3E3E3"
+            }
+          },
+          "dark": {
+            "keys": {
+              "enter": {
+                "background": "#272727",
+                "pressedBackground": "#333333",
+                "text": "#FFFFFF",
+                "border": "#3A3A3A"
+              }
+            }
+          }
+        }
+      }
+    ]
+  }
+}

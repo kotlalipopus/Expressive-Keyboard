@@ -171,17 +171,28 @@ internal fun LanguagesPage(settings: KeyboardSettings) {
     val cs = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
     val enabled = Languages.enabled(settings)
-    val dictVersion = Dictionaries.version
+    val dictVersion = Dictionaries.version + Packs.version * 1000
     val status = Dictionaries.status
+    @Suppress("UNUSED_VARIABLE") val packProgress = Packs.progress
     var query by remember { mutableStateOf("") }
     var layoutFor by remember { mutableStateOf<String?>(null) }
     var showAll by remember { mutableStateOf(false) }
 
-    fun save(list: List<KeyboardLanguage>) =
+    fun save(list: List<KeyboardLanguage>) {
         KeyboardPrefs.edit(context) { putString("languages", list.joinToString(",") { it.id }) }
+        Subtypes.register(context, list)
+    }
 
     fun download(lang: KeyboardLanguage) {
         val code = lang.dict ?: return
+        if (code == "ru" && Dictionaries.bundled(context, code)) {
+            // основной словарь встроен; скачивается набор с парами, тройками и редкими словами
+            scope.launch {
+                Packs.install(context, Packs.RU_DICT)
+                    .onFailure { Toast.makeText(context, tr("Не удалось скачать словарь: {0}", it.message), Toast.LENGTH_LONG).show() }
+            }
+            return
+        }
         scope.launch {
             Dictionaries.download(context, code)
                 .onSuccess { Toast.makeText(context, tr("Словарь «{0}»: {1} слов", lang.displayTitle(), it), Toast.LENGTH_SHORT).show() }
@@ -269,17 +280,67 @@ internal fun LanguagesPage(settings: KeyboardSettings) {
         ToggleItem(Icons.Rounded.CloudDownload, "Скачивать словарь автоматически", "При добавлении языка и при первом наборе на нём", settings.dictAutoDownload) {
             KeyboardPrefs.edit(context) { putBoolean("dict_auto_download", it) }
         }
+        NeuralToggle(settings)
     }
     enabled.firstOrNull { it.id == layoutFor }?.let { lang -> LangLayoutDialog(lang) { layoutFor = null } }
 }
 
 private const val LANGS_PREVIEW = 12
 
+/**
+ * Нейросетевые подсказки: ruBERT-tiny2 для русского и английского, sinhala-bert-small для сингальского.
+ * Модели и движок не входят в APK: включение скачивает движок ai-engine-<abi> и модели только включённых
+ * языков (язык, добавленный позже, докачивает NeuralLM.ensureLoaded); выключение удаляет всё и освобождает место.
+ */
+@Composable
+private fun NeuralToggle(settings: KeyboardSettings) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    @Suppress("UNUSED_VARIABLE") val packs = Packs.version
+    val langs = Languages.enabled(settings)
+    val models = NeuralLM.modelPacks(langs)
+    val ids = Packs.aiPacks(context, langs)
+    val available = Packs.aiEngine(context) != null && models.isNotEmpty() && models.all { Packs.pack(context, it) != null }
+    val progress = ids.mapNotNull { Packs.progress[it] }
+    val error = ids.firstNotNullOfOrNull { Packs.errors[it] }
+    val missing = ids.filter { !Packs.isCurrent(context, it) }.sumOf { Packs.pack(context, it)?.size ?: 0L }
+    val names = models.joinToString(", ") { tr(NeuralLM.packLabel(it)) }
+    val subtitle = when {
+        Packs.aiEngine(context) == null -> tr("Недоступно на этом телефоне")
+        models.isEmpty() -> tr("Для русского, английского и сингальского")
+        !available -> tr("Недоступно на этом телефоне")
+        progress.isNotEmpty() -> tr("Загрузка {0}%", (progress.average() * 100).toInt())
+        error != null -> tr("Ошибка: {0}", error)
+        settings.neuralPredictions && models.all { NeuralLM.isInstalled(context, it) } -> tr("{0} · скачано", names)
+        else -> tr("{0} · скачать {1}", names, Packs.sizeLabel(missing))
+    }
+    ToggleItem(Icons.Rounded.AutoAwesome, "Нейросетевые подсказки", subtitle, settings.neuralPredictions && available) { on ->
+        if (!available) return@ToggleItem
+        KeyboardPrefs.edit(context) { putBoolean("neural_predictions", on) }
+        if (on) scope.launch {
+            for (id in ids) {
+                if (Packs.isCurrent(context, id)) continue
+                val r = Packs.install(context, id)
+                if (r.isFailure) {
+                    Toast.makeText(context, tr("Не удалось скачать: {0}", r.exceptionOrNull()?.message), Toast.LENGTH_LONG).show()
+                    return@launch
+                }
+            }
+            NeuralLM.ensureLoaded(context)
+        } else {
+            NeuralLM.unload()
+            Packs.allAiPacks(context).filter { Packs.isInstalled(context, it) }.forEach { Packs.delete(context, it) }
+        }
+    }
+}
+
 private fun dictState(context: Context, lang: KeyboardLanguage, status: Map<String, String>, enabled: Boolean = true): String {
     if (lang.composer == Composer.PINYIN) return tr("Встроенный словарь пиньиня — 40 000 слов")
     if (lang.composer == Composer.KANA) return tr("Хирагана и катакана из латиницы")
+    if (lang.composer == Composer.BANGLA_PHONETIC) return tr("Фонетический ввод: amar → আমার")
     val code = lang.dict ?: return tr("Без словаря — подсказки из ваших слов")
     status[code]?.let { return if (it == "загрузка…") tr("Словарь загружается…") else tr("Ошибка: {0}", it) }
+    if (code == "ru" && enabled && Dictionaries.bundled(context, code)) ruPackState(context)?.let { return it }
     return when {
         Dictionaries.bundled(context, code) -> tr("Словарь встроен")
         // в списке «Добавить язык» диск не трогаем: проверка файла для каждой из сотни строк тормозила прокрутку
@@ -290,11 +351,22 @@ private fun dictState(context: Context, lang: KeyboardLanguage, status: Map<Stri
     }
 }
 
+/** Русский: основной словарь в APK, а пары, тройки и редкие слова — скачиваемый набор. null — набор на месте. */
+private fun ruPackState(context: Context): String? {
+    val id = Packs.RU_DICT
+    val pack = Packs.pack(context, id) ?: return null
+    Packs.progress[id]?.let { return tr("Словарь встроен · подсказки следующих слов: загрузка {0}%", (it * 100).toInt()) }
+    Packs.errors[id]?.let { return tr("Ошибка: {0}", it) }
+    if (Packs.isInstalled(context, id)) return null
+    return tr("Словарь встроен · нажмите, чтобы скачать подсказки следующих слов ({0})", Packs.sizeLabel(pack.size))
+}
+
 @Composable
 private fun LanguageRow(lang: KeyboardLanguage, state: String, trailing: @Composable RowScope.() -> Unit, onDict: (() -> Unit)?) {
     val cs = MaterialTheme.colorScheme
     val error = state.startsWith(tr("Ошибка: {0}", ""))
-    val canDownload = onDict != null && (state == tr("Словарь не скачан — нажмите, чтобы скачать") || error)
+    val canDownload = onDict != null && (state == tr("Словарь не скачан — нажмите, чтобы скачать") || error ||
+        state.startsWith(tr("Словарь встроен · нажмите")))
     GroupItem(onClick = if (canDownload) onDict else null) {
         Row(
             Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
@@ -333,6 +405,8 @@ internal fun DefaultSlotIcon(slot: String, tint: Color, size: Dp) {
         "translate" -> Icons.Rounded.Translate
         "gif" -> Icons.Rounded.GifBox
         "clipboard" -> Icons.Rounded.ContentPaste
+        "undo" -> Icons.AutoMirrored.Rounded.Undo
+        "redo" -> Icons.AutoMirrored.Rounded.Redo
         "emoji" -> Icons.Rounded.EmojiEmotions
         "one_handed" -> Icons.Rounded.SwapHoriz
         "incognito" -> Icons.Rounded.VisibilityOff
@@ -540,19 +614,16 @@ internal fun ToolbarPage(settings: KeyboardSettings) {
         "Порядок кнопок на панели инструментов (кнопка с сеткой слева вверху). На самой клавиатуре порядок тоже " +
             "меняется: удерживайте кнопку и перетащите её влево или вправо."
     )
-    SettingsSection("Размер") {
+    SettingsSection("Верхняя панель") {
         SliderItem(
             icon = Icons.Rounded.Height, title = "Толщина верхней панели",
             value = settings.headerHeightDp, range = 40f..60f,
             format = { "${it.roundToInt()} dp" },
             onCommit = { v -> KeyboardPrefs.edit(context) { putFloat("header_height_dp", v) } }
         )
-    }
-    SettingsSection("Кнопка панели") {
         ToggleItem(
             Icons.Rounded.Apps, "Кнопка панели функций",
-            if (!settings.showHeader) "Верхняя панель выключена"
-            else if (settings.toolsButton) "Кнопка с сеткой слева от подсказок"
+            if (settings.toolsButton) "Кнопка с сеткой слева от подсказок"
             else if (settings.showSuggestions) "Скрыта: панель функций появляется, когда поле пустое"
             else "Скрыта: подсказки выключены, поэтому панель функций видна всегда",
             settings.toolsButton
@@ -623,7 +694,13 @@ internal fun EmojiStylePicker(settings: KeyboardSettings, onCustom: () -> Unit) 
                     .background(if (sel) cs.primaryContainer else cs.surfaceContainerHigh)
                     .clickable {
                         if (id == EmojiStyles.CUSTOM && settings.emojiFontVersion == 0L) onCustom()
-                        else KeyboardPrefs.edit(context) { putString("emoji_style", id) }
+                        else {
+                            KeyboardPrefs.edit(context) { putString("emoji_style", id) }
+                            // картинки стиля скачиваются при выборе (их нет в APK)
+                            if (EmojiStyles.isImageStyle(id)) Packs.ensure(context, Packs.emojiPack(id)) { r ->
+                                r.onFailure { Toast.makeText(context, tr("Не удалось скачать: {0}", it.message), Toast.LENGTH_LONG).show() }
+                            }
+                        }
                     }
                     .padding(10.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -635,6 +712,18 @@ internal fun EmojiStylePicker(settings: KeyboardSettings, onCustom: () -> Unit) 
                     title, style = MaterialTheme.typography.labelLarge, color = if (sel) cs.onPrimaryContainer else cs.onSurface,
                     maxLines = 2, minLines = 2
                 )
+                if (EmojiStyles.isImageStyle(id)) {
+                    val packId = Packs.emojiPack(id)
+                    @Suppress("UNUSED_VARIABLE") val packs = Packs.version
+                    val p = Packs.progress[packId]
+                    val note = when {
+                        p != null -> tr("Загрузка {0}%", (p * 100).toInt())
+                        Packs.errors[packId] != null -> tr("Ошибка — нажмите ещё раз")
+                        Packs.isInstalled(context, packId) -> tr("Скачано")
+                        else -> Packs.pack(context, packId)?.let { tr("Скачать · {0}", Packs.sizeLabel(it.size)) } ?: ""
+                    }
+                    Text(note, style = MaterialTheme.typography.labelSmall, color = if (sel) cs.onPrimaryContainer else cs.onSurfaceVariant, maxLines = 1)
+                }
             }
         }
     }
@@ -786,7 +875,7 @@ internal fun MyWordsPage(settings: KeyboardSettings) {
     }
 
     InfoCard(
-        Icons.Rounded.MenuBook,
+        Icons.AutoMirrored.Rounded.MenuBook,
         "Добавьте слова, которых не хватает в словаре языка: с ударениями и диакритикой (você, ação), имена, термины. " +
             "Они появятся в подсказках и не будут исправляться. Можно добавить сразу несколько — через пробел или запятую."
     )
@@ -824,6 +913,7 @@ internal fun MyWordsPage(settings: KeyboardSettings) {
             }
         }
     }
+    TextShortcutsSection()
     if (confirmClear) {
         AlertDialog(
             onDismissRequest = { confirmClear = false },
@@ -847,4 +937,85 @@ internal fun MyWordsPage(settings: KeyboardSettings) {
             Toast.makeText(context, if (n > 0) tr("Добавлено слов: {0}", n) else tr("Нечего добавлять"), Toast.LENGTH_SHORT).show()
         }
     }
+}
+
+
+/** Свои сокращения: набрали «омв» — главная подсказка предлагает «On my way!». */
+@Composable
+private fun TextShortcutsSection() {
+    val context = LocalContext.current
+    val cs = MaterialTheme.colorScheme
+    var list by remember { mutableStateOf(TextShortcuts.list(context)) }
+    // null — диалог закрыт; пустой триггер — новое сокращение
+    var editing by remember { mutableStateOf<TextShortcuts.Shortcut?>(null) }
+    SettingsSection(tr("Сокращения: {0}", list.size)) {
+        ActionItem(
+            Icons.Rounded.Bolt, "Добавить сокращение",
+            "Наберите сокращение — в середине строки подсказок появится полный текст. Можно {date}, {time}, {clipboard}",
+            onClick = { editing = TextShortcuts.Shortcut("", "") }
+        )
+        list.forEach { sc ->
+            GroupItem(onClick = { editing = sc }) {
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(sc.trigger, style = MaterialTheme.typography.titleMedium, color = cs.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            sc.text.replace('\n', ' '), style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(onClick = {
+                        TextShortcuts.remove(context, sc.trigger)
+                        list = TextShortcuts.list(context)
+                    }) { Icon(Icons.Rounded.Close, tr("Удалить")) }
+                }
+            }
+        }
+    }
+    editing?.let { sc ->
+        TextShortcutDialog(sc, onDismiss = { editing = null }) { trigger, text ->
+            val ok = TextShortcuts.put(context, trigger, text, replacing = sc.trigger.ifEmpty { null })
+            if (ok) {
+                editing = null
+                list = TextShortcuts.list(context)
+            } else {
+                Toast.makeText(
+                    context,
+                    if (list.size >= TextShortcuts.MAX) tr("Можно сохранить не больше {0} сокращений", TextShortcuts.MAX)
+                    else tr("Сокращение — одно слово без пробелов"),
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+}
+
+@Composable
+private fun TextShortcutDialog(initial: TextShortcuts.Shortcut, onDismiss: () -> Unit, onDone: (String, String) -> Unit) {
+    var trigger by remember { mutableStateOf(initial.trigger) }
+    var text by remember { mutableStateOf(initial.text) }
+    val valid = TextShortcuts.isValidTrigger(TextShortcuts.normalizeTrigger(trigger)) && text.isNotEmpty()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(tr(if (initial.trigger.isEmpty()) "Новое сокращение" else "Сокращение")) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(
+                    value = trigger, onValueChange = { trigger = it.take(TextShortcuts.MAX_TRIGGER) }, singleLine = true,
+                    label = { Text(tr("Сокращение")) }, placeholder = { Text("omw") },
+                    shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = text, onValueChange = { text = it.take(2000) }, minLines = 2, maxLines = 6,
+                    label = { Text(tr("Полный текст")) }, placeholder = { Text(tr("Уже еду!")) },
+                    shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = { Button(onClick = { onDone(trigger, text) }, enabled = valid) { Text(tr("Сохранить")) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(tr("Отмена")) } }
+    )
 }

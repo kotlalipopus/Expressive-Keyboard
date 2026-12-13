@@ -211,6 +211,9 @@ class KeyboardState {
     val pinnedClips = mutableStateListOf<String>()
     /** Окно клавиатуры только что появилось: панели и строка подсказок встают на место без анимаций. */
     var instantUi by mutableStateOf(true)
+    /** Видимость окна клавиатуры и счётчик показов — для плавной пружинной анимации открытия. */
+    var windowVisible by mutableStateOf(false)
+    var openGeneration by mutableIntStateOf(0)
 }
 
 @Stable
@@ -245,7 +248,7 @@ interface KeyboardActions {
     /** Мгновенный ввод: буква уже вставлена при касании — заменить её вариантом (или убрать, если new пустой). */
     fun replaceLast(old: String, new: String)
     /** tapLetter — буква, уже вставленная мгновенным вводом с первой клавиши свайпа: слово заменит её. */
-    fun commitGlide(path: List<Offset>, keys: Map<Char, Offset>, keyWidth: Float, tapLetter: String? = null)
+    fun commitGlide(path: List<Offset>, keys: Map<Char, Offset>, keyWidth: Float, tapLetter: String? = null, timesMs: List<Double>? = null)
     fun switchKeyboard()
     fun runScriptButton(pluginId: String, id: String)
     fun removeClip(text: String)
@@ -256,7 +259,11 @@ interface KeyboardActions {
     fun pickCandidate(index: Int) {}
     /** Вставить запись буфера: текст или картинку. */
     fun commitClip(entry: String) {}
+    /** Быстрая вставка последней записи буфера одним нажатием. */
+    fun quickPasteClipboard() {}
     fun pasteClipOffer() {}
+    /** Вставить часть предложенной записи: код, ссылку, почту или телефон из длинного текста. */
+    fun pasteClipPart(text: String) {}
     fun dismissClipOffer() {}
     /** Удержание кнопки языка, если в настройках выбрано не «список языков». */
     fun globeHold() {}
@@ -328,8 +335,8 @@ internal class SafeActions(private val a: KeyboardActions, private val onError: 
     override fun commitSymbol(text: String) = guard { a.commitSymbol(text) }
     override fun runPluginAction(pluginId: String, index: Int) = guard { a.runPluginAction(pluginId, index) }
     override fun replaceLast(old: String, new: String) = guard { a.replaceLast(old, new) }
-    override fun commitGlide(path: List<Offset>, keys: Map<Char, Offset>, keyWidth: Float, tapLetter: String?) =
-        guard { a.commitGlide(path, keys, keyWidth, tapLetter) }
+    override fun commitGlide(path: List<Offset>, keys: Map<Char, Offset>, keyWidth: Float, tapLetter: String?, timesMs: List<Double>?) =
+        guard { a.commitGlide(path, keys, keyWidth, tapLetter, timesMs) }
     override fun switchKeyboard() = guard { a.switchKeyboard() }
     override fun runScriptButton(pluginId: String, id: String) = guard { a.runScriptButton(pluginId, id) }
     override fun removeClip(text: String) = guard { a.removeClip(text) }
@@ -337,7 +344,9 @@ internal class SafeActions(private val a: KeyboardActions, private val onError: 
     override fun forgetSuggestion(word: String) = guard { a.forgetSuggestion(word) }
     override fun pickCandidate(index: Int) = guard { a.pickCandidate(index) }
     override fun commitClip(entry: String) = guard { a.commitClip(entry) }
+    override fun quickPasteClipboard() = guard { a.quickPasteClipboard() }
     override fun pasteClipOffer() = guard { a.pasteClipOffer() }
+    override fun pasteClipPart(text: String) = guard { a.pasteClipPart(text) }
     override fun dismissClipOffer() = guard { a.dismissClipOffer() }
     override fun globeHold() = guard { a.globeHold() }
     override fun switchLanguage() = guard { a.switchLanguage() }
@@ -439,7 +448,7 @@ class VoiceInput(
                     tr("Распознавание не сработало. Попробуйте голосовой ввод другой клавиатуры")
                 }
             }
-            if (broken) destroyRecognizer()
+            destroyRecognizer()
         }
         override fun onResults(results: Bundle?) {
             active = false
@@ -453,7 +462,7 @@ class VoiceInput(
                 status = tr("Вставлено: {0}", best)
                 onResult(best)
             } else status = tr("Речь не распознана")
-            if (continuous) lastLanguage?.let { launch(it) }
+            if (continuous) lastLanguage?.let { launch(it) } else destroyRecognizer()
         }
         override fun onPartialResults(partialResults: Bundle?) {
             val p = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
@@ -573,6 +582,7 @@ class VoiceInput(
         active = false
         continuous = false
         runCatching { recognizer?.cancel() }
+        destroyRecognizer()
         listening = false
         rms = 0f
     }

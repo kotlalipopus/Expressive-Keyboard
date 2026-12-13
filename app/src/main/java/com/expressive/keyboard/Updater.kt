@@ -9,7 +9,10 @@ import android.provider.Settings
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.*
@@ -34,7 +37,7 @@ import java.net.URL
 
 // ============================================================================
 // ОБНОВЛЕНИЯ ПО ВОЗДУХУ (OTA)
-// Новая версия — это релиз на GitHub (kotlalipopus/Expressive-Keyboard) с приложенным APK.
+// Новая версия — это релиз на GitHub (manula-sameera/Expressive-Keyboard) с приложенным APK.
 // Приложение смотрит последний релиз, сравнивает его номер со своим, скачивает APK и открывает
 // системную установку. Обновление встанет поверх, только если APK подписан тем же ключом.
 // ============================================================================
@@ -43,7 +46,7 @@ data class UpdateInfo(val version: String, val notes: String, val apkUrl: String
     val digest: String = "")
 
 object Updater {
-    private const val REPO = "kotlalipopus/Expressive-Keyboard"
+    internal const val REPO = "manula-sameera/Expressive-Keyboard"
     private const val PREF_AUTO = "auto_update_check"
 
     /** Найденное обновление (null — его нет или ещё не проверяли). */
@@ -271,6 +274,112 @@ object Updater {
         } else {
             require(archive.signatures.orEmpty().toSet() == installed.signatures.orEmpty().toSet())
         }
+    }
+}
+
+/** Компактный пилюльный баннер обновления в стиле M3 Expressive (для главного экрана настроек). */
+@Composable
+internal fun UpdatePillBanner() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(Unit) { Updater.autoCheck(context) }
+    val info = Updater.available
+    val cs = MaterialTheme.colorScheme
+    var showNotes by remember { mutableStateOf(false) }
+    AnimatedVisibility(info != null) {
+        val u = info ?: return@AnimatedVisibility
+        Surface(
+            onClick = { if (u.notes.isNotEmpty() && Updater.progress == null) showNotes = true },
+            shape = CircleShape,
+            color = cs.primaryContainer,
+            contentColor = cs.onPrimaryContainer,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 22.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Text(
+                        text = tr("Новое обновление"),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = cs.onPrimaryContainer,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    val p = Updater.progress
+                    val err = Updater.error
+                    val sub = when {
+                        p != null -> tr("Скачиваю… {0}%", (p * 100).toInt())
+                        err != null -> err
+                        else -> "v${u.version.removePrefix("v")}"
+                    }
+                    Text(
+                        text = sub,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (err != null) cs.error else cs.onPrimaryContainer.copy(alpha = 0.78f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                val p = Updater.progress
+                if (p != null) {
+                    Box(Modifier.padding(end = 12.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(
+                            progress = { p },
+                            modifier = Modifier.size(32.dp),
+                            strokeWidth = 3.dp,
+                            color = cs.primary,
+                            trackColor = cs.onPrimaryContainer.copy(alpha = 0.16f)
+                        )
+                    }
+                } else {
+                    Button(
+                        onClick = { scope.launch { Updater.downloadAndInstall(context, u) } },
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = cs.primary,
+                            contentColor = cs.onPrimary
+                        ),
+                        contentPadding = PaddingValues(horizontal = 22.dp, vertical = 12.dp)
+                    ) {
+                        Text(tr("Обновить"), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    }
+    if (showNotes && info != null) {
+        AlertDialog(
+            onDismissRequest = { showNotes = false },
+            icon = { Icon(Icons.Rounded.SystemUpdate, null) },
+            title = { Text(tr("Доступна версия {0}", info.version)) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text(info.notes, style = MaterialTheme.typography.bodyMedium)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showNotes = false
+                        scope.launch { Updater.downloadAndInstall(context, info) }
+                    },
+                    shape = CircleShape
+                ) {
+                    Text(tr("Обновить"))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNotes = false }) {
+                    Text(tr("Закрыть"))
+                }
+            }
+        )
     }
 }
 

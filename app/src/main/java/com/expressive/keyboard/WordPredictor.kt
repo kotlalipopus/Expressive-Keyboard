@@ -167,7 +167,9 @@ data class SuggestionChipModel(
     val isPrimary: Boolean = false,
     val isKeepExact: Boolean = false,
     val isUndo: Boolean = false,
-    val isCalculation: Boolean = false
+    val isCalculation: Boolean = false,
+    /** Эмодзи, которое человек обычно ставит после предыдущего слова: вставляется без «выучить слово». */
+    val isEmoji: Boolean = false
 ) {
     val isEmpty: Boolean get() = commitWord.isEmpty() && !isUndo
 
@@ -218,6 +220,9 @@ object WordPredictorEngine {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + BackgroundErrors)
     private var saveJob: Job? = null
     private val glideCache = ConcurrentHashMap<String, List<Pair<String, Float>>>()
+    private val neuralContextLocal = ThreadLocal<String>()
+    private val neuralScorerLocal = ThreadLocal<((String) -> Float)?>()
+    private val useNeuralInContextLocal = ThreadLocal<Boolean>()
 
     /** Система просит память, а клавиатура скрыта: сбрасываем то, что пересчитается само. */
     fun trimMemory() {
@@ -274,7 +279,8 @@ object WordPredictorEngine {
         "en" to listOf("i", "hi", "the"),
         "de" to listOf("ich", "hallo", "ja"),
         "es" to listOf("hola", "yo", "sí"),
-        "fr" to listOf("je", "salut", "oui")
+        "fr" to listOf("je", "salut", "oui"),
+        "ro" to listOf("bună", "nu", "să")
     )
 
     private val ruBigrams: Map<String, List<String>> = mapOf(
@@ -668,7 +674,26 @@ object WordPredictorEngine {
         "когдато" to "когда-то", "както" to "как-то", "какойто" to "какой-то",
         "чтонибудь" to "что-нибудь", "ктонибудь" to "кто-нибудь", "какнибудь" to "как-нибудь",
         "всетаки" to "всё-таки", "всётаки" to "всё-таки", "изза" to "из-за", "изпод" to "из-под",
-        "досихпор" to "до сих пор"
+        "досихпор" to "до сих пор",
+        "дривет" to "привет", "привт" to "привет", "здравстуй" to "здравствуй", "здравстуйте" to "здравствуйте",
+        "пожалуйта" to "пожалуйста", "пажалуйста" to "пожалуйста", "спасиб" to "спасибо", "спаибо" to "спасибо",
+        "нормлаьно" to "нормально", "нормаьлно" to "нормально", "понянто" to "понятно", "понятн" to "понятно",
+        "работат" to "работает", "рабоатет" to "работает", "неработает" to "не работает",
+        "немогу" to "не могу", "нехочу" to "не хочу", "небуду" to "не буду",
+        "непонимаю" to "не понимаю", "непомню" to "не помню", "невижу" to "не вижу", "неслышу" to "не слышу",
+        "неуверен" to "не уверен", "неуспел" to "не успел", "неполучилось" to "не получилось", "неполучается" to "не получается",
+        "покачто" to "пока что", "толькочто" to "только что", "таккак" to "так как", "какбудто" to "как будто",
+        "всмысле" to "в смысле", "вцелом" to "в целом", "насамомделе" to "на самом деле", "ксожалению" to "к сожалению",
+        "зачемто" to "зачем-то", "почемуто" to "почему-то", "кудато" to "куда-то", "откудато" to "откуда-то",
+        "какаято" to "какая-то", "какието" to "какие-то", "какойнибудь" to "какой-нибудь",
+        "гденибудь" to "где-нибудь", "когданибудь" to "когда-нибудь",
+        "клавиатра" to "клавиатура", "клвиатура" to "клавиатура", "приложене" to "приложение",
+        "обновлене" to "обновление", "сообщене" to "сообщение", "переводчк" to "переводчик",
+        "телефн" to "телефон", "смартфн" to "смартфон", "интерент" to "интернет",
+        "компютер" to "компьютер", "програма" to "программа", "настроки" to "настройки", "настрйоки" to "настройки",
+        "плагн" to "плагин", "лагет" to "лагает", "тормзит" to "тормозит",
+        "скачть" to "скачать", "установть" to "установить", "отправть" to "отправить",
+        "посмотрть" to "посмотреть", "подожд" to "подожди"
     )
 
     private val enTypos = mapOf(
@@ -841,7 +866,9 @@ object WordPredictorEngine {
             var restart = false
             try {
                 var words = LinkedHashSet<String>()
-                Dictionaries.read(app, code)?.let { list -> list.forEach { if (it.isNotBlank()) words += it.trim() } }
+                Dictionaries.read(app, code)?.let { list ->
+                    list.forEach { if (it.isNotBlank()) words += Dictionaries.normalizeWord(code, it.trim()) }
+                }
                 when (code) {
                     "ru" -> RU_SEED.split(' ').forEach { if (it.isNotBlank()) words += it }
                     "en" -> {
@@ -912,12 +939,14 @@ object WordPredictorEngine {
         names: Set<String> = emptySet(),
         trigrams: BigramModel? = null
     ) {
-        dicts[lang.dict ?: lang.id] = LangDict(words, rare.takeIf { it.isNotEmpty() }?.let { RareWords(it, words.size) }, typos).also {
+        val code = lang.dict ?: lang.id
+        val normalized = if (code == "ro") words.map { Dictionaries.normalizeWord(code, it) }.distinct() else words
+        dicts[code] = LangDict(normalized, rare.takeIf { it.isNotEmpty() }?.let { RareWords(it, normalized.size) }, typos).also {
             it.bigrams = bigrams
             it.trigrams = trigrams
             it.names = names
         }
-        glideCache.remove(lang.dict ?: lang.id)
+        glideCache.remove(code)
     }
 
     private const val KEY_MY_WORDS = "my_words"
@@ -1213,14 +1242,52 @@ object WordPredictorEngine {
         return d
     }
 
+    /** Словарь языка для Singlish: место слова (выученные — как частые) и проверка префикса; null — словарь не загружен. */
+    /**
+     * [scorer] — оценка AI-модели (NeuralLM) для предложения [context]: какое чтение лучше подходит по смыслу.
+     * Её нужно держать одной на всё слово, иначе одни и те же клавиши дадут другое слово посреди набора.
+     */
+    fun singlishLexicon(lang: KeyboardLanguage, context: String = "", scorer: ((String) -> Float)? = null): SinglishInput.Lexicon? {
+        val d = dictFor(lang) ?: return null
+        if (d.size < 3000) return null
+        return object : SinglishInput.Lexicon {
+            override val contextKey: String = if (scorer != null) context else ""
+            override fun contextBonus(word: String): Double = scorer?.invoke(word)?.toDouble() ?: 0.0
+            override fun rank(word: String): Int = if (learned(lang, word)) 0 else d.rankOf(word)
+            override fun hasPrefix(prefix: String): Boolean {
+                val sorted = d.sorted
+                var lo = 0
+                var hi = sorted.size
+                while (lo < hi) {
+                    val mid = (lo + hi) ushr 1
+                    if (sorted[mid] < prefix) lo = mid + 1 else hi = mid
+                }
+                return lo < sorted.size && sorted[lo].startsWith(prefix)
+            }
+        }
+    }
+
+    /** Самые частые слова, начинающиеся с [prefix] (для Singlish, где префикс уже переведён в сингальский). */
+    fun completionsFor(lang: KeyboardLanguage, prefix: String, limit: Int): List<String> = completions(prefix, lang, limit)
+
     /** Есть ли полноценный словарь (а не только пара сотен слов-затравок). */
     fun hasDictionary(lang: KeyboardLanguage): Boolean = (dicts[lang.dict ?: lang.id]?.size ?: 0) >= 3000
 
     private fun uKey(lang: KeyboardLanguage, w: String) = "${lang.id}:$w"
 
-    /** Буква, огласовка, полупробел или апостроф/дефис внутри слова. */
+    /**
+     * Буква или огласовка — то, что набирается клавишей и может быть опечаткой. Сингальские ා ි ් ෙ —
+     * не буквы (isLetter() = false), а знаки; из-за этого сингальские слова раньше вовсе не исправлялись.
+     */
+    private fun isTypoChar(c: Char): Boolean {
+        if (c.isLetter()) return true
+        val t = Character.getType(c)
+        return t == Character.NON_SPACING_MARK.toInt() || t == Character.COMBINING_SPACING_MARK.toInt()
+    }
+
+    /** Буква, огласовка, полупробел, ZWJ (сингальские ්‍ය, ්‍ර) или апостроф/дефис внутри слова. */
     fun isWordChar(c: Char): Boolean {
-        if (c.isLetter() || c == '\'' || c == '-' || c == Languages.ZERO_WIDTH_NON_JOINER) return true
+        if (c.isLetter() || c == '\'' || c == '-' || c == Languages.ZERO_WIDTH_NON_JOINER || c == '\u200D') return true
         val t = Character.getType(c)
         return t == Character.NON_SPACING_MARK.toInt() || t == Character.COMBINING_SPACING_MARK.toInt()
     }
@@ -1250,7 +1317,52 @@ object WordPredictorEngine {
         val suffix = "|$w"
         userBigrams.keys.filter { it.startsWith("${lang.id}:") && it.endsWith(suffix) }.forEach { userBigrams.remove(it) }
         userTrigrams.keys.filter { it.startsWith("${lang.id}:") && it.endsWith(suffix) }.forEach { userTrigrams.remove(it) }
+        // долгое нажатие на эмодзи в подсказках — забыть и его
+        userBigrams.keys.filter { it.startsWith("$EMOJI_LANG:") && it.endsWith(suffix) }.forEach { userBigrams.remove(it) }
         scheduleSave(500L)
+    }
+
+    /**
+     * Эмодзи после слов: «සුදූ ❤️» — после «සුදූ» в подсказках будет ❤️. Хранятся вместе с парами слов (сохранение,
+     * старение, резервная копия — те же), под языком «emoji», которого нет среди настоящих языков.
+     */
+    private const val EMOJI_LANG = "emoji"
+
+    /** Запомнить [emoji], поставленное после последнего слова в [textBefore]. */
+    fun learnEmoji(textBefore: String, emoji: String) {
+        val e = emoji.trim()
+        // эмодзи — без букв («1️⃣» с цифрой — тоже эмодзи)
+        if (e.isEmpty() || e.length > 16 || e.any { it.isLetter() }) return
+        val w = wordBefore(textBefore)?.lowercase() ?: return
+        val key = "$EMOJI_LANG:$w|$e"
+        userBigrams[key] = (userBigrams[key] ?: 0) + 1
+        scheduleSave(3000L)
+    }
+
+    /** Последнее слово перед курсором, без пробелов и эмодзи после него: «Good morning සුදූ ❤️ » → «සුදූ». */
+    internal fun wordBefore(text: String): String? {
+        var end = text.length
+        while (end > 0) {
+            val c = text[end - 1]
+            val emojiPart = c.isSurrogate() || c == '\uFE0F' || c == '\uFE0E' || c == '\u200D' || c == '\u20E3' ||
+                Character.getType(c) == Character.OTHER_SYMBOL.toInt()
+            if (c.isWhitespace() || emojiPart) end-- else break
+        }
+        var start = end
+        while (start > 0 && isWordChar(text[start - 1])) start--
+        return text.substring(start, end).takeIf { w -> w.any { it.isLetter() } }
+    }
+
+    /** Эмодзи, которые после [word] ставили хотя бы дважды, — самые частые первыми. */
+    fun emojiAfter(word: String, limit: Int = 1): List<String> {
+        val prefix = "$EMOJI_LANG:${word.trim().lowercase()}|"
+        if (prefix.length <= EMOJI_LANG.length + 2) return emptyList()
+        return userBigrams.entries.asSequence()
+            .filter { it.value >= 2 && it.key.startsWith(prefix) }
+            .sortedByDescending { it.value }
+            .take(limit)
+            .map { it.key.substring(prefix.length) }
+            .toList()
     }
 
     fun flush() = scheduleSave(0L)
@@ -1314,7 +1426,7 @@ object WordPredictorEngine {
         val d = dictFor(lang) ?: return@getOrPut false
         if (lower.length < 3 || d.rankOf(lower) in 0 until 20_000) return@getOrPut false
         fun frequent(w: String) = d.rank[w]?.let { it < 15_000 } == true
-        val letters = lang.keyPositions.keys.filter { it.isLetter() && it.isLowerCase() }
+        val letters = lang.keyPositions.keys.filter { isTypoChar(it) && !it.isUpperCase() }
         val sb = StringBuilder(lower)
         for (i in lower.indices) {
             // лишняя буква
@@ -1345,12 +1457,22 @@ object WordPredictorEngine {
             val d = dictFor(lang)
             val list = ArrayList<Pair<String, Float>>()
             if (d != null) {
-                for (i in 0 until min(d.size, 20_000)) {
+                for (i in 0 until min(d.size, 60_000)) {
                     val w = d.words[i]
                     if (w.length >= 2 && w.all { it.isLetter() || it == '\'' || it == '-' }) list += w to kotlin.math.ln(1f + i / 20f)
                 }
+                glideCache[code] = list
+            } else {
+                // Пока словарь догружается в фоне, отдаём базовый набор слов, чтобы свайп сработал сразу.
+                val seed = when (code) {
+                    "ru" -> RU_SEED
+                    "en" -> EN_SEED
+                    else -> ""
+                }
+                seed.split(' ').forEachIndexed { idx, w ->
+                    if (w.length >= 2) list += w to kotlin.math.ln(1f + idx / 10f)
+                }
             }
-            if (d != null) glideCache[code] = list
             list
         }
         val prefix = "${lang.id}:"
@@ -1418,12 +1540,7 @@ object WordPredictorEngine {
         rejectedUntil[uKey(lang, word.trim().lowercase())] = System.currentTimeMillis() + REJECT_MS
     }
 
-    private fun baseLetter(c: Char): Char {
-        if (c == 'ё') return 'е'
-        if (c.code < 0xC0) return c
-        val d = java.text.Normalizer.normalize(c.toString(), java.text.Normalizer.Form.NFD)
-        return d.firstOrNull() ?: c
-    }
+    private fun baseLetter(c: Char): Char = foldChar(c)
 
     private fun adjacent(lang: KeyboardLanguage, a: Char, b: Char): Boolean {
         val pa = lang.keyPositions[a] ?: return false
@@ -1441,7 +1558,7 @@ object WordPredictorEngine {
         /** Разброс касаний вокруг центра клавиши — в долях её ширины и высоты. */
         @JvmField var sigmaX = 0.33f
         @JvmField var sigmaY = 0.25f
-        @JvmField var subFar = 9.4f
+        @JvmField var subFar = 6.4f
         @JvmField var subNear = 2.8f
         @JvmField var subSound = 4.0f
         @JvmField var subAccent = 0.9f
@@ -1618,6 +1735,13 @@ object WordPredictorEngine {
             triBonus > 0f -> triBonus
             else -> biBonus
         }
+        // Не применяем NeuralLM при проверке уже известных слов (rareWordFix / realWordFix),
+        // чтобы слова из BERT-словаря не вытесняли валидные склонения/спряжения, разбитые на ##-токены.
+        if (useNeuralInContextLocal.get() == true) {
+            neuralScorerLocal.get()?.let { scorer ->
+                bonus += (scorer(w) * 0.55f).coerceAtMost(3.2f)
+            }
+        }
         return bonus
     }
 
@@ -1653,7 +1777,7 @@ object WordPredictorEngine {
                 val r = d.rank[w] ?: Int.MAX_VALUE / 2
                 val c = w[p.length]
                 // апостроф/дефис — не клавиша: в динамические зоны они попасть не должны
-                if (c.isLetter()) weights[c] = (weights[c] ?: 0f) + 1f / (r + 30f)
+                if (isTypoChar(c)) weights[c] = (weights[c] ?: 0f) + 1f / (r + 30f)
             }
             i++
         }
@@ -1710,11 +1834,12 @@ object WordPredictorEngine {
         val p = prev.trim().lowercase()
         val best = ArrayList<Candidate>()
         checkCancelled()
-        // кандидаты из индекса SymSpell; «ё» ищем и как «е»
+        // кандидаты из индекса SymSpell; варианты с диакритикой (sa→să, fara→fără, saptamana→săptămână)
         val idx = HashSet<Int>()
         d.similar(lower, idx)
-        val plain = lower.map(::baseLetter).joinToString("")
+        val plain = foldWord(lower)
         if (plain != lower) d.similar(plain, idx)
+        for (di in d.diacriticMatches(plain)) idx += di
         // две ошибки пальцем («скпзатб» → «сказать») индекс с одной удалённой буквой не находит:
         // ищем ещё от вариантов набранного, где одна буква заменена правдоподобной соседней
         if (lower.length >= 3) {
@@ -1745,7 +1870,7 @@ object WordPredictorEngine {
     private fun plausibleKeys(lang: KeyboardLanguage, a: Char, touch: KeyTouch?): List<Char> {
         val out = ArrayList<Char>(6)
         for (c in lang.keyPositions.keys) {
-            if (c == a || !c.isLetter()) continue
+            if (c == a || !isTypoChar(c)) continue
             val ok = if (adjacent(lang, a, c)) {
                 touch == null || touchCost(lang, a, touch, c) - touchCost(lang, a, touch, a) < 5f
             } else soundAlike(a, c)
@@ -1843,7 +1968,7 @@ object WordPredictorEngine {
     private fun fuzzyCompletions(lower: String, lang: KeyboardLanguage, prev: String, touches: List<KeyTouch?>?, limit: Int): List<Candidate> {
         val d = dictFor(lang) ?: return emptyList()
         val n = lower.length
-        if (n < 3 || n > 16 || lower.any { !it.isLetter() }) return emptyList()
+        if (n < 3 || n > 16 || lower.any { !isTypoChar(it) && it != '\u200D' }) return emptyList()
         checkCancelled()
         val variants = LinkedHashSet<String>()
         val chars = lower.toCharArray()
@@ -1862,7 +1987,7 @@ object WordPredictorEngine {
         }
         if (n >= 4) {
             for (i in 0 until n) variants += lower.removeRange(i, i + 1)
-            val letters = lang.keyPositions.keys.filter { it.isLetter() }
+            val letters = lang.keyPositions.keys.filter { isTypoChar(it) }
             for (i in 1 until n) for (c in letters) variants += lower.substring(0, i) + c + lower.substring(i)
         }
         variants.remove(lower)
@@ -1913,7 +2038,7 @@ object WordPredictorEngine {
         prev: String,
         touches: List<KeyTouch?>?
     ): String? {
-        if (lower.length < 2 || lower.any { !it.isLetter() && it != '\'' && it != '-' }) return null
+        if (lower.length < 2 || lower.any { !isTypoChar(it) && it != '\'' && it != '-' && it != '\u200D' }) return null
         if (!lang.autoCorrect || !hasDictionary(lang)) return null
         val normal = strength == "NORMAL"
         val hasTouch = touches?.any { it != null } == true
@@ -1940,8 +2065,13 @@ object WordPredictorEngine {
         val second = cands.getOrNull(1)
         // в осторожном режиме два почти равных варианта — не угадываем
         if (!normal && second != null && second.score - best.score < Typo.ambiguousSafe) return null
-        // уверенное исправление — его не отменяет системная проверка
-        confident[uKey(lang, lower)] = keep - best.score >= 3f && (second == null || second.score - best.score >= 1.5f)
+        // уверенное исправление — его не отменяет системная проверка (включая явные 1-буквенные
+        // опечатки в частых словах вроде «дривет» → «привет», которые MIUI/HyperOS spellchecker иногда пропускает)
+        val clearWinner = second == null || second.score - best.score >= 1.5f
+        confident[uKey(lang, lower)] = clearWinner && (
+            keep - best.score >= 3f ||
+                (len >= 4 && best.rank < 3000 && keep - best.score >= 0.35f)
+            )
         return best.word
     }
 
@@ -1958,7 +2088,7 @@ object WordPredictorEngine {
     ): String? {
         if (touches == null || touches.none { it != null } || lower.length < 3) return null
         if (!lang.autoCorrect || !hasDictionary(lang) || userCount(lang, lower) > 0 || isPersonal(lang, lower)) return null
-        if (lower.any { !it.isLetter() }) return null
+        if (lower.any { !isTypoChar(it) && it != '\u200D' }) return null
         val d = dictFor(lang) ?: return null
         val r = d.rankOf(lower).takeIf { it >= 0 } ?: return null
         val normal = strength == "NORMAL"
@@ -2021,8 +2151,17 @@ object WordPredictorEngine {
         val prev = previous.trim().lowercase()
         // частая ошибка написания («пожалуста», «извени») — сразу, если вы сами так не пишете
         val fix = typoFix(lang, lower)
-            ?: if (isKnown(lower, lang)) rareWordFix(lower, lang, strength, prev, t) ?: realWordFix(lower, lang, strength, prev, t)
-            else correctionLower(lower, lang, strength, prev, t)
+            ?: if (isKnown(lower, lang)) {
+                useNeuralInContextLocal.set(false)
+                try {
+                    rareWordFix(lower, lang, strength, prev, t) ?: realWordFix(lower, lang, strength, prev, t)
+                } finally {
+                    useNeuralInContextLocal.set(true)
+                }
+            } else {
+                useNeuralInContextLocal.set(true)
+                correctionLower(lower, lang, strength, prev, t)
+            }
         fix ?: return null
         return applyCase(properCase(lang, fix), clean.first().isUpperCase(), clean.length > 1 && clean.all { it.isUpperCase() })
     }
@@ -2132,13 +2271,21 @@ object WordPredictorEngine {
 
     // ---------------------------------------------------------------- подсказки
 
-    /** Продолжения по префиксу: сначала ваши частые слова, затем самые частые в языке. */
+    /** Продолжения по префиксу: сначала ваши частые слова, затем самые частые в языке (с учётом диакритики). */
     private fun completions(lower: String, lang: KeyboardLanguage, limit: Int, prev: String = ""): List<String> {
         val scored = HashMap<String, Float>()
-        val prefix = "${lang.id}:$lower"
+        val useDiacriticFolding = lang.accents.isNotEmpty()
+        val langPrefix = "${lang.id}:"
+        val prefix = "$langPrefix$lower"
         for ((k, n) in userWords) {
-            if (k.length > prefix.length && k.startsWith(prefix)) {
-                val w = k.substring(lang.id.length + 1)
+            if (!k.startsWith(langPrefix)) continue
+            val w = k.substring(langPrefix.length)
+            val matches = if (useDiacriticFolding) {
+                w != lower && matchesTypedPrefix(w, lower) && (w.length > lower.length || foldWord(w) == foldWord(lower))
+            } else {
+                k.length > prefix.length && k.startsWith(prefix)
+            }
+            if (matches) {
                 // случайно набранное один раз (часто — опечатка) в подсказки не лезет
                 if (n < LEARNED && dictFor(lang)?.rank?.containsKey(w) != true) continue
                 scored[w] = min(scored[w] ?: Float.MAX_VALUE, 3f - kotlin.math.ln(1f + n))
@@ -2160,9 +2307,18 @@ object WordPredictorEngine {
                 i++
             }
             top.sortBy { it.second }
-            for ((w, r) in top.take(max(limit * 2, Typo.completionPool))) {
+            val pool = max(limit * 2, Typo.completionPool)
+            for ((w, r) in top.take(pool)) {
                 val s = kotlin.math.ln(2f + r) - 0.7f * kotlin.math.ln(1f + userCount(lang, w))
                 scored[w] = min(scored[w] ?: Float.MAX_VALUE, s)
+            }
+            // Подсказки с диакритикой при наборе без неё (румынский: sa→să, stii→știi, sti→știu/știi и др.)
+            if (useDiacriticFolding) {
+                for ((w, r) in d.foldedCompletions(lower, pool)) {
+                    val boost = if (w.length == lower.length) 0.55f else 0.15f
+                    val s = kotlin.math.ln(2f + r) - 0.7f * kotlin.math.ln(1f + userCount(lang, w)) - boost
+                    scored[w] = min(scored[w] ?: Float.MAX_VALUE, s)
+                }
             }
             // продолжения, обычные после предыдущего слова или пары слов, — даже если само слово не из самых частых
             if (prev.isNotEmpty()) {
@@ -2184,7 +2340,8 @@ object WordPredictorEngine {
                     addAll(d.bigrams?.next(prev).orEmpty())
                 }
                 for (w in after) {
-                    if (w.length > lower.length && w.startsWith(lower)) {
+                    val ok = if (useDiacriticFolding) w != lower && matchesTypedPrefix(w, lower) else w.length > lower.length && w.startsWith(lower)
+                    if (ok) {
                         scored.putIfAbsent(w, kotlin.math.ln(2f + (d.rankOf(w).takeIf { it >= 0 } ?: 100_000)))
                     }
                 }
@@ -2198,7 +2355,17 @@ object WordPredictorEngine {
             }
         }
         if (prev.isNotEmpty()) for (e in scored.entries) e.setValue(e.value - Typo.ctxCompletion * contextBonus(lang, prev, e.key))
-        return scored.entries.sortedBy { it.value }.take(limit).map { properCase(lang, it.key) }
+        // Если набран ASCII-префикс и есть вариант с диакритикой той же формы (știi vs stii), убираем дубликат без диакритики
+        val diacriticFolded = if (useDiacriticFolding && foldWord(lower) == lower) {
+            scored.keys.mapNotNull { w -> val f = foldWord(w); if (f != w) f else null }.toHashSet()
+        } else emptySet()
+        return scored.entries
+            .asSequence()
+            .filter { (w, _) -> diacriticFolded.isEmpty() || w !in diacriticFolded }
+            .sortedBy { it.value }
+            .take(limit)
+            .map { properCase(lang, it.key) }
+            .toList()
     }
 
     fun predict(
@@ -2213,10 +2380,15 @@ object WordPredictorEngine {
         sys: SystemSpell.Result? = null,
         wholeWord: Boolean = false,
         previous2: String = "",
+        contextBefore: String = "",
         cancelled: (() -> Boolean)? = null
     ): PredictionSnapshot? {
         cancelCheck.set(cancelled)
         prev2Local.set(previous2.trim().lowercase())
+        val neuralCtx = contextBefore.ifBlank { listOf(previous2, previous).filter { it.isNotBlank() }.joinToString(" ") }
+        neuralContextLocal.set(neuralCtx)
+        neuralScorerLocal.set(if (neuralCtx.isNotBlank()) NeuralLM.contextScorer(neuralCtx, lang) else null)
+        useNeuralInContextLocal.set(true)
         return try {
             predictInner(word, previous, undo, lang, capitalizeNext, strength, autoCorrect, touches, sys, wholeWord)
         } catch (_: Cancelled) {
@@ -2224,6 +2396,9 @@ object WordPredictorEngine {
         } finally {
             cancelCheck.set(null)
             prev2Local.set("")
+            neuralContextLocal.set(null)
+            neuralScorerLocal.set(null)
+            useNeuralInContextLocal.set(false)
         }
     }
 
@@ -2375,6 +2550,19 @@ object WordPredictorEngine {
                     val pts = if (e.value >= 2) 12f + 2.2f * kotlin.math.ln(1f + e.value) else 1.8f
                     addScore(w, pts)
                 }
+            // свои связки на других языках (набраны хотя бы дважды): «morning» → «සුදූ» подсказывается и на
+            // английской раскладке — смешанные фразы набирают, не переключая язык ради одной подсказки
+            val ownLang = "${lang.id}:"
+            val after = "$prev|"
+            userBigrams.entries.asSequence()
+                .filter { e ->
+                    val k = e.key
+                    e.value >= 2 && !k.startsWith(ownLang) && !k.startsWith("$EMOJI_LANG:") &&
+                        k.indexOf(':').let { c -> c > 0 && k.startsWith(after, c + 1) }
+                }
+                .sortedByDescending { it.value }
+                .take(3)
+                .forEach { e -> addScore(e.key.substring(e.key.indexOf(':') + 1 + after.length), 10f + 2f * kotlin.math.ln(1f + e.value)) }
             // разговорные тройки слов
             val curatedTri = if (p2.isNotEmpty()) when (lang.baseId) {
                 "ru" -> ruTrigrams["$p2|$prev"].orEmpty()
@@ -2414,13 +2602,22 @@ object WordPredictorEngine {
                 val c = biModel.cost(prev, w).takeIf { it >= 0f } ?: (3.0f + idx * 0.4f)
                 addScore(w, (Typo.ctxCap - c).coerceAtLeast(0.3f) * 1.15f + (0.7f - idx * 0.06f).coerceAtLeast(0f))
             }
+            // нейросеть ruBERT-tiny2 (русский + английский): понимает контекст всего предложения и падежи.
+            // У новых пользователей (пока нет своих биграмм) даём ей больший вес, чтобы подсказки сразу были умными.
+            val neuralCtx = neuralContextLocal.get().orEmpty().ifBlank { listOf(p2, prev).filter { it.isNotBlank() }.joinToString(" ") }
+            if (neuralCtx.isNotBlank() && NeuralLM.isReady(lang)) {
+                val neuralScale = if (userBigrams.size < 30) 1.55f else 1.20f
+                NeuralLM.predictNext(neuralCtx, lang, limit = 6).forEachIndexed { idx, (w, pts) ->
+                    addScore(w, pts * neuralScale + (1.4f - idx * 0.16f).coerceAtLeast(0f))
+                }
+            }
             scored.entries.sortedByDescending { it.value }.take(3).forEach { (w, _) ->
                 set.add(properCase(lang, w))
             }
         }
         // остальное — самые частые слова языка, чтобы строка подсказок не стояла пустой («…»)
         if (set.size < 3) {
-            val starters = if (prev.isEmpty()) SENTENCE_STARTERS[lang.id].orEmpty() else emptyList()
+            val starters = if (prev.isEmpty()) (SENTENCE_STARTERS[lang.id] ?: lang.dict?.let { SENTENCE_STARTERS[it] }).orEmpty() else emptyList()
             for (w in starters) if (set.size < 3) set.add(w)
             val top = d?.words
             if (top != null) {
@@ -2429,7 +2626,10 @@ object WordPredictorEngine {
                 var i = 0
                 while (set.size < 3 && i < min(top.size, 60)) {
                     val w = top[i++]
-                    if (w != prev && w.isNotBlank() && w.all { it.isLetter() } && !(skipMine && d.mine.containsKey(w))) set.add(w)
+                    // огласовки — часть слова: раньше «මේ», «ඇති» (и любое слово хинди или тамильского с огласовкой) отсеивались
+                    if (w != prev && w.isNotBlank() && w.all(::isWordChar) && w.any { it.isLetter() } &&
+                        !(skipMine && d.mine.containsKey(w))
+                    ) set.add(w)
                 }
             }
         }
@@ -2440,7 +2640,13 @@ object WordPredictorEngine {
         val left = if (undo != null) {
             SuggestionChipModel("↶ ${undo.originalWord}", undo.originalWord, isUndo = true)
         } else SuggestionChipModel(b, b)
-        val right = if (undo != null) SuggestionChipModel(b, b) else SuggestionChipModel(c, c)
+        // эмодзи, которое обычно ставят после этого слова, — справа, вместо третьего слова
+        val emoji = if (prev.isNotEmpty()) emojiAfter(prev).firstOrNull() else null
+        val right = when {
+            emoji != null -> SuggestionChipModel(emoji, emoji, isEmoji = true)
+            undo != null -> SuggestionChipModel(b, b)
+            else -> SuggestionChipModel(c, c)
+        }
         return PredictionSnapshot(listOf(left, SuggestionChipModel(a, a, isPrimary = true), right), null, "")
     }
 }

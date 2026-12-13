@@ -1,0 +1,46 @@
+name: Release signing
+description: Puts the release keystore from repository secrets on disk and points local.properties at it
+
+inputs:
+  keystore-base64:
+    description: Keystore file, base64-encoded (secret KEYSTORE_BASE64)
+    required: true
+  keystore-password:
+    description: Password of the keystore file (secret KEYSTORE_PASSWORD)
+    required: true
+  key-alias:
+    description: Alias of the key inside the keystore (secret KEY_ALIAS)
+    required: true
+  key-password:
+    description: Password of the key entry (secret KEY_PASSWORD)
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Write keystore and local.properties
+      shell: bash
+      env:
+        KEYSTORE_BASE64: ${{ inputs.keystore-base64 }}
+        KEYSTORE_PASSWORD: ${{ inputs.keystore-password }}
+        KEY_ALIAS: ${{ inputs.key-alias }}
+        KEY_PASSWORD: ${{ inputs.key-password }}
+      run: |
+        for v in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+          if [ -z "${!v}" ]; then
+            echo "::error::Secret $v is not set (Settings -> Secrets and variables -> Actions)"
+            exit 1
+          fi
+        done
+        store="$RUNNER_TEMP/release.keystore"
+        printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > "$store"
+        # app/build.gradle.kts reads the release signing config from local.properties
+        {
+          echo "RELEASE_STORE_FILE=$store"
+          echo "RELEASE_STORE_PASSWORD=$KEYSTORE_PASSWORD"
+          echo "RELEASE_KEY_ALIAS=$KEY_ALIAS"
+          echo "RELEASE_KEY_PASSWORD=$KEY_PASSWORD"
+        } >> local.properties
+        # fail early with a clear message if a password or the alias is wrong
+        keytool -list -keystore "$store" -storepass "$KEYSTORE_PASSWORD" -alias "$KEY_ALIAS" > /dev/null \
+          || { echo "::error::Cannot open the keystore with KEYSTORE_PASSWORD / KEY_ALIAS"; exit 1; }

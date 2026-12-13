@@ -150,7 +150,7 @@ object Pinyin {
     private fun load(context: Context, v: String): Dict {
         val entries = ArrayList<Triple<String, String, Int>>(48_000)
         val valid = HashSet<String>(512)
-        context.assets.open("zh/$v.txt").bufferedReader().useLines { lines ->
+        AssetText.open(context, "zh/$v.txt").useLines { lines ->
             var rank = 0
             for (line in lines) {
                 val tab = line.indexOf('\t')
@@ -388,7 +388,7 @@ object KanjiDict {
         scope.launch {
             runCatching {
                 val m = HashMap<String, Entry>(120_000)
-                app.assets.open("ja/ja_kanji.txt").bufferedReader().useLines { lines ->
+                AssetText.open(app, "ja/ja_kanji.txt").useLines { lines ->
                     for (line in lines) {
                         val p = line.split('\t')
                         if (p.size < 3) continue

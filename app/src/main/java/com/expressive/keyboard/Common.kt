@@ -174,6 +174,16 @@ internal fun java.io.InputStream.readLimited(max: Int = 2 shl 20): String = use 
 
 
 /** Включено ли энергосбережение системы; что при этом выключается — KeyboardSettings.forPower. */
+/**
+ * Текущее поле просит приватный ввод (IME_FLAG_NO_PERSONALIZED_LEARNING): вкладка инкогнито браузера.
+ * [dismissed] — пользователь выключил авто-инкогнито кнопкой на панели для этого поля.
+ */
+object FieldPrivacy {
+    var requested by androidx.compose.runtime.mutableStateOf(false)
+    var dismissed by androidx.compose.runtime.mutableStateOf(false)
+    val active: Boolean get() = requested && !dismissed
+}
+
 object PowerState {
     var saver by androidx.compose.runtime.mutableStateOf(false)
         private set

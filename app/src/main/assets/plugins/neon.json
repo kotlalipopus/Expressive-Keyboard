@@ -1,149 +1,187 @@
 {
   "id": "builtin.neon",
   "name": "Неон",
-  "version": "4.0",
+  "version": "5.0",
   "author": "Expressive Keyboard",
-  "description": "Бархатный ночной фон с мягким неоновым свечением, кристально-бирюзовые и фиолетовые контуры, объёмный градиентный Enter.",
+  "description": "Тёмный сливовый фон с мягким розово-фиолетовым неоновым свечением, сиреневые клавиши с тонкими светящимися контурами, фиолетовый Shift и Enter, шрифт Tektur.",
   "icon": "🌃",
   "skin": {
     "keyboard": {
       "background": {
         "colors": [
-          "#070610",
-          "#0E0A1F",
-          "#090B17"
+          "#231D27",
+          "#251E2A",
+          "#201A24"
         ],
-        "angle": 120
+        "angle": 180
       },
       "orbs": [
         {
-          "color": "#389D4EDD",
-          "x": 0.88,
-          "y": 1.05,
-          "r": 0.65
+          "color": "#2EA654B8",
+          "x": 0.5,
+          "y": 0.68,
+          "r": 0.68
         },
         {
-          "color": "#2E00E5FF",
+          "color": "#20C86ED8",
           "x": 0.12,
-          "y": -0.08,
-          "r": 0.58
+          "y": 0.16,
+          "r": 0.24
+        },
+        {
+          "color": "#20C86ED8",
+          "x": 0.88,
+          "y": 0.16,
+          "r": 0.24
         }
       ],
-      "trail": "#00E5FF",
-      "corner": 24
+      "trail": "#E08CF5",
+      "corner": 22,
+      "font": "tektur"
     },
     "colors": {
-      "background": "#0B0818",
-      "key": "#15122B",
-      "keyText": "#ECFDFF",
-      "func": "#1B1433",
-      "funcText": "#F0E5FF",
-      "accent": "#00E5FF",
-      "accentText": "#06121A"
+      "background": "#231D27",
+      "key": "#8F5A90",
+      "keyText": "#FFCCFB",
+      "func": "#8B588D",
+      "funcText": "#FFCCFB",
+      "accent": "#8D52A8",
+      "accentText": "#2E0D54"
     },
     "keys": {
       "*": {
         "material": "outline",
         "background": {
           "colors": [
-            "#1A1736",
-            "#110E24"
+            "#845484",
+            "#9A639D"
           ],
-          "angle": 150
+          "angle": 90
         },
-        "border": "#8C00E5FF",
+        "border": "#D6A0DA",
         "borderWidth": 1.15,
-        "glow": "#3300E5FF",
-        "text": "#ECFDFF",
-        "textGlow": "#5500E5FF",
+        "glow": "#D0C86ED8",
+        "text": "#FFCCFB",
+        "textGlow": "#4DFF9CF8",
         "pressedBackground": {
           "colors": [
-            "#00E5FF",
-            "#38BDF8"
+            "#884CA3",
+            "#9B5CB4"
           ],
-          "angle": 135
+          "angle": 90
         },
-        "pressedText": "#06121A",
-        "press": "bounce",
-        "pressScale": 1.05,
-        "radius": 12,
-        "inset": 1.5,
+        "pressedText": "#2E0D54",
+        "press": "scale",
+        "pressScale": 0.97,
+        "radius": 7,
+        "pressedRadius": 14,
+        "inset": 0.5,
         "hideHint": true
+      },
+      "letter": {
+        "pressedRadius": 32
       },
       "func": {
         "background": {
           "colors": [
-            "#20163A",
-            "#150F29"
+            "#845484",
+            "#98619B"
           ],
-          "angle": 150
+          "angle": 90
         },
-        "border": "#8CC084FC",
-        "glow": "#33C084FC",
-        "text": "#F0E5FF",
-        "textGlow": "#55C084FC",
-        "pressedBackground": "#C084FC",
-        "pressedText": "#120B24"
+        "border": "#D6A0DA",
+        "glow": "#CCC86ED8",
+        "text": "#FFCCFB",
+        "textGlow": "#4DFF9CF8",
+        "pressedBackground": {
+          "colors": [
+            "#884CA3",
+            "#9B5CB4"
+          ],
+          "angle": 90
+        },
+        "pressedText": "#2E0D54"
       },
       "space": {
         "background": {
           "colors": [
-            "#171430",
-            "#120F26"
+            "#845484",
+            "#9A639D"
           ],
           "angle": 90
         },
-        "border": "#6600E5FF",
-        "glow": "#2200E5FF",
-        "text": "#A5F3FC",
-        "fontScale": 0.9
+        "border": "#D6A0DA",
+        "glow": "#CCC86ED8",
+        "text": "#FFE8FF",
+        "fontScale": 1.05
       },
       "enter": {
-        "material": "solid",
         "background": {
           "colors": [
-            "#00E5FF",
-            "#7C5CFF",
-            "#D946EF"
+            "#834BA0",
+            "#9859B0"
           ],
-          "angle": 135
+          "angle": 90
         },
-        "border": "#66FFFFFF",
-        "borderWidth": 0.8,
-        "text": "#FFFFFF",
-        "glow": "#8000E5FF",
-        "pressedBackground": "#E6FBFF",
-        "pressedText": "#06121A"
+        "border": "#CFA0DD",
+        "borderWidth": 1.15,
+        "glow": "#D8B862E0",
+        "text": "#2D0D54",
+        "textGlow": "#00000000",
+        "pressedBackground": {
+          "colors": [
+            "#9A5CC0",
+            "#B06ED4"
+          ],
+          "angle": 90
+        },
+        "pressedText": "#1F083B"
       }
     },
     "popup": {
-      "radius": 14,
-      "background": "#181330",
-      "border": "#00E5FF",
-      "text": "#ECFDFF",
-      "pressedBackground": "#00E5FF",
-      "pressedText": "#06121A"
+      "material": "outline",
+      "radius": 8,
+      "background": "#D6B26EB4",
+      "border": "#F9B8F8",
+      "borderWidth": 1.2,
+      "glow": "#B8D872E8",
+      "text": "#320B57",
+      "pressedBackground": "#9E5BB9",
+      "pressedText": "#2B094C",
+      "fontWeight": 500
     },
     "chips": {
       "material": "none",
-      "text": "#CFFAFE"
+      "borderWidth": 0,
+      "text": "#FFD3FC",
+      "pressedText": "#FFE4FE",
+      "textGlow": "#59FF9CF8"
     },
     "buttons": {
       "material": "outline",
-      "background": "#171430",
-      "border": "#8000E5FF",
+      "shape": "rounded",
+      "radius": 7,
+      "background": {
+        "colors": [
+          "#845484",
+          "#98619B"
+        ],
+        "angle": 90
+      },
+      "border": "#D6A0DA",
       "borderWidth": 1.15,
-      "glow": "#3300E5FF",
-      "text": "#A5F3FC",
-      "pressedBackground": "#00E5FF"
+      "glow": "#CCC86ED8",
+      "text": "#FFCCFB",
+      "pressedBackground": "#9658AE",
+      "pressedText": "#2E0D54"
     },
     "panel": {
       "material": "outline",
-      "background": "#CC100C22",
-      "border": "#5900E5FF",
-      "borderWidth": 1,
-      "glow": "#00000000",
-      "radius": 22
+      "background": "#EB231D27",
+      "border": "#B0D6A0DA",
+      "borderWidth": 1.1,
+      "glow": "#55C86ED8",
+      "radius": 18
     }
   }
 }

@@ -153,7 +153,7 @@ class GlideEval {
                 name, n, 100.0 * top1 / n, 100.0 * top3 / n, ms, misses))
         }
         val out = File("build/eval/glide.txt")
-        out.parentFile.mkdirs()
+        out.parentFile?.mkdirs()
         out.writeText(report.toString())
         println(report)
     }

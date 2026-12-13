@@ -152,6 +152,7 @@ private const val KEEP_PAGE_ANY_FIELD = "*"
 
 internal data class FieldFlags(
     val isPassword: Boolean = false,
+    val isUri: Boolean = false,
     val suggestions: Boolean = true,
     val autoCorrect: Boolean = true,
     val autoCap: Boolean = false,
@@ -162,7 +163,8 @@ internal data class FieldFlags(
 private const val RESTORE_DELETED = "\u0000restore"
 
 /** Два последних слова перед курсором, между ними — только пробелы. */
-private val PREV2_RE = Regex("([\\p{L}\\p{M}'’-]+)\\s+([\\p{L}\\p{M}'’-]+)\\s*$")
+// ZWJ — внутри сингальских слов (ප්‍රශ්න)
+private val PREV2_RE = Regex("([\\p{L}\\p{M}\u200D'’-]+)\\s+([\\p{L}\\p{M}\u200D'’-]+)\\s*$")
 
 class ComposeKeyboardService : InputMethodService(),
     LifecycleOwner, ViewModelStoreOwner, SavedStateRegistryOwner, KeyboardActions, ScriptBridge {
@@ -290,16 +292,19 @@ class ComposeKeyboardService : InputMethodService(),
      */
     private var settingsBase: KeyboardSettings? = null
     private var settingsSaver: Boolean? = null
+    private var settingsPrivate: Boolean? = null
     @Volatile private var settingsCached: KeyboardSettings? = null
 
     private val settings: KeyboardSettings get() {
         val base = KeyboardPrefs.current(this)
         val saver = PowerState.saver
+        val private = FieldPrivacy.active
         val cached = settingsCached
-        if (cached != null && base === settingsBase && saver == settingsSaver) return cached
-        return base.forPower(saver).also {
+        if (cached != null && base === settingsBase && saver == settingsSaver && private == settingsPrivate) return cached
+        return base.forPower(saver).forField(private).also {
             settingsBase = base
             settingsSaver = saver
+            settingsPrivate = private
             settingsCached = it
         }
     }
@@ -434,6 +439,8 @@ class ComposeKeyboardService : InputMethodService(),
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
         KeyboardPrefs.ensureInit(this)
         WordPredictorEngine.ensureInitialized(this)
+        NeuralSwipeDecoder.ensureLoaded(this)
+        NeuralLM.ensureLoaded(this)
         EmojiCatalog.warmUp(this)
         EmojiRecents.load(this)
         IconStore.ensureLoaded(this)
@@ -659,10 +666,15 @@ class ComposeKeyboardService : InputMethodService(),
         applyWindowColors()
         // подтип ввода (язык проверки правописания в приложении) — под текущий язык клавиатуры
         val enabled = Languages.enabled(settings)
+        val lang = kb.language
         // после показа окна: переключение подтипа в самом начале ввода сбивало бы приложение
         serviceScope.launch(Dispatchers.Main) {
             Subtypes.register(this@ComposeKeyboardService, enabled)
-            Subtypes.switchTo(this@ComposeKeyboardService, kb.language, verify = !restarting)
+            if (!Subtypes.switchTo(this@ComposeKeyboardService, lang)) {
+                // Если новый доп. подтип только что отправлен в IMMS, даём системе момент обновить список
+                delay(150L)
+                if (kb.language == lang) Subtypes.switchTo(this@ComposeKeyboardService, lang)
+            }
         }
         ClipStore.scanScreenshots(this, settings, ::onScreenshot)
     }
@@ -725,6 +737,7 @@ class ComposeKeyboardService : InputMethodService(),
         super.onFinishInputView(finishingInput)
         ScriptHost.closeModScreen()
         deletedText = null
+        redoDeletedText = null
         invalidatePredictions()
         inputGeneration++
         kb.inlineSuggestions = emptyList()
@@ -735,7 +748,7 @@ class ComposeKeyboardService : InputMethodService(),
         autoSpace = false
         // «Отменить» правку ИИ относится только к этому полю и этому показу клавиатуры
         clearAiUndo()
-        if (kb.panel == ActivePanel.VOICE) voice.stop()
+        if (voice.listening || kb.panel == ActivePanel.VOICE) voice.stop()
         WordPredictorEngine.flush()
         ScriptHost.emit("finish")
     }
@@ -743,6 +756,8 @@ class ComposeKeyboardService : InputMethodService(),
     override fun onWindowShown() {
         super.onWindowShown()
         kb.instantUi = false
+        kb.windowVisible = true
+        kb.openGeneration++
         moveLifecycle(Lifecycle.State.RESUMED)
         voice.refreshPermission()
         syncClipboard()
@@ -754,8 +769,14 @@ class ComposeKeyboardService : InputMethodService(),
         // система иногда молча сбрасывает размытие окна (после чужого окна поверх, мастера настройки, смены темы):
         // фон-дымка остаётся, а размытия нет — клавиатура выглядела просто полупрозрачной. Радиус ставим заново при
         // каждом показе: это дёшево и не мигает, фон окна не трогаем
-        if (Build.VERSION.SDK_INT >= 31 && blurRadius > 0 && blurDrawable != null) {
-            runCatching { window?.window?.setBackgroundBlurRadius(blurRadius) }
+        overflowStreak = 0
+        if (Build.VERSION.SDK_INT >= 31 && blurRadius > 0) {
+            val clamped = blurRadius.coerceIn(1, 150)
+            if (SamsungBlur.available && SamsungBlur.isSystemAllowed(this)) {
+                SamsungBlur.apply(inputView, clamped, blurTint, blurCornerDp * resources.displayMetrics.density)
+            } else if (blurDrawable != null) {
+                runCatching { window?.window?.setBackgroundBlurRadius(clamped) }
+            }
         }
         // высоту окна сравниваем с клавиатурой один раз, когда окно уже показалось: раньше это делалось при каждой
         // перекладке, и посреди анимации ответ на миг менялся — размытие выключалось и включалось, вся клавиатура
@@ -783,6 +804,7 @@ class ComposeKeyboardService : InputMethodService(),
     override fun onWindowHidden() {
         super.onWindowHidden()
         kb.instantUi = true
+        kb.windowVisible = false
         deletedText = null
         toolsAfterPanel = false
         invalidatePredictions()
@@ -798,11 +820,21 @@ class ComposeKeyboardService : InputMethodService(),
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND && !isInputViewShown) WordPredictorEngine.trimMemory()
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND && !isInputViewShown) {
+            WordPredictorEngine.trimMemory()
+            // картинки (листы эмодзи до 16 МБ, миниатюры буфера, свои иконки) заново читаются при следующем показе
+            EmojiStyles.trimMemory()
+            ClipImages.trimMemory()
+            IconStore.trimMemory()
+        }
     }
 
     override fun onConfigureWindow(win: Window, isFullscreen: Boolean, isCandidatesOnly: Boolean) {
         super.onConfigureWindow(win, isFullscreen, isCandidatesOnly)
+        if (!isFullscreen && !settings.floating && ScriptHost.modScreen == null) {
+            win.setLayout(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT)
+            win.setGravity(android.view.Gravity.BOTTOM)
+        }
         applyWindowColors()
     }
 
@@ -844,18 +876,44 @@ class ComposeKeyboardService : InputMethodService(),
                 appliedWindow = w
                 appliedBg = bg
                 if (blur) {
-                    // размытие повторяет форму фона окна: скруглённый сверху прямоугольник с дымкой
-                    val r = blurCornerDp * resources.displayMetrics.density
-                    val shape = android.graphics.drawable.GradientDrawable().apply {
-                        setColor(blurTint)
-                        // одинаковый радиус у всех углов: только тогда контур фона — скруглённый прямоугольник,
-                        // и система скругляет по нему размытие (иначе оно торчит за углами клавиатуры)
-                        cornerRadius = r
+                    w.setFormat(android.graphics.PixelFormat.TRANSLUCENT)
+                    w.setDimAmount(0f)
+                    if (!settings.floating && ScriptHost.modScreen == null) {
+                        w.setLayout(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT)
+                        w.setGravity(android.view.Gravity.BOTTOM)
                     }
-                    blurDrawable = shape
-                    w.setBackgroundDrawable(shape)
-                    w.setBackgroundBlurRadius(blurRadius)
+                    // Слишком большой радиус (>150px) на HyperOS/Samsung/Vivo система может молча игнорировать
+                    val clampedRadius = blurRadius.coerceIn(1, 150)
+                    val r = blurCornerDp * resources.displayMetrics.density
+                    val samsungApplied = SamsungBlur.isSystemAllowed(this) &&
+                        SamsungBlur.apply(inputView, clampedRadius, blurTint, r)
+                    if (samsungApplied) {
+                        // На Samsung One UI размытие и дымка рисуются прямо на inputView через SemBlurInfo
+                        blurDrawable = null
+                        w.setBackgroundDrawable(ColorDrawable(AndroidColor.TRANSPARENT))
+                        w.setBackgroundBlurRadius(0)
+                    } else {
+                        SamsungBlur.clear(inputView)
+                        // размытие повторяет форму фона окна: скруглённый сверху прямоугольник с дымкой
+                        val shape = android.graphics.drawable.GradientDrawable().apply {
+                            setColor(blurTint)
+                            // одинаковый радиус у всех углов: только тогда контур фона — скруглённый прямоугольник,
+                            // и система скругляет по нему размытие (иначе оно торчит за углами клавиатуры)
+                            cornerRadius = r
+                        }
+                        blurDrawable = shape
+                        w.setBackgroundDrawable(shape)
+                        w.setBackgroundBlurRadius(clampedRadius)
+                        if (!w.decorView.isAttachedToWindow) {
+                            w.decorView.post {
+                                if (blurRadius > 0 && blurDrawable === shape) {
+                                    runCatching { w.setBackgroundBlurRadius(blurRadius.coerceIn(1, 150)) }
+                                }
+                            }
+                        }
+                    }
                 } else {
+                    SamsungBlur.clear(inputView)
                     blurDrawable = null
                     w.setBackgroundDrawable(ColorDrawable(AndroidColor.TRANSPARENT))
                     if (Build.VERSION.SDK_INT >= 31) w.setBackgroundBlurRadius(0)
@@ -897,7 +955,13 @@ class ComposeKeyboardService : InputMethodService(),
 
     private fun fitBlurToKeyboard() {
         if (Build.VERSION.SDK_INT < 31) return
-        val decor = window?.window?.decorView ?: return
+        if (SamsungBlur.available && SamsungBlur.isSystemAllowed(this)) {
+            overflowStreak = 0
+            if (WindowBlur.overflow) WindowBlur.overflow = false
+            return
+        }
+        val w = window?.window ?: return
+        val decor = w.decorView
         val v = inputView ?: return
         if (!v.isAttachedToWindow || v.height == 0 || decor.height == 0 || !isInputViewShown) return
         val d = resources.displayMetrics.density
@@ -905,6 +969,13 @@ class ComposeKeyboardService : InputMethodService(),
         // в окне клавиатуры: размытие под ней только продолжает фон вниз. Раньше из-за этого размытие
         // выключалось у многих (жестовая навигация, Android 13+). Выключаем, только если окно намного выше.
         val overflow = decor.height - v.height > (96 * d).toInt() || decor.width - v.width > (4 * d).toInt()
+        if (overflow && !settings.floating && ScriptHost.modScreen == null && overflowStreak == 0) {
+            // Пробуем вернуть окну высоту по содержимому (например, после выхода из плавающего режима)
+            runCatching {
+                w.setLayout(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT)
+                w.setGravity(android.view.Gravity.BOTTOM)
+            }
+        }
         // выключаем размытие только если окно высокое несколько проверок подряд: на миг оно бывает выше при анимации
         overflowStreak = if (overflow) overflowStreak + 1 else 0
         val off = overflowStreak >= 3
@@ -927,23 +998,26 @@ class ComposeKeyboardService : InputMethodService(),
             variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD ||
             variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD)) ||
             (cls == InputType.TYPE_CLASS_NUMBER && variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD)
-        val addressLike = text && (variation == InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS ||
-            variation == InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS ||
-            variation == InputType.TYPE_TEXT_VARIATION_URI)
+        val emailLike = text && (variation == InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS ||
+            variation == InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS)
+        val isUri = text && variation == InputType.TYPE_TEXT_VARIATION_URI
         val noSuggest = (type and InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS) != 0
         val capFlags = InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_FLAG_CAP_WORDS or
             InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
         // Minecraft's chat can retain the previous composing text when it is replaced.
         // Commit each key separately there so the editor never receives the prefix twice.
         val directTyping = info.packageName == "com.mojang.minecraftpe"
-        val suggestions = text && !password && !addressLike && !directTyping
+        // В адресной строке браузера (URI / Omnibox) показываем подсказки для поисковых запросов,
+        // но автоисправление держим выключенным, чтобы случайно не портить URL.
+        val suggestions = text && !password && !emailLike && !directTyping
         return FieldFlags(
             isPassword = password,
+            isUri = isUri,
             suggestions = suggestions,
             // многие приложения ставят «без подсказок» в обычные поля сообщений — из-за этого исправления
             // работали лишь в части приложений; по настройке исправляем везде, кроме паролей, почты и адресов
-            autoCorrect = suggestions && (!noSuggest || settings.correctEverywhere),
-            autoCap = text && !password && !addressLike && (type and capFlags) != 0,
+            autoCorrect = suggestions && !isUri && (!noSuggest || settings.correctEverywhere),
+            autoCap = text && !password && !emailLike && !isUri && (type and capFlags) != 0,
             directTyping = directTyping
         )
     }
@@ -952,18 +1026,32 @@ class ComposeKeyboardService : InputMethodService(),
     private fun fieldKey(info: EditorInfo?): String =
         (info?.packageName ?: "") + "/" + (info?.fieldId ?: -1)
 
+    private var privacyFieldKey = ""
+
     private fun resetForInput(info: EditorInfo?, restarting: Boolean) {
         invalidatePredictions()
         deletedText = null
+        redoDeletedText = null
         pendingTouch = null
         wordTouches.clear()
         touchesFor = ""
         inputGeneration++
+        // вкладка инкогнито браузера (как в Gboard): приложение просит не учиться на вводе
+        if (!restarting || fieldKey(info) != privacyFieldKey) FieldPrivacy.dismissed = false
+        privacyFieldKey = fieldKey(info)
+        FieldPrivacy.requested = info != null &&
+            (info.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0
         flags = computeFlags(info)
         kb.passwordField = flags.isPassword
         // в поле пароля и в инкогнито моды не видят ни набираемого текста, ни буфера
         ScriptHost.privateMode = flags.isPassword || settings.incognito
-        kb.glideAllowed = flags.suggestions
+        val inputType0 = info?.inputType ?: 0
+        val cls0 = inputType0 and InputType.TYPE_MASK_CLASS
+        val var0 = inputType0 and InputType.TYPE_MASK_VARIATION
+        val emailLike = cls0 == InputType.TYPE_CLASS_TEXT && (var0 == InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS ||
+            var0 == InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS)
+        kb.glideAllowed = flags.suggestions || (!flags.isPassword && !flags.directTyping && !emailLike &&
+            (cls0 == InputType.TYPE_CLASS_TEXT || cls0 == InputType.TYPE_NULL))
         glideWord = false
         tokenHasSymbol = true
         composing = ""
@@ -977,6 +1065,7 @@ class ComposeKeyboardService : InputMethodService(),
         // язык могли выключить в настройках
         val enabled = Languages.enabled(settings)
         if (enabled.none { it == kb.language }) kb.language = enabled.first()
+        WordPredictorEngine.prepare(this, kb.language)
         expSelStart = info?.initialSelStart ?: -1
         expSelEnd = info?.initialSelEnd ?: -1
         val imeOptions = info?.imeOptions ?: 0
@@ -989,6 +1078,8 @@ class ComposeKeyboardService : InputMethodService(),
             kb.toolsDismissed = false
             kb.translatorInput = ""
             kb.translatorCursor = 0
+            kb.translatorResult = ""
+            kb.translatorLoading = false
         }
         val cls = (info?.inputType ?: 0) and InputType.TYPE_MASK_CLASS
         val numeric = cls == InputType.TYPE_CLASS_NUMBER || cls == InputType.TYPE_CLASS_PHONE ||
@@ -1033,7 +1124,8 @@ class ComposeKeyboardService : InputMethodService(),
     }
 
     /** У письменностей без заглавных Shift включает второй ряд букв — его нельзя включать автоматически. */
-    private fun autoCapAllowed() = flags.autoCap && settings.autoCapitalize && kb.language.hasCase
+    private fun autoCapAllowed() = flags.autoCap && settings.autoCapitalize && kb.language.hasCase &&
+        kb.language.composer != Composer.BANGLA_PHONETIC && kb.language.composer != Composer.SINGLISH
 
     private fun requestAutoCap() {
         if (autoCapAllowed() && kb.shift == ShiftState.OFF) {
@@ -1298,9 +1390,29 @@ class ComposeKeyboardService : InputMethodService(),
             }
             return
         }
+        if (comp == Composer.SINGLISH && flags.suggestions && composing.isNotEmpty() && rawComposing.isNotEmpty()) {
+            if (kb.candidates.isNotEmpty()) kb.candidates = emptyList()
+            DynamicZones.disable()
+            val raw = rawComposing
+            val lang = kb.language
+            val lex = singlishLexicon()
+            predictionJob = serviceScope.launch {
+                val row = withContext(Dispatchers.Default) { singlishRow(lang, raw, lex) }
+                if (rawComposing == raw) kb.suggestions = row
+            }
+            return
+        }
         if (kb.candidates.isNotEmpty()) kb.candidates = emptyList()
         updateZones()
         if (!flags.suggestions) {
+            kb.suggestions = SuggestionChipModel.EMPTY_ROW
+            precomputed = null
+            precomputedOwn = null
+            precomputedFor = ""
+            return
+        }
+        if (isTypingUrl()) {
+            kb.fieldEmpty = false
             kb.suggestions = SuggestionChipModel.EMPTY_ROW
             precomputed = null
             precomputedOwn = null
@@ -1330,13 +1442,17 @@ class ComposeKeyboardService : InputMethodService(),
             delay(24L)
             val touches = touchesOf(word)
             val shortcutKey = word.lowercase()
-            val shortcut = if (word.isNotEmpty()) PluginRepository.shortcuts[shortcutKey] else null
+            // свои сокращения пользователя важнее сокращений плагинов
+            val shortcut = if (word.isNotEmpty()) {
+                TextShortcuts.lookup(this@ComposeKeyboardService, word) ?: PluginRepository.shortcuts[shortcutKey]
+            } else null
             val personalShortcut = if (word.isNotEmpty() && shortcut == null) WordPredictorEngine.personalShortcuts[shortcutKey] else null
             val prev2 = if (flags.isPassword) "" else wordBeforePrevious(prev)
+            val ctxBefore = if (flags.isPassword) "" else contextBeforeWord(word)
             val extra = if (ScriptHost.has("suggest")) ScriptHost.suggestions(word, prev) else emptyList()
             val snap = withContext(Dispatchers.Default) {
                 val me = coroutineContext[Job]
-                WordPredictorEngine.predict(word, prev, u, lang, capNext, s.autoCorrectStrength, correct, touches, sys, previous2 = prev2, cancelled = { me?.isActive == false })
+                WordPredictorEngine.predict(word, prev, u, lang, capNext, s.autoCorrectStrength, correct, touches, sys, previous2 = prev2, contextBefore = ctxBefore, cancelled = { me?.isActive == false })
             } ?: return@launch
             val chips = snap.chips.toMutableList()
             if (extra.isNotEmpty()) {
@@ -1344,12 +1460,24 @@ class ComposeKeyboardService : InputMethodService(),
                 extra.getOrNull(1)?.let { chips[2] = SuggestionChipModel(it, it, isKeepExact = true) }
             }
             if (shortcut != null) {
-                // сокращение плагина показываем главной подсказкой
+                // своё сокращение или сокращение плагина показываем главной подсказкой
                 val expanded = PluginTemplates.expand(shortcut, clipboard = firstTextClip())
                 chips[1] = SuggestionChipModel("→ " + expanded.replace('\n', ' ').take(24), expanded, isPrimary = true, isKeepExact = true)
             } else if (personalShortcut != null) {
                 // сокращение из личного словаря Android
                 chips[1] = SuggestionChipModel("→ " + personalShortcut.take(24), personalShortcut, isPrimary = true, isKeepExact = true)
+            } else if (s.emojiSuggestions && extra.isEmpty()) {
+                // подсказка эмодзи по текущему слову (или только что введённому перед пробелом) — как на iPhone
+                val emojiQuery = when {
+                    word.isNotEmpty() -> word
+                    lastActionWasSpace && prev.isNotEmpty() -> prev
+                    else -> ""
+                }
+                if (emojiQuery.isNotEmpty()) {
+                    EmojiCatalog.suggestForWord(emojiQuery)?.let { em ->
+                        chips[2] = SuggestionChipModel(em, em, isEmoji = true)
+                    }
+                }
             }
             kb.suggestions = chips
             precomputed = snap.autoCorrection
@@ -1358,11 +1486,37 @@ class ComposeKeyboardService : InputMethodService(),
         }
     }
 
+    /**
+     * Singlish: в середине — то, что вставит пробел (лучший вариант), слева — следующий вариант из словаря
+     * или самое частое продолжение, справа — набранная латиница как есть (для английских слов).
+     */
+    private fun singlishRow(lang: KeyboardLanguage, raw: String, lex: SinglishInput.Lexicon?): List<SuggestionChipModel> {
+        val r = SinglishInput.read(raw, lex)
+        val options = LinkedHashSet<String>()
+        options += r.best
+        options += r.words
+        if (options.size < 2 && lex != null) options += WordPredictorEngine.completionsFor(lang, r.best, 3)
+        val second = options.drop(1).firstOrNull()
+        return listOf(
+            second?.let { SuggestionChipModel(it, it) } ?: SuggestionChipModel.EMPTY,
+            SuggestionChipModel(r.best, r.best, isPrimary = true),
+            SuggestionChipModel(raw, raw, isKeepExact = true)
+        )
+    }
+
+    /** В адресной строке браузера пользователь сейчас набирает URL (://, точка или / без пробелов). */
+    private fun isTypingUrl(): Boolean {
+        if (!flags.isUri) return false
+        val before = runCatching { currentInputConnection?.getTextBeforeCursor(64, 0)?.toString() }.getOrNull() ?: return false
+        val token = before.substringAfterLast(' ').substringAfterLast('\n')
+        if (token.isEmpty()) return false
+        return "://" in token || '.' in token || '/' in token
+    }
+
     /** Динамические зоны клавиш — по набираемому слову; в паролях, почте и без словаря их нет. */
     private fun updateZones() {
         val lang = kb.language
-        val split = settings.landscapeSplit && !settings.floating &&
-            resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+        val split = settings.isSplitActive(resources.configuration, kb.numberPad)
         val ok = settings.dynamicZones && flags.suggestions && !flags.isPassword && lang.composer == Composer.NONE &&
             !split && kb.symbolsPage == 0 && panelInput == null && (composing.isEmpty() || composing.all { isWordLetter(it) })
         if (!ok) {
@@ -1443,10 +1597,43 @@ class ComposeKeyboardService : InputMethodService(),
         return if (m.groupValues[2].equals(prev, ignoreCase = true)) m.groupValues[1] else ""
     }
 
+    /** Эмодзи после слова: в следующий раз после этого слова оно будет в подсказках. */
+    private fun learnEmoji(emoji: String) {
+        if (flags.isPassword || !flags.suggestions || settings.incognito) return
+        val before = currentInputConnection?.getTextBeforeCursor(64, 0)?.toString() ?: return
+        WordPredictorEngine.learnEmoji(before, emoji)
+    }
+
+    private var singlishCtx = ""
+    private var singlishScorer: ((String) -> Float)? = null
+
+    /**
+     * Словарь для Singlish с оценкой AI-модели по предложению. Оценка берётся в начале слова (только из кэша:
+     * подсказка следующего слова уже прогнала модель по этому контексту) и держится до конца слова.
+     */
+    private fun singlishLexicon(): SinglishInput.Lexicon? {
+        if (rawComposing.isEmpty()) {
+            val ctx = if (flags.isPassword || !NeuralLM.isReady(kb.language)) "" else contextBeforeWord(composing)
+            singlishScorer = NeuralLM.cachedContextScorer(ctx, kb.language)
+            singlishCtx = if (singlishScorer != null) ctx else ""
+        }
+        return WordPredictorEngine.singlishLexicon(kb.language, singlishCtx, singlishScorer)
+    }
+
+    /** Последние ~96 символов контекста перед набираемым словом — для нейросети NeuralLM. */
+    private fun contextBeforeWord(currentWord: String): String {
+        val ic = currentInputConnection ?: return ""
+        val before = runCatching { ic.getTextBeforeCursor(96, 0)?.toString() }.getOrNull() ?: return ""
+        val stripped = if (currentWord.isNotEmpty() && before.endsWith(currentWord)) {
+            before.dropLast(currentWord.length)
+        } else before
+        return stripped.substringAfterLast('\n').trim()
+    }
+
     private fun learn(previous: String, word: String, boost: Int = 1) {
         // латиница пиньиня/ромадзи — не слова языка
         if (Cjk.isCjk(kb.language.composer)) return
-        if (!flags.isPassword && flags.suggestions && !settings.incognito) {
+        if (!flags.isPassword && !flags.isUri && flags.suggestions && !settings.incognito) {
             val prev2 = if (previous.isNotEmpty()) wordBeforePrevious(previous) else ""
             WordPredictorEngine.learn(kb.language, previous, word, boost, prev2)
         }
@@ -1460,12 +1647,16 @@ class ComposeKeyboardService : InputMethodService(),
         Composer.TELEX -> Telex.compose(raw)
         Composer.KANA -> Kana.compose(raw)
         Composer.ETHIOPIC -> Ethiopic.compose(raw)
+        Composer.BANGLA_PHONETIC -> BanglaPhonetic.compose(raw)
+        Composer.SINGLISH -> SinglishInput.read(raw, singlishLexicon()).best
         Composer.PINYIN, Composer.NONE -> raw
     }
 
     /** Буквы, огласовки и персидский полупробел продолжают слово. */
     private fun isWordLetter(ch: Char): Boolean {
         if (ch.isLetter() || (ch == Languages.ZERO_WIDTH_NON_JOINER && kb.language.id == "fa")) return true
+        // ්‍ය и ්‍ර: невидимый ZWJ внутри сингальского слова, иначе слово рвётся на этих знаках
+        if (ch == '\u200D' && kb.language.id == "si") return true
         val t = Character.getType(ch)
         return t == Character.NON_SPACING_MARK.toInt() || t == Character.COMBINING_SPACING_MARK.toInt()
     }
@@ -1510,7 +1701,7 @@ class ComposeKeyboardService : InputMethodService(),
         glideWord = false
         if (ch != null && settings.autoPair && tryAutoPair(ic, ch)) return
         // «--» → «—» (не в паролях, адресах и почте: там два дефиса — это два дефиса)
-        if (ch == '-' && flags.suggestions && settings.dashMerge && mergeDash(ic)) return
+        if (ch == '-' && flags.suggestions && !flags.isUri && settings.dashMerge && mergeDash(ic)) return
         if (flags.directTyping || (!flags.suggestions && (comp == Composer.NONE || Cjk.isCjk(comp)))) {
             icCommit(ic, composing + text)
             undo = null
@@ -1521,7 +1712,8 @@ class ComposeKeyboardService : InputMethodService(),
             typeCjk(ic, comp, text, ch)
             return
         }
-        if (compoundLetter || (ch != null && (isWordLetter(ch) || ((ch == '\'' || ch == '-') && composing.isNotEmpty())))) {
+        val phoneticSign = comp == Composer.BANGLA_PHONETIC && ch != null && ch in "^`"
+        if (compoundLetter || phoneticSign || (ch != null && (isWordLetter(ch) || ((ch == '\'' || ch == '-') && composing.isNotEmpty())))) {
             undo = null
             autoSpace = false
             if (comp != Composer.NONE) {
@@ -1541,17 +1733,17 @@ class ComposeKeyboardService : InputMethodService(),
             schedulePredictions()
             return
         }
-        if (ch != null && ch in ".,!?:;") {
+        if (ch != null && ch in ".,!?:;،؟؛") {
             // после слова (не после цифры: «1,5», «12:30») за запятой, «!», «?», «;» и «:» сразу встаёт пробел
             var afterWord = composing.isNotEmpty() || (afterSpace && charBeforeSpace?.let { isWordLetter(it) } == true) ||
                 (autoSpace && charBeforeAutoSpace?.let { isWordLetter(it) } == true) || lastTypedChar?.let { isWordLetter(it) } == true
             // курсор поставили после слова, набранного раньше: что перед ним — спрашиваем у поля (один символ)
-            if (!afterWord && !afterSpace && !autoSpace && settings.autoSpacePunct && ch in ",!?;:" && composing.isEmpty()) {
+            if (!afterWord && !afterSpace && !autoSpace && !flags.isUri && settings.autoSpacePunct && ch in ",!?;:،؟؛" && composing.isEmpty()) {
                 afterWord = runCatching { ic.getTextBeforeCursor(1, 0)?.lastOrNull() }.getOrNull()?.let { isWordLetter(it) } == true
             }
-            val spaceAfter = settings.autoSpacePunct && ch in ",!?;:" && afterWord
+            val spaceAfter = !flags.isUri && settings.autoSpacePunct && ch in ",!?;:،؟؛" && afterWord
             // «слово ,» → «слово, »: пробел после слова переезжает за знак, как в Gboard
-            if (settings.smartPunctuation && afterSpace && !autoSpace && composing.isEmpty() && charBeforeSpace?.isLetterOrDigit() == true) {
+            if (!flags.isUri && settings.smartPunctuation && afterSpace && !autoSpace && composing.isEmpty() && charBeforeSpace?.isLetterOrDigit() == true) {
                 ic.beginBatchEdit()
                 icDeleteBefore(ic, 1)
                 icCommit(ic, "$text ")
@@ -1674,6 +1866,7 @@ class ComposeKeyboardService : InputMethodService(),
 
     /** «(» вставляет «()» и ставит курсор внутрь; закрывающая скобка перед такой же просто перешагивает её. */
     private fun tryAutoPair(ic: InputConnection, ch: Char): Boolean {
+        val rtl = kb.language.rtl
         val close = PAIRS[ch]
         if (close != null) {
             val word = composing
@@ -1682,12 +1875,15 @@ class ComposeKeyboardService : InputMethodService(),
                 lastCommittedWord = word
             }
             icCommit(ic, "$word$ch$close")
-            val pos = expSelStart
+            val pos = if (expSelStart > 0) expSelStart else runCatching {
+                ic.getExtractedText(android.view.inputmethod.ExtractedTextRequest(), 0)?.let { it.startOffset + it.selectionEnd }
+            }.getOrNull() ?: -1
             if (pos > 0) {
                 ic.setSelection(pos - 1, pos - 1)
                 expect(pos - 1)
             } else {
-                sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_LEFT)
+                // В RTL стрелка вправо двигает курсор логически назад (внутрь пары скобок)
+                sendDownUpKeyEvents(if (rtl) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT)
                 expectUnknown()
             }
             undo = null
@@ -1696,12 +1892,14 @@ class ComposeKeyboardService : InputMethodService(),
             return true
         }
         if (ch in PAIRS.values && composing.isEmpty() && ic.getTextAfterCursor(1, 0)?.toString() == ch.toString()) {
-            val pos = expSelStart
+            val pos = if (expSelStart >= 0) expSelStart else runCatching {
+                ic.getExtractedText(android.view.inputmethod.ExtractedTextRequest(), 0)?.let { it.startOffset + it.selectionEnd }
+            }.getOrNull() ?: -1
             if (pos >= 0) {
                 ic.setSelection(pos + 1, pos + 1)
                 expect(pos + 1)
             } else {
-                sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_RIGHT)
+                sendDownUpKeyEvents(if (rtl) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT)
                 expectUnknown()
             }
             lastTypedChar = ch
@@ -1717,7 +1915,7 @@ class ComposeKeyboardService : InputMethodService(),
         punctSpace = true
         charBeforeAutoSpace = ch
         lastActionWasSpace = false
-        if (ch in ".!?") requestAutoCap()
+        if (ch in ".!?؟") requestAutoCap()
     }
 
     /**
@@ -1840,7 +2038,7 @@ class ComposeKeyboardService : InputMethodService(),
         }
         tokenHasSymbol = false
         val now = SystemClock.uptimeMillis()
-        if (composing.isEmpty() && lastActionWasSpace && settings.doubleSpacePeriod &&
+        if (composing.isEmpty() && lastActionWasSpace && settings.doubleSpacePeriod && !flags.isUri &&
             now - lastSpaceTime < 450L && charBeforeSpace?.isLetterOrDigit() == true && !autoSpace
         ) {
             ic.beginBatchEdit()
@@ -1866,7 +2064,7 @@ class ComposeKeyboardService : InputMethodService(),
         if (prevChar != null && prevChar in ".!?") requestAutoCap()
         lastActionWasSpace = true
         lastSpaceTime = now
-        if (kb.symbolsPage != 0 && flags.suggestions) kb.symbolsPage = 0
+        if (kb.symbolsPage != 0 && settings.symbolsReturnToKeyboard && flags.suggestions) kb.symbolsPage = 0
         schedulePredictions()
     }
 
@@ -1879,14 +2077,19 @@ class ComposeKeyboardService : InputMethodService(),
             if (u != null && u.after == t) {
                 kb.translatorCursor = u.cursor.coerceIn(0, u.before.length)
                 panelInput = u.before
+                return
             } else if (kb.panel == ActivePanel.TRANSLATE) {
                 val c = translatorCursor()
                 if (c > 0) {
                     kb.translatorCursor = c - 1
                     panelInput = t.removeRange(c - 1, c)
+                    return
                 }
-            } else if (t.isNotEmpty()) panelInput = t.dropLast(1)
-            return
+                // Если поле переводчика уже пустое (например, после отправки перевода) — стираем текст в самом чате/поле ввода
+            } else {
+                if (t.isNotEmpty()) panelInput = t.dropLast(1)
+                return
+            }
         }
         val ic = currentInputConnection ?: return
         if (ScriptHost.has("backspace") && ScriptHost.cancelled("backspace")) return
@@ -2007,15 +2210,22 @@ class ComposeKeyboardService : InputMethodService(),
         lastActionWasSpace = false
         lastCommittedWord = ""
         val info = currentInputEditorInfo
-        val action = (info?.imeOptions ?: 0) and EditorInfo.IME_MASK_ACTION
-        val noEnterAction = info != null && (info.imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0
-        val customAction = info?.takeIf { it.actionLabel != null }?.actionId
-        val actionable = !noEnterAction && (customAction != null ||
-            (action != EditorInfo.IME_ACTION_NONE && action != EditorInfo.IME_ACTION_UNSPECIFIED))
-        val multiline = ((info?.inputType ?: 0) and InputType.TYPE_TEXT_FLAG_MULTI_LINE) != 0
+        val inputType = info?.inputType ?: 0
+        val imeOptions = info?.imeOptions ?: 0
+        val action = imeOptions and EditorInfo.IME_MASK_ACTION
+        val noEnterAction = (imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0
+        // Ignore empty actionLabel or actionId == 0 so apps that leave actionLabel blank don't override IME_ACTION_SEARCH/GO.
+        val customAction = info?.takeIf { !it.actionLabel.isNullOrEmpty() && it.actionId != 0 }?.actionId
+        val effectiveAction = customAction ?: action
+        val actionable = !noEnterAction &&
+            effectiveAction != EditorInfo.IME_ACTION_NONE &&
+            effectiveAction != EditorInfo.IME_ACTION_UNSPECIFIED
+        val multiline = (inputType and (InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_IME_MULTI_LINE)) != 0
         when {
             actionable -> {
-                ic.performEditorAction(customAction ?: action)
+                if (!ic.performEditorAction(effectiveAction)) {
+                    if (multiline) icCommit(ic, "\n") else sendDownUpKeyEvents(KeyEvent.KEYCODE_ENTER)
+                }
                 expectUnknown()
             }
             multiline -> icCommit(ic, "\n")
@@ -2072,17 +2282,18 @@ class ComposeKeyboardService : InputMethodService(),
             // ответ на собственное переключение подтипа при смене языка
             if (Subtypes.isOwnSwitch(newSubtype)) return
             Subtypes.noteCurrent(newSubtype)
+            // Когда клавиатура скрыта, системный дефолтный подтип не должен сбивать выбранный язык пользователя
+            if (!isInputViewShown) return
             val enabled = Languages.enabled(settings)
             val lang = Subtypes.languageOf(newSubtype, enabled, kb.language)
             if (lang != null) {
                 if (lang != kb.language) {
-                    if (isInputViewShown) HapticsEngine.tick(this, inputView, settings)
+                    HapticsEngine.tick(this, inputView, settings)
                     setLanguage(lang, syncSubtype = false)
                 }
                 return
             }
-            // при выборе клавиатуры из списка подтип тоже «меняется» — язык листаем, только когда она на экране
-            if (!isInputViewShown || enabled.size < 2) return
+            if (enabled.size < 2) return
             HapticsEngine.tick(this, inputView, settings)
             toggleLanguage()
         }
@@ -2110,7 +2321,14 @@ class ComposeKeyboardService : InputMethodService(),
         WordPredictorEngine.prepare(this, lang)
         Cjk.prepare(this, lang)
         // проверка правописания в приложении следует за подтипом — переключаем его вместе с языком
-        if (syncSubtype) Subtypes.switchTo(this, lang)
+        if (syncSubtype && !Subtypes.switchTo(this, lang)) {
+            val enabled = Languages.enabled(settings)
+            serviceScope.launch(Dispatchers.Main) {
+                Subtypes.register(this@ComposeKeyboardService, enabled)
+                delay(150L)
+                if (kb.language == lang) Subtypes.switchTo(this@ComposeKeyboardService, lang)
+            }
+        }
         dataPrefs().edit().putString("last_language", lang.id).apply()
         schedulePredictions()
         ScriptHost.emit("language", lang.id)
@@ -2119,11 +2337,68 @@ class ComposeKeyboardService : InputMethodService(),
     // ------------------------------------------------------------------ KeyboardActions
 
     private var typingStats: TypingStats? = null
+    private var hapticsCacheSettings: KeyboardSettings? = null
+    private var hapticsCacheDark: Boolean = false
+    private var hapticsCachePlugins: List<KeyboardPlugin>? = null
+    private var hapticsCacheOverride: KeyboardSkin? = null
+    private var hapticsCacheResult: KeyboardSettings? = null
+
+    private fun isDarkMode(s: KeyboardSettings): Boolean = when (s.themeMode) {
+        "DARK", "AMOLED" -> true
+        "LIGHT" -> false
+        else -> (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+            android.content.res.Configuration.UI_MODE_NIGHT_YES
+    }
+
+    private fun hapticsSettings(s: KeyboardSettings = settings): KeyboardSettings {
+        if (s.soundStyle != "SYSTEM" && s.hapticMode != "SYSTEM") return s
+        val dark = isDarkMode(s)
+        val active = PluginRepository.active
+        val override = ScriptHost.skinOverride
+        val cached = hapticsCacheResult
+        if (cached != null && s === hapticsCacheSettings && dark == hapticsCacheDark &&
+            active === hapticsCachePlugins && override === hapticsCacheOverride
+        ) return cached
+        val skin = PluginRepository.resolvedSkin(s, dark)
+        val themeSound = skin?.soundStyle?.takeIf { s.soundStyle == "SYSTEM" }
+        val themeHaptic = skin?.hapticMode?.takeIf { s.hapticMode == "SYSTEM" }
+        val eff = if (themeSound != null || themeHaptic != null) {
+            s.copy(
+                soundStyle = themeSound ?: s.soundStyle,
+                hapticMode = themeHaptic ?: s.hapticMode
+            )
+        } else s
+        hapticsCacheSettings = s
+        hapticsCacheDark = dark
+        hapticsCachePlugins = active
+        hapticsCacheOverride = override
+        hapticsCacheResult = eff
+        return eff
+    }
 
     override fun keyDown(key: KeyModel) {
         val special = key.type == KeyType.SPACE || key.type == KeyType.ENTER ||
             key.type == KeyType.BACKSPACE || key.type == KeyType.SHIFT
-        HapticsEngine.keyPress(this, inputView, settings, special)
+        val effSettings = hapticsSettings()
+        val userKeySound = HapticsEngine.resolveUserKeySound(effSettings, key.type, key.label)
+        var soundOverride = userKeySound
+        var soundFile: java.io.File? = null
+        if (soundOverride == null && effSettings.soundEnabled) {
+            val dark = isDarkMode(effSettings)
+            val skin = PluginRepository.resolvedSkin(effSettings, dark)
+            val themeKeySound = skin?.styleFor(key.type, key.label)?.sound
+            if (!themeKeySound.isNullOrBlank()) {
+                if (themeKeySound.startsWith("asset:")) {
+                    val plugin = PluginRepository.skinPlugin(effSettings)
+                    if (plugin != null) {
+                        soundFile = ThemeAssets.decodeSoundFile(this, plugin.id, plugin.files, themeKeySound.removePrefix("asset:"))
+                    }
+                } else {
+                    soundOverride = themeKeySound
+                }
+            }
+        }
+        HapticsEngine.keyPress(this, inputView, effSettings, special, keySoundOverride = soundOverride, keySoundFile = soundFile)
         if (ScriptHost.has("press") && !flags.isPassword) {
             ScriptHost.emit("press", mapOf("label" to KeyboardGeometry.nameOf(key), "type" to key.type.name.lowercase()))
         }
@@ -2143,12 +2418,13 @@ class ComposeKeyboardService : InputMethodService(),
         }
     }
 
-    override fun keyUp() = HapticsEngine.release(this, settings)
+    override fun keyUp() = HapticsEngine.release(this, inputView, hapticsSettings())
 
-    override fun keyTick() = HapticsEngine.tick(this, inputView, settings)
+    override fun keyTick() = HapticsEngine.tick(this, inputView, hapticsSettings())
 
     override fun commitKey(key: KeyModel, text: String) {
         deletedText = null
+        redoDeletedText = null
         clearAiUndo()
         // ошибка в обработке одного нажатия (поле ввода, словарь, мод) не должна ронять всю клавиатуру
         try {
@@ -2213,6 +2489,11 @@ class ComposeKeyboardService : InputMethodService(),
                                 myanmarPending = e.pending
                                 translatorReplace(c - e.delete, c, e.insert)
                             }
+                            kb.language.id == "si" -> {
+                                val e = SinhalaInput.edit(pi.substring(0, c), text, settings.sinhalaVisual, sinhalaPending)
+                                sinhalaPending = e.pending
+                                translatorReplace(c - e.delete, c, e.insert)
+                            }
                             text == "-" && c > 0 && pi[c - 1] == '-' && settings.dashMerge -> translatorReplace(c - 1, c, "—")
                             kb.language.id == "si" -> {
                                 val e = SinhalaInput.edit(pi.substring(0, c), text, settings.sinhalaVisual, sinhalaPending)
@@ -2225,19 +2506,18 @@ class ComposeKeyboardService : InputMethodService(),
                         val e = MyanmarInput.edit(pi, text, settings.myanmarVisual, myanmarPending)
                         myanmarPending = e.pending
                         pi.dropLast(e.delete) + e.insert
-                    } else if (text == "-" && pi.endsWith('-') && settings.dashMerge) pi.dropLast(1) + "—"
-                    else if (kb.language.id == "si") {
+                    } else if (kb.language.id == "si") {
                         val e = SinhalaInput.edit(pi, text, settings.sinhalaVisual, sinhalaPending)
                         sinhalaPending = e.pending
                         pi.dropLast(e.delete) + e.insert
-                    } else pi + text
+                    } else if (text == "-" && pi.endsWith('-') && settings.dashMerge) pi.dropLast(1) + "—" else pi + text
                 } else {
                     if (typed.isNotEmpty() && (kb.language.id != "my" || !typeMyanmar(typed)) && (kb.language.id != "si" || !typeSinhala(typed, pendingTouch))) {
                         typeCharacter(typed, pendingTouch, typingShift)
                     }
                 }
                 pendingTouch = null
-                if (kb.symbolsPage != 0 && (text == "'" || text == "’")) kb.symbolsPage = 0
+                if (kb.symbolsPage != 0 && settings.symbolsReturnToKeyboard && (text == "'" || text == "’")) kb.symbolsPage = 0
             }
             KeyType.SHIFT -> toggleShift()
             KeyType.BACKSPACE -> if (text == DELETE_WORD) deleteWord() else deleteBackward()
@@ -2250,14 +2530,20 @@ class ComposeKeyboardService : InputMethodService(),
             KeyType.GLOBE -> {
                 // на странице символов смена языка возвращает к буквам нового языка
                 if (kb.symbolsPage != 0) kb.symbolsPage = 0
-                Languages.enabled(settings).firstOrNull { it.label == text }?.let { setLanguage(it) } ?: toggleLanguage()
+                val enabled = Languages.enabled(settings)
+                if (enabled.size < 2) {
+                    Toast.makeText(this, tr("Включите второй язык в настройках"), Toast.LENGTH_SHORT).show()
+                } else {
+                    val chosen = if (text != "globe") enabled.firstOrNull { it.label == text } else null
+                    if (chosen != null) setLanguage(chosen) else toggleLanguage()
+                }
             }
             KeyType.STICKERS -> togglePanel(ActivePanel.EMOJI)
             KeyType.SPACE -> panelInput?.let { panelSpace(it) } ?: typeSpace()
             KeyType.ENTER -> when {
                 kb.panel == ActivePanel.EMOJI_SEARCH -> kb.panel = ActivePanel.EMOJI
                 kb.panel == ActivePanel.GIF_SEARCH -> kb.panel = ActivePanel.GIF
-                kb.panel == ActivePanel.TRANSLATE && kb.translatorResult.isNotBlank() -> insertTranslation()
+                kb.panel == ActivePanel.TRANSLATE && !kb.translatorLoading && kb.translatorResult.isNotBlank() -> insertTranslation()
                 kb.panel == ActivePanel.AI_PROMPT -> aiTool("send")
                 kb.panel == ActivePanel.SCRIPT_INPUT -> scriptPromptDone(true)
                 else -> performEnter()
@@ -2331,7 +2617,10 @@ class ComposeKeyboardService : InputMethodService(),
         }
         // язык меняет только свайп, который для этого выбран в настройках; остальные жесты — курсор
         when (settings.spaceSwipe) {
-            "LANGUAGE", "BOTH" -> toggleLanguage(direction)
+            "LANGUAGE", "BOTH" -> {
+                HapticsEngine.tick(this, inputView, hapticsSettings())
+                toggleLanguage(direction)
+            }
             "CURSOR" -> if (panelInput == null) moveCursor(direction)
         }
     }
@@ -2382,7 +2671,10 @@ class ComposeKeyboardService : InputMethodService(),
         schedulePredictions()
     }
 
-    override fun swipeSpaceVertical(direction: Int) = toggleLanguage(direction)
+    override fun swipeSpaceVertical(direction: Int) {
+        HapticsEngine.tick(this, inputView, hapticsSettings())
+        toggleLanguage(direction)
+    }
 
     private fun finishComposing(ic: InputConnection) {
         if (composing.isEmpty()) return
@@ -2466,6 +2758,8 @@ class ComposeKeyboardService : InputMethodService(),
     private var swipeBefore = ""
     /** Только что стёртый кусок (свайп по ⌫, выделение): в подсказках — «↶ …», как в Gboard. */
     private var deletedText: String? = null
+    /** Только что возвращённый кнопкой «Отменить» кусок — кнопка «Повторить» может снова убрать его. */
+    private var redoDeletedText: String? = null
     private var swipeLength = 0
     private var swipeWords = 0
     /** Выделение было ещё до свайпа — стираем его целиком, слова не считаем. */
@@ -2615,6 +2909,12 @@ class ComposeKeyboardService : InputMethodService(),
         }
         val ic = currentInputConnection ?: return
         glideWord = false
+        // эмодзи из подсказок заменяет слово, по которому найдено («apple» → 🍎), как в Gboard;
+        // ⌫ сразу после — вернуть слово
+        if (chip.isEmoji) {
+            pickEmojiSuggestion(ic, chip.commitWord)
+            return
+        }
         val tw = tapWord
         if (tw != null && composing.isEmpty() && !chip.isUndo) {
             replaceTapWord(ic, tw, chip)
@@ -2649,6 +2949,45 @@ class ComposeKeyboardService : InputMethodService(),
         schedulePredictions()
     }
 
+    private fun pickEmojiSuggestion(ic: InputConnection, emoji: String) {
+        deletedText = null
+        tapWord = null
+        // контекст «слово → эмодзи» учим, пока слово ещё в поле
+        learnEmoji(emoji)
+        EmojiRecents.add(this, emoji)
+        if (Cjk.isCjk(kb.language.composer) && composing.isNotEmpty() && rawComposing.isNotEmpty()) commitCjk(ic, 0, all = true)
+        val text = "$emoji "
+        var replaced = ""
+        if (composing.isNotEmpty()) {
+            // набираемое слово — это composing-область: commitText заменяет его целиком
+            replaced = composing
+            learn(lastCommittedWord, composing)
+            icCommit(ic, text)
+        } else {
+            // слово уже ушло пробелом: «apple␣» перед курсором меняем на «🍎␣»
+            val prev = lastCommittedWord
+            val before = ic.getTextBeforeCursor(prev.length + 2, 0)?.toString().orEmpty()
+            val tail = before.takeLast(prev.length + 1)
+            val boundary = before.length <= prev.length + 1 || !isWordLetter(before[before.length - prev.length - 2])
+            if (lastActionWasSpace && prev.isNotEmpty() && tail == "$prev " && boundary) {
+                replaced = prev
+                ic.beginBatchEdit()
+                icDeleteBefore(ic, tail.length)
+                icCommit(ic, text)
+                ic.endBatchEdit()
+            } else {
+                val glue = ic.getTextBeforeCursor(1, 0)?.lastOrNull()?.let { isWordLetter(it) || it.isDigit() } == true
+                icCommit(ic, (if (glue) " " else "") + text)
+            }
+        }
+        undo = if (replaced.isNotEmpty()) UndoAutoCorrectState(replaced, text) else null
+        tokenHasSymbol = true
+        autoSpace = true
+        lastActionWasSpace = false
+        if (kb.shift == ShiftState.SINGLE) kb.shift = ShiftState.OFF
+        schedulePredictions()
+    }
+
     override fun commitText(text: String) {
         commitEditorText(text)
     }
@@ -2677,6 +3016,7 @@ class ComposeKeyboardService : InputMethodService(),
         if (settings.clipboardHideOnType && kb.clipOffer != null) clearClipOffer()
         HapticsEngine.keyPress(this, inputView, settings, false)
         EmojiRecents.add(this, emoji)
+        learnEmoji(emoji)
         commitText(emoji)
         // как в Gboard: выбрали эмодзи — сразу вернулись к буквам, не закрывая панель вручную
         if (settings.emojiReturnToKeyboard && (kb.panel == ActivePanel.EMOJI || kb.panel == ActivePanel.EMOJI_SEARCH)) {
@@ -2697,7 +3037,7 @@ class ComposeKeyboardService : InputMethodService(),
     override fun headerMenu() {
         HapticsEngine.keyPress(this, inputView, settings, false)
         if (kb.panel != ActivePanel.KEYBOARD) {
-            if (kb.panel == ActivePanel.VOICE) voice.stop()
+            if (voice.listening || kb.panel == ActivePanel.VOICE) voice.stop()
             val wasTranslate = kb.panel == ActivePanel.TRANSLATE
             kb.panel = ActivePanel.KEYBOARD
             showToolsAfterPanel()
@@ -2737,6 +3077,9 @@ class ComposeKeyboardService : InputMethodService(),
             kb.aiPrompt = ""
             kb.symbolsPage = 0
         }
+        if (next == ActivePanel.TRANSLATE) {
+            currentInputConnection?.let { finishComposing(it) }
+        }
         kb.panel = next
         if (next == ActivePanel.KEYBOARD && old != ActivePanel.KEYBOARD) showToolsAfterPanel()
         else if (next != ActivePanel.KEYBOARD && toolsAfterPanel) {
@@ -2760,7 +3103,7 @@ class ComposeKeyboardService : InputMethodService(),
         HapticsEngine.tick(this, inputView, settings)
         val s = settings
         val keys = AiKeys.of(s)
-        if (kb.panel == ActivePanel.VOICE) voice.stop()
+        if (voice.listening || kb.panel == ActivePanel.VOICE) voice.stop()
         kb.rambler = true
         kb.panel = ActivePanel.VOICE
         kb.toolbarOpen = false
@@ -2871,10 +3214,12 @@ class ComposeKeyboardService : InputMethodService(),
     }
 
     override fun hideKeyboard() {
+        HapticsEngine.tick(this, inputView, hapticsSettings())
         requestHideSelf(0)
     }
 
     override fun clearClipboard() {
+        HapticsEngine.tick(this, inputView, hapticsSettings())
         clipClearedInSession = true
         val keep = kb.pinnedClips.toSet()
         kb.clipboard.filter { it !in keep }.forEach {
@@ -2942,12 +3287,12 @@ class ComposeKeyboardService : InputMethodService(),
     }
 
     override fun commitClip(entry: String) {
+        HapticsEngine.keyPress(this, inputView, hapticsSettings(), false)
         bumpClip(entry)
         if (!ClipImages.isImage(entry)) {
             if (commitPastedText(entry) && kb.clipOffer == entry) clearClipOffer()
             return
         }
-        HapticsEngine.keyPress(this, inputView, settings, false)
         val info = currentInputEditorInfo ?: return
         val ic = currentInputConnection ?: return
         val mime = ClipImages.mime(entry)
@@ -2970,13 +3315,42 @@ class ComposeKeyboardService : InputMethodService(),
         val entry = kb.clipOffer ?: return
         // пароль вставляется как есть: ни в историю, ни в «недавние»
         if (kb.clipOfferSecret) {
+            HapticsEngine.keyPress(this, inputView, hapticsSettings(), false)
             if (commitEditorText(entry)) clearClipOffer()
         } else if (settings.clipboardHistory && !flags.isPassword && !settings.incognito) commitClip(entry)
     }
 
+    override fun pasteClipPart(text: String) {
+        if (kb.clipOffer == null || kb.clipOfferSecret || text.isEmpty()) return
+        if (!settings.clipboardHistory || flags.isPassword || settings.incognito) return
+        // без пробела после: коды вводят в поля, где он лишний
+        if (commitEditorText(text)) clearClipOffer()
+    }
+
+    override fun quickPasteClipboard() {
+        syncClipboard()
+        val pinned = kb.pinnedClips.toSet()
+        // Последняя незакреплённая запись, либо самая свежая запись, если все закреплены
+        val entry = kb.clipboard.firstOrNull { it !in pinned }
+            ?: kb.clipboard.firstOrNull()
+            ?: kb.pinnedClips.firstOrNull()
+        if (entry != null) {
+            HapticsEngine.keyPress(this, inputView, settings, false)
+            commitClip(entry)
+            return
+        }
+        val ic = currentInputConnection
+        if (ic != null) {
+            HapticsEngine.keyPress(this, inputView, settings, false)
+            pasteFromEditorToolbar(ic)
+        } else {
+            Toast.makeText(this, tr("Буфер обмена пуст"), Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private fun commitPastedText(text: String): Boolean {
         if (text.isEmpty()) return false
-        val suffix = if (settings.clipboardSpaceAfterPaste && flags.suggestions && !text.last().isWhitespace()) " " else ""
+        val suffix = if (settings.clipboardSpaceAfterPaste && flags.suggestions && !flags.isUri && !text.last().isWhitespace()) " " else ""
         return commitEditorText(text + suffix)
     }
 
@@ -3215,6 +3589,7 @@ class ComposeKeyboardService : InputMethodService(),
 
     /** Кнопка «смена языка» справа вверху: листает включённые языки по кругу. */
     override fun switchLanguage() {
+        HapticsEngine.tick(this, inputView, hapticsSettings())
         if (Languages.enabled(settings).size < 2) {
             Toast.makeText(this, tr("Включите второй язык в настройках"), Toast.LENGTH_SHORT).show()
             return
@@ -3291,11 +3666,16 @@ class ComposeKeyboardService : InputMethodService(),
 
     override fun insertTranslation() {
         val result = kb.translatorResult
-        if (result.isBlank()) return
+        if (kb.translatorLoading || result.isBlank()) return
+        HapticsEngine.keyPress(this, inputView, hapticsSettings(), false)
         kb.translatorInput = ""
         kb.translatorCursor = 0
         kb.translatorResult = ""
+        kb.translatorLoading = false
+        panelUndo = null
+        panelCorrection = null
         commitText("$result ")
+        schedulePredictions()
     }
 
     override fun setTranslatorCursor(pos: Int) {
@@ -3419,17 +3799,31 @@ class ComposeKeyboardService : InputMethodService(),
         }
     }
 
-    override fun commitGlide(path: List<Offset>, keys: Map<Char, Offset>, keyWidth: Float, tapLetter: String?) {
+    override fun commitGlide(path: List<Offset>, keys: Map<Char, Offset>, keyWidth: Float, tapLetter: String?, timesMs: List<Double>?) {
         if (settings.clipboardHideOnType && kb.clipOffer != null) clearClipOffer()
         val lang = kb.language
         // буква с первой клавиши уже сняла одиночный Shift — слово берёт регистр, каким он был до неё
         val shift = if (tapLetter != null) shiftBeforeKey else kb.shift
         // слово перед свайпом: набираемое (оно сейчас станет предыдущим) или последнее вставленное
         val prev = if (panelInput == null) composing.ifEmpty { lastCommittedWord } else ""
+        val ctxBefore = if (panelInput == null && !flags.isPassword) contextBeforeWord(if (tapLetter != null) tapLetter else "") else ""
         glideJob?.cancel()
         glideJob = serviceScope.launch {
             val words = withContext(Dispatchers.Default) {
-                GlideDecoder.decode(path, keys, keyWidth, WordPredictorEngine.glideLexicon(lang), 3, WordPredictorEngine.glideContext(lang, prev))
+                val lexicon = WordPredictorEngine.glideLexicon(lang)
+                val baseCtx = WordPredictorEngine.glideContext(lang, prev)
+                val neuralCtx = if (ctxBefore.isNotBlank()) NeuralLM.contextScorer(ctxBefore, lang) else null
+                val combinedCtx: (String) -> Float = if (neuralCtx != null) {
+                    { w -> baseCtx(w) + neuralCtx(w) * 0.85f }
+                } else baseCtx
+                // Сначала нативная нейросеть (Conv1D + BiGRU + Pointer Attention + CTC Beam Search),
+                // при отсутствии модели — плавный фолбэк на геометрический декодер.
+                val neural = if (NeuralSwipeDecoder.isReady()) {
+                    NeuralSwipeDecoder.decode(path, timesMs, keys, keyWidth, lexicon, lang.id, 3, combinedCtx)
+                } else emptyList()
+                neural.ifEmpty {
+                    GlideDecoder.decode(path, keys, keyWidth, lexicon, 3, combinedCtx)
+                }
             }
             if (words.isEmpty()) {
                 // слово не распозналось — остаётся буква, с которой начали, ничего не теряется
@@ -3477,7 +3871,8 @@ class ComposeKeyboardService : InputMethodService(),
         // (ещё с буквой, снятой ниже), и перед словом вставлялся второй пробел
         val removeTap = tapLetter != null && (
             (composing.isNotEmpty() && composing.endsWith(tapLetter)) ||
-                (composing.isEmpty() && lastTypedChar?.toString() == tapLetter.takeLast(1)))
+                (composing.isEmpty() && (lastTypedChar?.toString() == tapLetter.takeLast(1) ||
+                    runCatching { ic.getTextBeforeCursor(tapLetter.length, 0)?.toString() }.getOrNull() == tapLetter)))
         val keepComposing = if (removeTap && composing.isNotEmpty()) composing.dropLast(tapLetter!!.length) else composing
         val beforeWord: Char? = if (keepComposing.isNotEmpty()) ' ' else {
             val drop = if (removeTap) tapLetter!!.length else composing.length
@@ -3574,11 +3969,99 @@ class ComposeKeyboardService : InputMethodService(),
         ic.sendKeyEvent(KeyEvent(t, t, KeyEvent.ACTION_UP, code, 0, meta))
     }
 
+    private fun performUndo(ic: InputConnection) {
+        if (aiBackup != null) {
+            aiTool("undo")
+            return
+        }
+        val d = deletedText
+        if (d != null) {
+            deletedText = null
+            redoDeletedText = d
+            ic.commitText(d, 1)
+            expectUnknown()
+            schedulePredictions()
+            return
+        }
+        val u = undo
+        if (u != null) {
+            ic.beginBatchEdit()
+            icDeleteBefore(ic, u.committedText.length)
+            icSetComposing(ic, u.originalWord)
+            ic.endBatchEdit()
+            undo = null
+            WordPredictorEngine.rejectCorrection(kb.language, u.originalWord)
+            schedulePredictions()
+            return
+        }
+        val ctrl = KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON
+        val snapBefore = runCatching { ic.getTextBeforeCursor(64, 0)?.toString() }.getOrNull()
+        val snapAfter = runCatching { ic.getTextAfterCursor(64, 0)?.toString() }.getOrNull()
+        sendChord(ic, KeyEvent.KEYCODE_Z, ctrl)
+        expectUnknown()
+        undo = null
+        autoSpace = false
+        lastActionWasSpace = false
+        lastCommittedWord = ""
+        schedulePredictions()
+        // Если приложение проигнорировало Ctrl+Z, пробуем стандартное контекстное действие Android Undo
+        val gen = inputGeneration
+        serviceScope.launch {
+            delay(60L)
+            if (gen != inputGeneration) return@launch
+            val c = currentInputConnection ?: return@launch
+            val curBefore = runCatching { c.getTextBeforeCursor(64, 0)?.toString() }.getOrNull()
+            val curAfter = runCatching { c.getTextAfterCursor(64, 0)?.toString() }.getOrNull()
+            if (curBefore == snapBefore && curAfter == snapAfter) {
+                runCatching { c.performContextMenuAction(android.R.id.undo) }
+                expectUnknown()
+                schedulePredictions()
+            }
+        }
+    }
+
+    private fun performRedo(ic: InputConnection) {
+        val rd = redoDeletedText
+        if (rd != null) {
+            val b = runCatching { ic.getTextBeforeCursor(rd.length, 0)?.toString() }.getOrNull()
+            redoDeletedText = null
+            if (b == rd) {
+                deletedText = rd
+                icDeleteBefore(ic, rd.length)
+                expectUnknown()
+                schedulePredictions()
+                return
+            }
+        }
+        val ctrl = KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON
+        val snapBefore = runCatching { ic.getTextBeforeCursor(64, 0)?.toString() }.getOrNull()
+        val snapAfter = runCatching { ic.getTextAfterCursor(64, 0)?.toString() }.getOrNull()
+        sendChord(ic, KeyEvent.KEYCODE_Z, ctrl or KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON)
+        expectUnknown()
+        undo = null
+        autoSpace = false
+        lastActionWasSpace = false
+        lastCommittedWord = ""
+        schedulePredictions()
+        val gen = inputGeneration
+        serviceScope.launch {
+            delay(60L)
+            if (gen != inputGeneration) return@launch
+            val c = currentInputConnection ?: return@launch
+            val curBefore = runCatching { c.getTextBeforeCursor(64, 0)?.toString() }.getOrNull()
+            val curAfter = runCatching { c.getTextAfterCursor(64, 0)?.toString() }.getOrNull()
+            if (curBefore == snapBefore && curAfter == snapAfter) {
+                runCatching { c.performContextMenuAction(android.R.id.redo) }
+                expectUnknown()
+                schedulePredictions()
+            }
+        }
+    }
+
     private fun pluginKey(ic: InputConnection, key: String) {
         if (key == "enter") return performEnter()
         if (key == "delete_word") return deleteWord()
         finishComposing(ic)
-        val ctrl = KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON
         when (key) {
             "tab" -> sendDownUpKeyEvents(KeyEvent.KEYCODE_TAB)
             "left" -> sendDownUpKeyEvents(KeyEvent.KEYCODE_DPAD_LEFT)
@@ -3592,8 +4075,14 @@ class ComposeKeyboardService : InputMethodService(),
             "copy" -> ic.performContextMenuAction(android.R.id.copy)
             "cut" -> ic.performContextMenuAction(android.R.id.cut)
             "paste" -> pasteFromEditorToolbar(ic)
-            "undo" -> sendChord(ic, KeyEvent.KEYCODE_Z, ctrl)
-            "redo" -> sendChord(ic, KeyEvent.KEYCODE_Z, ctrl or KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON)
+            "undo" -> {
+                performUndo(ic)
+                return
+            }
+            "redo" -> {
+                performRedo(ic)
+                return
+            }
         }
         expectUnknown()
         undo = null
@@ -3746,7 +4235,7 @@ class ComposeKeyboardService : InputMethodService(),
             else -> ActivePanel.KEYBOARD
         }
         if (panel == ActivePanel.KEYBOARD) {
-            if (kb.panel == ActivePanel.VOICE) voice.stop()
+            if (voice.listening || kb.panel == ActivePanel.VOICE) voice.stop()
             kb.panel = ActivePanel.KEYBOARD
             kb.toolbarOpen = false
         } else if (kb.panel != panel) togglePanel(panel)
@@ -3757,11 +4246,7 @@ class ComposeKeyboardService : InputMethodService(),
     }
 
     override fun scriptVibrate(ms: Int) {
-        runCatching {
-            val vib = if (Build.VERSION.SDK_INT >= 31) (getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager).defaultVibrator
-            else @Suppress("DEPRECATION") (getSystemService(Context.VIBRATOR_SERVICE) as Vibrator)
-            vib.vibrate(VibrationEffect.createOneShot(ms.toLong(), VibrationEffect.DEFAULT_AMPLITUDE))
-        }
+        HapticsEngine.vibrateMs(this, ms)
     }
 
     override fun scriptClipboard(): List<String> = (kb.pinnedClips + kb.clipboard).distinct().filter { !ClipImages.isImage(it) }
@@ -3885,7 +4370,7 @@ class ComposeKeyboardService : InputMethodService(),
     /** Поле ввода мода: клавиатура печатает в него, пока оно открыто. */
     override fun scriptPrompt(open: Boolean) {
         if (open) {
-            if (kb.panel == ActivePanel.VOICE) voice.stop()
+            if (voice.listening || kb.panel == ActivePanel.VOICE) voice.stop()
             if (kb.panel != ActivePanel.SCRIPT_INPUT) promptBack = kb.panel
             kb.symbolsPage = 0
             kb.panel = ActivePanel.SCRIPT_INPUT

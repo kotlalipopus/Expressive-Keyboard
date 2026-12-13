@@ -1,0 +1,200 @@
+{
+  "id": "builtin.ceylon-tea",
+  "name": "Цейлонский чай",
+  "version": "1.0",
+  "author": "Expressive Keyboard",
+  "description": "Цвета чайных плантаций Шри-Ланки: кремовые клавиши и тёмно-зелёный текст днём, глубокий чайный зелёный ночью, золотой Enter. Без картинок, только цвета.",
+  "icon": "🍃",
+  "skin": {
+    "keyboard": {
+      "background": {
+        "colors": [
+          "#EFE7D3",
+          "#E6DCC3"
+        ],
+        "angle": 90
+      },
+      "trail": "#C8962E",
+      "corner": 18,
+      "font": "sans"
+    },
+    "colors": {
+      "background": "#EFE7D3",
+      "key": "#FBF7EC",
+      "keyText": "#1E3A2A",
+      "func": "#E2D8BE",
+      "funcText": "#1E3A2A",
+      "accent": "#C8962E",
+      "accentText": "#1F1A0C"
+    },
+    "keys": {
+      "*": {
+        "material": "solid",
+        "background": "#FBF7EC",
+        "pressedBackground": "#E9DFC6",
+        "text": "#1E3A2A",
+        "radius": 8,
+        "pressedRadius": 8,
+        "press": "none",
+        "inset": 1,
+        "shadow": 1.2,
+        "shadowY": 1,
+        "shadowColor": "#2E3B2A12",
+        "fontScale": 1.05,
+        "hideHint": true
+      },
+      "func": {
+        "background": "#E2D8BE",
+        "pressedBackground": "#D3C7A8",
+        "text": "#1E3A2A"
+      },
+      "space": {
+        "background": "#FBF7EC",
+        "text": "#6B7D62"
+      },
+      "enter": {
+        "background": "#C8962E",
+        "pressedBackground": "#B3841F",
+        "text": "#1F1A0C"
+      }
+    },
+    "popup": {
+      "radius": 10,
+      "background": "#FBF7EC",
+      "text": "#1E3A2A",
+      "pressedBackground": "#2F5D3E",
+      "pressedText": "#FBF7EC"
+    },
+    "chips": {
+      "material": "none",
+      "text": "#1E3A2A"
+    },
+    "buttons": {
+      "material": "none",
+      "text": "#4E6450"
+    },
+    "panel": {
+      "background": "#FBF7EC",
+      "radius": 18
+    },
+    "dark": {
+      "keyboard": {
+        "background": {
+          "colors": [
+            "#12241A",
+            "#0E1C14"
+          ],
+          "angle": 90
+        }
+      },
+      "colors": {
+        "background": "#12241A",
+        "key": "#203A2A",
+        "keyText": "#F1E8CF",
+        "func": "#18301F",
+        "funcText": "#F1E8CF",
+        "accent": "#D4A23A",
+        "accentText": "#1A1408"
+      },
+      "keys": {
+        "*": {
+          "background": "#203A2A",
+          "pressedBackground": "#2C4D38",
+          "text": "#F1E8CF",
+          "shadowColor": "#66000000"
+        },
+        "func": {
+          "background": "#18301F",
+          "pressedBackground": "#244232",
+          "text": "#F1E8CF"
+        },
+        "space": {
+          "background": "#203A2A",
+          "text": "#A9B89A"
+        },
+        "enter": {
+          "background": "#D4A23A",
+          "pressedBackground": "#E3B653",
+          "text": "#1A1408"
+        }
+      },
+      "popup": {
+        "background": "#2C4D38",
+        "text": "#F1E8CF",
+        "pressedBackground": "#D4A23A",
+        "pressedText": "#1A1408"
+      },
+      "chips": {
+        "text": "#F1E8CF"
+      },
+      "buttons": {
+        "text": "#BFCBB0"
+      },
+      "panel": {
+        "background": "#18301F"
+      }
+    },
+    "options": [
+      {
+        "id": "goldEnter",
+        "title": "Золотой Enter",
+        "type": "toggle",
+        "default": true,
+        "off": {
+          "keys": {
+            "enter": {
+              "background": "#2F5D3E",
+              "pressedBackground": "#3A6E4B",
+              "text": "#FBF7EC"
+            }
+          },
+          "dark": {
+            "keys": {
+              "enter": {
+                "background": "#2C4D38",
+                "pressedBackground": "#386049",
+                "text": "#F1E8CF"
+              }
+            }
+          }
+        }
+      },
+      {
+        "id": "style",
+        "title": "Стиль клавиш",
+        "type": "choice",
+        "default": "raised",
+        "choices": [
+          {
+            "id": "flat",
+            "title": "Плоские",
+            "patch": {
+              "keys": {
+                "*": {
+                  "shadow": 0,
+                  "shadowY": 0
+                }
+              }
+            }
+          },
+          {
+            "id": "raised",
+            "title": "С тенью"
+          },
+          {
+            "id": "round",
+            "title": "Круглее",
+            "patch": {
+              "keys": {
+                "*": {
+                  "radius": 14,
+                  "pressedRadius": 14
+                }
+              }
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

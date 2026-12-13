@@ -1,15 +1,6 @@
 package com.expressive.keyboard
 
 import android.content.Context
-import com.anthropic.client.AnthropicClient
-import com.anthropic.client.okhttp.AnthropicOkHttpClient
-import com.anthropic.errors.AnthropicIoException
-import com.anthropic.errors.AnthropicServiceException
-import com.anthropic.errors.PermissionDeniedException
-import com.anthropic.errors.RateLimitException
-import com.anthropic.errors.UnauthorizedException
-import com.anthropic.models.messages.MessageCreateParams
-import com.anthropic.models.messages.OutputConfig
 import com.google.mlkit.genai.common.FeatureStatus
 import com.google.mlkit.genai.proofreading.Proofreader
 import com.google.mlkit.genai.proofreading.ProofreaderOptions
@@ -299,6 +290,9 @@ object AiFix {
     /** Ошибка, после которой в режиме «Авто» стоит попробовать следующий сервис (а не показывать её сразу). */
     private class Skip(message: String) : Exception(message)
 
+    /** HTTP 400: запрос не принят (например, модель не знает параметр). Для остальных — обычная ошибка. */
+    private class BadRequest(message: String) : IllegalStateException(message)
+
     /** Сервис не знает модель (или ключу она недоступна) — HTTP 404. */
     private class ModelNotFound(message: String) : Exception(message)
 
@@ -419,52 +413,36 @@ object AiFix {
         return result.results.firstOrNull()?.text?.trim()?.takeIf { it.isNotEmpty() } ?: text
     }
 
-    // ------------------------------------------------------------------ Claude (SDK Anthropic)
+    // ------------------------------------------------------------------ Claude (Messages API по HTTP)
+    // Раньше здесь был SDK Anthropic: он тянул Jackson и kotlin-reflect (~9 МБ dex, +3 МБ к APK и заметно
+    // больше памяти при первом запросе). Для одного запроса хватает HttpURLConnection и org.json.
 
-    @Volatile private var claudeClient: AnthropicClient? = null
-    @Volatile private var claudeKey = ""
-
-    private fun claudeClient(key: String): AnthropicClient = synchronized(this) {
-        // клавиатура не может ждать минутами: короткий таймаут и одна повторная попытка
-        claudeClient?.takeIf { claudeKey == key } ?: AnthropicOkHttpClient.builder().apiKey(key)
-            .timeout(java.time.Duration.ofSeconds(30)).maxRetries(1).build().also {
-                claudeClient = it
-                claudeKey = key
+    private fun claude(text: String, key: String, system: String = SYSTEM, model: String = CLAUDE_MODEL): String {
+        fun body(effort: Boolean) = JSONObject()
+            .put("model", model)
+            .put("max_tokens", 16000)
+            .put("system", system)
+            .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", text)))
+            // простая правка: низкое усилие — быстрее ответ (не все модели принимают этот параметр)
+            .apply { if (effort) put("output_config", JSONObject().put("effort", "low")) }
+        val headers = mapOf("x-api-key" to key, "anthropic-version" to "2023-06-01")
+        val url = "https://api.anthropic.com/v1/messages"
+        val root = try {
+            try {
+                post(url, body(true), headers, "Claude")
+            } catch (e: BadRequest) {
+                // модель не знает параметр «усилие» — повторяем без него
+                post(url, body(false), headers, "Claude")
             }
-    }
-
-    private fun claude(text: String, key: String, system: String = SYSTEM, model: String = CLAUDE_MODEL): String = try {
-        fun params(effort: Boolean) = MessageCreateParams.builder()
-            .model(model)
-            .maxTokens(16000L)
-            .system(system)
-            .apply {
-                // простая правка: низкое усилие — быстрее ответ (не все модели принимают этот параметр)
-                if (effort) outputConfig(OutputConfig.builder().effort(OutputConfig.Effort.LOW).build())
-            }
-            .addUserMessage(text)
-            .build()
-        val msg = try {
-            claudeClient(key).messages().create(params(true))
-        } catch (e: com.anthropic.errors.BadRequestException) {
-            // модель не знает параметр «усилие» — повторяем без него
-            claudeClient(key).messages().create(params(false))
+        } catch (e: ModelNotFound) {
+            throw IllegalStateException(e.message)
         }
-        if (msg.stopReason().map { it.toString() }.orElse("") == "refusal") {
+        if (root.optString("stop_reason") == "refusal") {
             throw IllegalStateException(tr("Claude отказался обработать этот текст"))
         }
-        msg.content().mapNotNull { b -> b.text().map { it.text() }.orElse(null) }.joinToString("").trim()
-            .ifEmpty { throw IllegalStateException(tr("Пустой ответ")) }
-    } catch (e: UnauthorizedException) {
-        throw IllegalStateException(tr("Неверный ключ {0}", "Claude"))
-    } catch (e: PermissionDeniedException) {
-        throw IllegalStateException(tr("Ключу {0} не хватает прав", "Claude"))
-    } catch (e: RateLimitException) {
-        throw IllegalStateException(tr("Слишком много запросов — попробуйте через минуту"))
-    } catch (e: AnthropicServiceException) {
-        throw IllegalStateException(tr("Ошибка {0}: {1}", "Claude", e.statusCode()) + (e.message?.let { " — " + it.take(160) } ?: ""))
-    } catch (e: AnthropicIoException) {
-        throw IllegalStateException(tr("Нет соединения с сервером"))
+        val content = root.optJSONArray("content") ?: throw IllegalStateException(tr("Пустой ответ"))
+        return (0 until content.length()).mapNotNull { content.optJSONObject(it)?.takeIf { o -> o.optString("type") == "text" }?.optString("text") }
+            .joinToString("").trim().ifEmpty { throw IllegalStateException(tr("Пустой ответ")) }
     }
 
     // ------------------------------------------------------------------ Gemini API, OpenAI, Groq (HTTP)
@@ -491,6 +469,7 @@ object AiFix {
                     throw IllegalStateException(tr("Неверный ключ {0}", name))
                 code == 429 -> throw IllegalStateException(tr("Слишком много запросов — попробуйте через минуту"))
                 code == 404 -> throw ModelNotFound(tr("Ошибка {0}: {1}", name, code) + if (detail.isNotEmpty()) " — $detail" else "")
+                code == 400 -> throw BadRequest(tr("Ошибка {0}: {1}", name, code) + if (detail.isNotEmpty()) " — $detail" else "")
                 code !in 200..299 -> throw IllegalStateException(tr("Ошибка {0}: {1}", name, code) + if (detail.isNotEmpty()) " — $detail" else "")
             }
             return JSONObject(raw)

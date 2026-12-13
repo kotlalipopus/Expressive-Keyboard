@@ -101,7 +101,7 @@ class PhraseEval {
             }
         }
         val out = File("build/eval/phrases.txt")
-        out.parentFile.mkdirs()
+        out.parentFile?.mkdirs()
         out.writeText(report.toString())
         println(report)
     }

@@ -214,6 +214,8 @@ object IconStore {
         override fun sizeOf(key: String, value: ImageBitmap): Int = value.asAndroidBitmap().byteCount
     }
 
+    fun trimMemory() = cache.evictAll()
+
     fun decodeDataUri(uri: String): ImageBitmap? {
         cache.get(uri)?.let { return it }
         return runCatching {
@@ -233,11 +235,13 @@ object IconStore {
     }
 }
 
-/** Иконка слота: своя (картинка/текст) или встроенная default. */
+/** Иконка слота: своя (картинка/текст), иконка стиля темы (например, Lucide в Liquid Glass) или встроенная default. */
 @Composable
 fun SlotIcon(slot: String, tint: Color, size: Dp, default: @Composable () -> Unit) {
     when (val c = IconStore.get(slot)) {
-        null -> default()
+        null -> if (LocalSkin.current?.iconStyle == "lucide" && hasLucideIcon(slot)) {
+            LucideIcon(slot, tint, size)
+        } else default()
         is CustomIcon.Label -> IconLabel(c.text, tint, size)
         is CustomIcon.Picture -> Image(
             c.image, null, Modifier.size(size),
