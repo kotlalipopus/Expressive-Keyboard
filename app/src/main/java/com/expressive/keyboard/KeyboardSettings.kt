@@ -303,8 +303,10 @@ data class KeyboardSettings(
     val windowBlurDp: Float = 32f,
     /** Сезонные эффекты над клавишами: снег, лепестки, фонарики, дождь. По умолчанию выключены. */
     val seasonalEffects: Boolean = false,
-    /** AUTO — по дате | CHRISTMAS | AVURUDU | VESAK | MONSOON */
+    /** AUTO — по дате | имя эффекта из Season */
     val seasonalMode: String = "AUTO",
+    /** Эффекты, отключённые пользователем для автоматического режима (имена Season). */
+    val seasonalOff: Set<String> = emptySet(),
     /** LOW | MEDIUM | HIGH */
     val seasonalDensity: String = "MEDIUM",
     val swipeDownHide: Boolean = true,            // свайп вниз по строке подсказок закрывает клавиатуру
@@ -698,6 +700,7 @@ object KeyboardPrefs {
             windowBlurDp = p.getFloat("window_blur_dp", 32f).coerceIn(4f, 140f),
             seasonalEffects = p.getBoolean("seasonal_effects", false),
             seasonalMode = p.getString("seasonal_mode", "AUTO") ?: "AUTO",
+            seasonalOff = (p.getString("seasonal_off", "") ?: "").split(',').filter { it.isNotBlank() }.toSet(),
             seasonalDensity = p.getString("seasonal_density", "MEDIUM") ?: "MEDIUM",
             backspaceSwipe = p.getBoolean("backspace_swipe", true),
             fastBackspaceRepeat = p.getBoolean("fast_backspace_repeat", true),
@@ -822,7 +825,7 @@ object KeyboardPrefs {
         listOf(
             "theme_mode", "accent_shape_preset", "haptic_mode", "font_style", "color_source", "one_handed", "space_swipe", "space_swipe_vertical", "clipboard_offer_position", "clipboard_compact_offer", "photo_fit",
             "eco_when", "globe_long_press", "tools_long_press", "window_blur", "hold_mode", "ai_provider", "space_long_action", "languages", "auto_correct_strength", "translate_target", "gemini_model", "anthropic_model", "openai_model", "groq_model", "openrouter_model", "toolbar_order", "toolbar_hidden", "user_layouts",
-            "space_left_key", "space_right_key", "mic_action", "popup_style", "key_variants", "sound_style", "key_sounds", "emoji_style", "clipboard_keep", "app_language", "design_style", "shape_amount", "skin_options", "anim_press", "anim_popup", "anim_panel", "anim_open", "custom_anims", "lang_layouts", "seasonal_mode", "seasonal_density"
+            "space_left_key", "space_right_key", "mic_action", "popup_style", "key_variants", "sound_style", "key_sounds", "emoji_style", "clipboard_keep", "app_language", "design_style", "shape_amount", "skin_options", "anim_press", "anim_popup", "anim_panel", "anim_open", "custom_anims", "lang_layouts", "seasonal_mode", "seasonal_density", "seasonal_off"
         ).forEach { put(it, 's') }
     }
 

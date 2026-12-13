@@ -76,7 +76,7 @@ object SettingsSearch {
         // Фон и размытие
         add(SettingsPage.BACKGROUND, "Фон и размытие", "обои картинка фото видео блюр background wallpaper blur", target = "")
         add(SettingsPage.BACKGROUND, "Размытие под клавиатурой", "блюр прозрачность окна window blur backdrop")
-        add(SettingsPage.BACKGROUND, "Сезонные эффекты", "снег рождество новый год авурудху весак муссон дождь лепестки фонарики seasonal snow christmas avurudu vesak monsoon rain")
+        add(SettingsPage.BACKGROUND, "Сезонные эффекты", "снег рождество новый год авурудху весак муссон дождь лепестки фонарики seasonal snow christmas avurudu vesak monsoon rain снежинки фейерверк кокис поя дипавали понгал бабочки змеи светлячки пузыри перахера fireworks snowflakes kokis kavum poya deepavali pongal eid ramazan independence butterflies kites fireflies bubbles perahera hearts holiday")
         add(SettingsPage.BACKGROUND, "Сила размытия", "радиус блюра blur radius dp")
         add(SettingsPage.BACKGROUND, "Тени реагируют на наклон", "гироскоп датчик наклона динамические тени dynamic shadows")
         add(SettingsPage.BACKGROUND, "Выбрать фон", "фото картинка обои галерея видео photo video wallpaper", target = "Выбрать фон|Сменить фон|Фон клавиатуры")
