@@ -18,6 +18,8 @@ class SeasonalEffectsTest {
         assertEquals(Season.AVURUDU, Seasons.resolve("AUTO", on(Calendar.APRIL, 22)))
         assertEquals(Season.VESAK, Seasons.resolve("AUTO", on(Calendar.MAY, 1)))
         assertEquals(Season.KITES, Seasons.resolve("AUTO", on(Calendar.AUGUST, 10)))
+        assertEquals(Season.NIL_MANEL, Seasons.resolve("AUTO", on(Calendar.MARCH, 10)))
+        assertEquals(Season.PERAHERA, Seasons.resolve("AUTO", on(Calendar.JULY, 10)))
     }
 
     @Test fun everyMonthHasAnEffect() {
