@@ -1992,6 +1992,28 @@ class ComposeKeyboardService : InputMethodService(),
         schedulePredictions()
     }
 
+    /**
+     * Есть ли что стирать автоповтором ⌫. Без этого пустое поле продолжало вибрировать каждые
+     * 28–95 мс, пока палец на клавише. Учитываем панель, переводчик и само поле ввода.
+     */
+    override fun canDeleteBackward(): Boolean {
+        panelInput?.let {
+            if (kb.panel != ActivePanel.TRANSLATE) return it.isNotEmpty() || panelUndo != null
+            if (translatorCursor() > 0 || panelUndo != null) return true
+            // поле переводчика пустое (например, после отправки) — deleteBackward() стирает текст приложения,
+            // поэтому решаем по самому полю ввода ниже
+        }
+        val ic = currentInputConnection ?: return false
+        // TYPE_NULL (терминалы, игры) не сообщает ни текст, ни курсор: стираем только через KEYCODE_DEL,
+        // и запрещать повтор нельзя — иначе в Termux ⌫ перестал бы работать
+        val nullType = (currentInputEditorInfo?.inputType ?: 0) and InputType.TYPE_MASK_CLASS == InputType.TYPE_NULL
+        return canDeleteInEditor(composing.isNotEmpty(), undo != null, flags.directTyping || nullType, expSelStart, expSelEnd) {
+            // поле может не ответить или бросить исключение — тогда ведём себя как раньше
+            runCatching { !ic.getTextBeforeCursor(1, 0).isNullOrEmpty() || !ic.getSelectedText(0).isNullOrEmpty() }
+                .getOrDefault(true)
+        }
+    }
+
     override fun deleteBackward() {
         deletedText = null
         clearAiUndo()

@@ -553,15 +553,18 @@ internal fun KeyView(
                                         if (ev == null) {
                                             if (rolled) continue
                                             if (!wordMode) {
-                                                if (deleted) act.keyTick()
-                                                repeatCount++
-                                                if (cSettings.fastBackspaceRepeat && repeatCount >= 22) {
-                                                    act.backspaceSelect(1)
-                                                    act.backspaceSelectDone(true)
-                                                } else {
-                                                    act.commitKey(k, "")
+                                                // вибрация и удаление только когда есть что стирать: в пустом поле повтор молчит
+                                                if (act.canDeleteBackward()) {
+                                                    if (deleted) act.keyTick()
+                                                    repeatCount++
+                                                    if (cSettings.fastBackspaceRepeat && repeatCount >= 22) {
+                                                        act.backspaceSelect(1)
+                                                        act.backspaceSelectDone(true)
+                                                    } else {
+                                                        act.commitKey(k, "")
+                                                    }
+                                                    deleted = true
                                                 }
-                                                deleted = true
                                             }
                                             val delayMs = when {
                                                 !cSettings.fastBackspaceRepeat -> 55L
