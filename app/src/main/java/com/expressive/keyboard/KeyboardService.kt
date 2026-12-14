@@ -1728,6 +1728,8 @@ class ComposeKeyboardService : InputMethodService(),
         val latin = ch != null && (ch in 'a'..'z' || ch in 'A'..'Z')
         val joiner = composing.isNotEmpty() && ((ch == '\'' && comp == Composer.PINYIN) || (ch == '-' && comp == Composer.KANA))
         if (latin || joiner) {
+            kb.toolbarOpen = false
+            kb.toolsDismissed = false
             if (composing.isEmpty()) {
                 rawComposing = ""
                 cjkPieces = 0
@@ -2925,16 +2927,18 @@ class ComposeKeyboardService : InputMethodService(),
             return
         }
         toolsAfterPanel = false
+        val noWords = kb.candidates.isEmpty() && kb.suggestions.none { !it.isEmpty }
+        val autoTools = kb.fieldEmpty || (settings.autoToolsWhenEmpty && noWords)
         if (settings.pinnedTools) {
             // панель функций закреплена над подсказками: повторное нажатие убирает её,
             // а не открывает вторую такую же строку ниже
             KeyboardPrefs.edit(this) { putBoolean("pinned_tools", false) }
             kb.toolbarOpen = false
-            if (kb.fieldEmpty) kb.toolsDismissed = true
-        } else if (kb.toolbarOpen || (kb.fieldEmpty && !kb.toolsDismissed)) {
-            // панель открыта сама (поле пустое) или вручную — убираем, на пустом поле остаются подсказки
+            if (autoTools) kb.toolsDismissed = true
+        } else if (kb.toolbarOpen || (autoTools && !kb.toolsDismissed)) {
+            // панель открыта сама (поле пустое или нет подсказок) или вручную — убираем
             kb.toolbarOpen = false
-            if (kb.fieldEmpty) kb.toolsDismissed = true
+            if (autoTools) kb.toolsDismissed = true
         } else kb.toolbarOpen = true
     }
 

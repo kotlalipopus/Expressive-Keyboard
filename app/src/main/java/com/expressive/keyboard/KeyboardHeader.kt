@@ -164,6 +164,22 @@ internal fun shouldShowHeaderBar(state: KeyboardState, settings: KeyboardSetting
     return hasCandidates || hasInline || hasClipOffer || hasCalc || hasSuggestions
 }
 
+/**
+ * Показывать ли панель инструментов сама: поле пустое либо (при включённой настройке) нет ни кандидатов, ни подсказок;
+ * сброс по кнопке (toolsDismissed) и закреплённая панель (pinnedTools) отключают автопоказ.
+ */
+internal fun shouldAutoShowTools(
+    fieldEmpty: Boolean,
+    autoToolsWhenEmpty: Boolean,
+    hasCandidates: Boolean,
+    hasSuggestions: Boolean,
+    toolsDismissed: Boolean,
+    pinnedTools: Boolean
+): Boolean {
+    val noWords = !hasCandidates && !hasSuggestions
+    return (fieldEmpty || (autoToolsWhenEmpty && noWords)) && !toolsDismissed && !pinnedTools
+}
+
 @Composable
 internal fun HeaderBar(
     state: KeyboardState,
@@ -201,8 +217,12 @@ internal fun HeaderBar(
     // пустое поле — меню функций вместо подсказок (только если есть видимые кнопки на панели)
     // в переводчике — подсказки для набираемого там слова
     val translating = panel == ActivePanel.TRANSLATE && settings.showSuggestions
+    val hasSuggestions = state.suggestions.any { !it.isEmpty }
+    val autoTools = shouldAutoShowTools(
+        state.fieldEmpty, settings.autoToolsWhenEmpty, showCandidates, hasSuggestions, state.toolsDismissed, settings.pinnedTools
+    )
     val tools = hasToolbarItems && !showCandidates && offer == null && inline == null &&
-        (state.toolbarOpen || (!translating && (panel != ActivePanel.KEYBOARD || !settings.showSuggestions || (state.fieldEmpty && !state.toolsDismissed && !settings.pinnedTools))))
+        (state.toolbarOpen || (!translating && (panel != ActivePanel.KEYBOARD || !settings.showSuggestions || autoTools)))
     val headerH = (if (settings.landscape) settings.headerHeightDp - 8f else settings.headerHeightDp).dp
     val button = (headerH - 6.dp).coerceAtLeast(32.dp)
     val gapV = if (settings.landscape) 4.dp else 8.dp
@@ -229,7 +249,7 @@ internal fun HeaderBar(
     }
     // «подсказкам вся ширина»: пока в строке есть слова, кнопки меню и микрофона уходят
     val wordsShown = panel == ActivePanel.KEYBOARD && !tools && !showCandidates && inline == null && offer == null &&
-        state.suggestions.any { !it.isEmpty }
+        hasSuggestions
     val sideHidden = settings.suggestionsFullWidth && wordsShown
     val showLeftButton = (panel != ActivePanel.KEYBOARD || (settings.toolsButton && hasToolbarItems)) && !sideHidden
     val showRightButton = settings.showMicButton && !sideHidden

@@ -555,10 +555,19 @@ internal fun ToolbarPage(settings: KeyboardSettings) {
         ToggleItem(
             Icons.Rounded.Apps, "Кнопка панели функций",
             if (settings.toolsButton) "Кнопка с сеткой слева от подсказок"
-            else if (settings.showSuggestions) "Скрыта: панель функций появляется, когда поле пустое"
+            else if (settings.showSuggestions) {
+                if (settings.autoToolsWhenEmpty) "Скрыта: панель функций появляется, когда нет подсказок"
+                else "Скрыта: панель функций появляется, когда поле пустое"
+            }
             else "Скрыта: подсказки выключены, поэтому панель функций видна всегда",
             settings.toolsButton
         ) { KeyboardPrefs.edit(context) { putBoolean("tools_button", it) } }
+        ToggleItem(
+            Icons.Rounded.SwapHoriz, "Инструменты без подсказок",
+            if (settings.autoToolsWhenEmpty) "Когда нет кандидатов и подсказок, в верхней строке показывается панель инструментов"
+            else "Панель инструментов появляется автоматически только в пустом поле",
+            settings.autoToolsWhenEmpty
+        ) { KeyboardPrefs.edit(context) { putBoolean("auto_tools_when_empty", it) } }
     }
     if (arranger != null) SettingsSection(null) {
         ActionItem(Icons.Rounded.Extension, "Вернуть обычный порядок панели", arranger.name,
