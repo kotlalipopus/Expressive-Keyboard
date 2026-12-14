@@ -275,10 +275,14 @@ object KeyboardLayouts {
     private fun back(w: Float) = KeyModel("⌫", KeyType.BACKSPACE, w)
     private val punctuation = listOf("!", ",", ".", "?", ":")
     private val rtlArabicPunctuation = listOf("!", "،", ".", "؟", ":")
+    private val zhPunctuation = listOf("！", "，", "。", "？", "：")
+    private val jaPunctuation = listOf("！", "、", "。", "？", ":")
 
     /** Удержание «,» и «.» — как в Gboard: вариант по умолчанию стоит в середине. */
     private val COMMA_VARIANTS = listOf(";", ":", ",", "'", "\"")
     private val RTL_COMMA_VARIANTS = listOf("؛", ":", "،", ",", "'", "\"")
+    private val ZH_COMMA_VARIANTS = listOf("；", "：", "，", ",", "、")
+    private val JA_COMMA_VARIANTS = listOf(";", ":", "、", ",", "，")
     /** Амхарский и тигринья: свои знаки — ። (точка), ፣ (запятая), ፤ ፥ ፦ ፧ — удержанием «.» и «,». */
     private val ETH_PERIOD = listOf("?", "፧", "።", ".", "!", "፦")
     private val ETH_COMMA = listOf("፤", "፥", "፣", ",", ";", ":")
@@ -295,6 +299,8 @@ object KeyboardLayouts {
     }
     private val PERIOD_VARIANTS = listOf("?", "!", "…", ".", ",", ":", "-")
     private val RTL_PERIOD_VARIANTS = listOf("؟", "!", "…", ".", "،", ":", "-")
+    private val ZH_PERIOD_VARIANTS = listOf("？", "！", "……", "。", ".", "，", "：")
+    private val JA_PERIOD_VARIANTS = listOf("？", "！", "…", "。", ".", "、", "・")
 
     /** Арабская/персидская графика (справа налево, но не иврит/идиш): ؟ ، ؛ ٪ вместо ? , ; %. */
     internal fun isArabicScriptRtl(lang: KeyboardLanguage): Boolean =
@@ -340,11 +346,37 @@ object KeyboardLayouts {
         }, row.heightWeight)
     }
 
+    /**
+     * Варианты удержания полноширинной клавиши CJK. Для «?», «!», «:», «;» — два элемента: попап выбирает по умолчанию
+     * элемент с индексом size / 2 = 1, поэтому ASCII-вариант стоит вторым, а полноширинный знак вводится обычным нажатием.
+     */
+    internal fun cjkPunctVariants(symbol: String, mapped: String, comp: Composer): List<String> = when (symbol) {
+        "," -> if (comp == Composer.KANA) JA_COMMA_VARIANTS else ZH_COMMA_VARIANTS
+        "." -> if (comp == Composer.KANA) JA_PERIOD_VARIANTS else ZH_PERIOD_VARIANTS
+        else -> listOf(mapped, symbol)
+    }
+
+    /** Для китайского и японского показывает полноширинную пунктуацию на клавишах, сохраняя ASCII в удержании. */
+    private fun adaptCjkRow(row: KeyRow, comp: Composer): KeyRow {
+        if (!Cjk.isCjk(comp)) return row
+        return KeyRow(row.keys.map { k ->
+            if (k.type != KeyType.CHARACTER) return@map k
+            val lbl = k.label
+            val mapped = Cjk.punctuation(comp, lbl)
+            if (mapped == lbl) k
+            else k.copy(label = mapped, output = mapped, customVariants = cjkPunctVariants(lbl, mapped, comp))
+        }, row.heightWeight)
+    }
+
     /** Своя клавиша у пробела на буквенной раскладке: «,» и «.» с вариантами как в Gboard, остальное — из каталога. */
-    private fun slotKey(symbol: String, arabicRtl: Boolean = false): KeyModel? {
+    private fun slotKey(symbol: String, arabicRtl: Boolean = false, composer: Composer = Composer.NONE): KeyModel? {
         val s = symbol.trim().take(4)
         if (s.isEmpty()) return null
         if (arabicRtl && s == ",") return KeyModel("،", weight = 1f, customVariants = RTL_COMMA_VARIANTS)
+        if (Cjk.isCjk(composer)) {
+            val mapped = Cjk.punctuation(composer, s)
+            if (mapped != s) return KeyModel(mapped, weight = 1f, output = mapped, customVariants = cjkPunctVariants(s, mapped, composer))
+        }
         return KeyModel(
             s, weight = 1f, customVariants = when (s) {
                 "," -> COMMA_VARIANTS
@@ -362,12 +394,13 @@ object KeyboardLayouts {
      */
     private fun bottom(
         mode: String, space: String, letters: Boolean, globe: Boolean, emoji: Boolean, punct: Boolean,
-        languages: List<String>, leftSlot: String = "", rightSlot: String = "", arabicRtl: Boolean = false
+        languages: List<String>, leftSlot: String = "", rightSlot: String = "", arabicRtl: Boolean = false,
+        composer: Composer = Composer.NONE
     ): KeyRow {
         // «,» и «.» — только на страницах символов (?123), на буквах — клавиши, выбранные в настройках
         val withPunct = punct && !letters
-        val left = if (letters) slotKey(leftSlot, arabicRtl) else null
-        val right = if (letters) slotKey(rightSlot, arabicRtl) else null
+        val left = if (letters) slotKey(leftSlot, arabicRtl, composer) else null
+        val right = if (letters) slotKey(rightSlot, arabicRtl, composer) else null
         // ряд — 11 долей, как ряд из 11 букв; пробел забирает всё, что осталось от остальных клавиш. Раньше каждая
         // добавленная клавиша («,» у пробела) отнимала ширину только у пробела, и он становился совсем узким
         val small = listOf(globe, emoji, withPunct, withPunct, left != null, right != null).count { it }
@@ -378,16 +411,41 @@ object KeyboardLayouts {
         val others = modeW + enterW + (if (globe) sideW else 0f) + (if (emoji) sideW else 0f) + (if (withPunct) 2 * sideW else 0f) +
             (if (left != null) sideW else 0f) + (if (right != null) sideW else 0f)
         val spaceWeight = max(4.4f, 11f - others)
+        val modePunct = when {
+            arabicRtl -> rtlArabicPunctuation
+            composer == Composer.PINYIN -> zhPunctuation
+            composer == Composer.KANA -> jaPunctuation
+            else -> punctuation
+        }
+        val commaLabel = when {
+            arabicRtl -> "،"
+            composer == Composer.KANA -> "、"
+            composer == Composer.PINYIN -> "，"
+            else -> ","
+        }
+        val commaVars = when {
+            arabicRtl -> RTL_COMMA_VARIANTS
+            composer == Composer.KANA -> JA_COMMA_VARIANTS
+            composer == Composer.PINYIN -> ZH_COMMA_VARIANTS
+            else -> COMMA_VARIANTS
+        }
+        val periodLabel = if (Cjk.isCjk(composer)) "。" else "."
+        val periodVars = when {
+            arabicRtl -> RTL_PERIOD_VARIANTS
+            composer == Composer.KANA -> JA_PERIOD_VARIANTS
+            composer == Composer.PINYIN -> ZH_PERIOD_VARIANTS
+            else -> PERIOD_VARIANTS
+        }
         return KeyRow(
             buildList {
-                add(KeyModel(mode, KeyType.MODE_SYMBOLS, modeW, if (letters && !withPunct) (if (arabicRtl) rtlArabicPunctuation else punctuation) else emptyList()))
+                add(KeyModel(mode, KeyType.MODE_SYMBOLS, modeW, if (letters && !withPunct) modePunct else emptyList()))
                 if (globe) add(KeyModel("globe", KeyType.GLOBE, sideW, if (languages.size > 1) languages else emptyList()))
                 if (emoji) add(KeyModel("emoji", KeyType.STICKERS, sideW))
-                if (withPunct) add(KeyModel(if (arabicRtl) "،" else ",", weight = sideW, customVariants = if (arabicRtl) RTL_COMMA_VARIANTS else COMMA_VARIANTS))
+                if (withPunct) add(KeyModel(commaLabel, weight = sideW, customVariants = commaVars))
                 left?.let { add(it.copy(weight = sideW)) }
                 add(KeyModel(space, KeyType.SPACE, spaceWeight))
                 right?.let { add(it.copy(weight = sideW)) }
-                if (withPunct) add(KeyModel(".", weight = sideW, customVariants = if (arabicRtl) RTL_PERIOD_VARIANTS else PERIOD_VARIANTS))
+                if (withPunct) add(KeyModel(periodLabel, weight = sideW, customVariants = periodVars))
                 add(KeyModel("enter", KeyType.ENTER, enterW))
             }
         )
@@ -522,17 +580,17 @@ object KeyboardLayouts {
         val letterModeLabel = if (arabicRtl) "ابج" else "ABC"
         return when (page) {
             1 -> {
-                val sym = custom ?: symbols1For(lang).map { adaptRtlRow(it, lang) }
-                UserLayouts.apply(sym, order, bottom(letterModeLabel, lang.spaceLabel, false, globe, emoji, punct, languages, arabicRtl = arabicRtl))
+                val sym = custom ?: symbols1For(lang).map { adaptCjkRow(adaptRtlRow(it, lang), lang.composer) }
+                UserLayouts.apply(sym, order, bottom(letterModeLabel, lang.spaceLabel, false, globe, emoji, punct, languages, arabicRtl = arabicRtl, composer = lang.composer))
             }
             2 -> {
-                val sym = custom ?: symbols2.map { adaptRtlRow(it, lang) }
-                UserLayouts.apply(sym, order, bottom(letterModeLabel, lang.spaceLabel, false, globe, emoji, punct, languages, arabicRtl = arabicRtl))
+                val sym = custom ?: symbols2.map { adaptCjkRow(adaptRtlRow(it, lang), lang.composer) }
+                UserLayouts.apply(sym, order, bottom(letterModeLabel, lang.spaceLabel, false, globe, emoji, punct, languages, arabicRtl = arabicRtl, composer = lang.composer))
             }
             else -> {
                 val base = UserLayouts.apply(
                     custom ?: lettersFor(lang), order,
-                    bottom(symModeLabel, lang.spaceLabel, true, globe, emoji, punct, languages, leftSlot, rightSlot, arabicRtl = arabicRtl)
+                    bottom(symModeLabel, lang.spaceLabel, true, globe, emoji, punct, languages, leftSlot, rightSlot, arabicRtl = arabicRtl, composer = lang.composer)
                 )
                 val numRows = if (withNumbers) {
                     val nr = if (lang.id == "fa") adaptRtlRow(numberRow, lang) else numberRow

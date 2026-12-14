@@ -1587,20 +1587,20 @@ class ComposeKeyboardService : InputMethodService(),
 
     // ------------------------------------------------------------------ набор текста
 
-    private fun typeCharacter(text: String, touch: KeyTouch? = null, typingShift: ShiftState = kb.shift) {
+    private fun typeCharacter(text: String, touch: KeyTouch? = null, typingShift: ShiftState = kb.shift, literalPunct: Boolean = false) {
         val ic = currentInputConnection ?: return
         // может понадобиться стереть поставленный сам пробел — тогда стирание и ввод одним действием,
         // иначе пробел в поле на кадр пропадал и появлялся
         val batch = punctSpace
         if (batch) ic.beginBatchEdit()
         try {
-            typeCharacterIn(ic, text, touch, typingShift)
+            typeCharacterIn(ic, text, touch, typingShift, literalPunct)
         } finally {
             if (batch) ic.endBatchEdit()
         }
     }
 
-    private fun typeCharacterIn(ic: InputConnection, text: String, touch: KeyTouch?, typingShift: ShiftState) {
+    private fun typeCharacterIn(ic: InputConnection, text: String, touch: KeyTouch?, typingShift: ShiftState, literalPunct: Boolean = false) {
         val afterSpace = lastActionWasSpace
         lastActionWasSpace = false
         val ch = text.singleOrNull()
@@ -1633,7 +1633,7 @@ class ComposeKeyboardService : InputMethodService(),
             return
         }
         if (Cjk.isCjk(comp)) {
-            typeCjk(ic, comp, text, ch)
+            typeCjk(ic, comp, text, ch, literalPunct)
             return
         }
         val phoneticSign = comp == Composer.BANGLA_PHONETIC && ch != null && ch in "^`"
@@ -1722,7 +1722,7 @@ class ComposeKeyboardService : InputMethodService(),
     }
 
     /** Пиньинь и ромадзи: латинские буквы копятся в набираемом, остальное сначала вставляет лучший вариант. */
-    private fun typeCjk(ic: InputConnection, comp: Composer, text: String, ch: Char?) {
+    private fun typeCjk(ic: InputConnection, comp: Composer, text: String, ch: Char?, literalPunct: Boolean = false) {
         undo = null
         autoSpace = false
         val latin = ch != null && (ch in 'a'..'z' || ch in 'A'..'Z')
@@ -1740,7 +1740,7 @@ class ComposeKeyboardService : InputMethodService(),
         }
         ic.beginBatchEdit()
         if (composing.isNotEmpty() && rawComposing.isNotEmpty()) commitCjk(ic, 0, all = true)
-        icCommit(ic, Cjk.punctuation(comp, text))
+        icCommit(ic, if (literalPunct) text else Cjk.punctuation(comp, text))
         ic.endBatchEdit()
         schedulePredictions()
     }
@@ -2432,7 +2432,9 @@ class ComposeKeyboardService : InputMethodService(),
                     } else if (text == "-" && pi.endsWith('-') && settings.dashMerge) pi.dropLast(1) + "—" else pi + text
                 } else {
                     if (typed.isNotEmpty() && (kb.language.id != "my" || !typeMyanmar(typed)) && (kb.language.id != "si" || !typeSinhala(typed, pendingTouch))) {
-                        typeCharacter(typed, pendingTouch, typingShift)
+                        val baseOutput = key.output ?: key.label
+                        val literalPunct = text != baseOutput && !baseOutput.equals(text, ignoreCase = true)
+                        typeCharacter(typed, pendingTouch, typingShift, literalPunct)
                     }
                 }
                 pendingTouch = null
