@@ -243,7 +243,7 @@ internal fun LanguagesPage(settings: KeyboardSettings) {
         }
         val terms = query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
         // строка поиска языка собирается один раз, а не на каждую букву для всех 120 языков
-        val searchKeys = remember(I18n.isEnglish, Languages.all.size) {
+        val searchKeys = remember(I18n.lang, Languages.all.size) {
             Languages.all.associate {
                 val english = Locale.forLanguageTag(it.locale).getDisplayName(Locale.ENGLISH)
                 it.id to "${it.id}|${it.title}|${it.displayTitle()}|${it.spaceLabel}|$english".lowercase()

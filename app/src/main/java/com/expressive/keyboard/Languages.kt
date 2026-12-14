@@ -60,6 +60,17 @@ class KeyboardLanguage(
     /** Название для настроек на языке интерфейса: по-русски из описания, по-английски — из системы. */
     fun displayTitle(): String {
         if (!I18n.isEnglish) return title
+        if (I18n.lang == "zh") {
+            val zhName = runCatching { java.util.Locale.forLanguageTag(locale).getDisplayName(java.util.Locale.SIMPLIFIED_CHINESE) }.getOrNull()
+            return when (composer) {
+                Composer.PINYIN -> if (id == "zh-tw") "繁体中文（拼音）" else "中文（拼音）"
+                Composer.KANA -> "日语（罗马音 → 假名）"
+                Composer.TELEX -> "越南语（Telex）"
+                Composer.ETHIOPIC -> if (id == "ti") "提格雷尼亚语" else "阿姆哈拉语"
+                Composer.BANGLA_PHONETIC -> "孟加拉语（音译）"
+                else -> zhName?.takeIf { it.isNotBlank() && it != locale } ?: title
+            }
+        }
         val name = runCatching { java.util.Locale.forLanguageTag(locale).getDisplayName(java.util.Locale.ENGLISH) }.getOrNull()
         return when (composer) {
             Composer.PINYIN -> "Chinese ${if (id == "zh-tw") "Traditional " else ""}(Pinyin)"

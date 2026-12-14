@@ -29,7 +29,7 @@ android {
             useSupportLibrary = true
         }
         // в APK остаются только нужные языки ресурсов библиотек
-        resourceConfigurations += listOf("ru", "en")
+        resourceConfigurations += listOf("ru", "en", "zh")
 
         // ключи GIF-сервисов — из local.properties (он не попадает в git): KLIPY_API_KEY=… и/или GIPHY_API_KEY=…
         val local = Properties().apply {

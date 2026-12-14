@@ -409,7 +409,7 @@ data class KeyboardSettings(
     /** После пробела или апострофа на странице «?123» / «=\<» автоматически возвращаться к буквам. */
     val symbolsReturnToKeyboard: Boolean = false,
     // --- интерфейс ---
-    val appLanguage: String = "SYSTEM",           // SYSTEM | ru | en
+    val appLanguage: String = "SYSTEM",           // SYSTEM | ru | en | zh
     val designStyle: String = "EXPRESSIVE",
     /** Сколько выразительных форм: FULL, ACCENTS или NONE (см. ShapeAmount). */
     val shapeAmount: String = ShapeAmount.FULL,
@@ -756,7 +756,7 @@ object KeyboardPrefs {
             emojiSizeDp = p.getFloat("emoji_size_dp", 32f).takeIf { it.isFinite() }?.coerceIn(24f, 56f) ?: 32f,
             emojiReturnToKeyboard = p.getBoolean("emoji_return_keyboard", false),
             symbolsReturnToKeyboard = p.getBoolean("symbols_return_keyboard", false),
-            appLanguage = p.getString("app_language", null).let { if (it == "ru" || it == "en") it else "SYSTEM" },
+            appLanguage = p.getString("app_language", null).let { if (it == "ru" || it == "en" || it == "zh") it else "SYSTEM" },
             designStyle = p.getString("design_style", "EXPRESSIVE") ?: "EXPRESSIVE",
             shapeAmount = p.getString("shape_amount", ShapeAmount.FULL) ?: ShapeAmount.FULL
         )

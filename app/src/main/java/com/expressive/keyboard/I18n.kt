@@ -6,8 +6,8 @@ import androidx.compose.runtime.setValue
 import java.util.Locale
 
 // ============================================================================
-// ЯЗЫК ИНТЕРФЕЙСА: русский или английский
-// Строки в коде пишутся по-русски; tr() возвращает английский перевод, если он выбран.
+// ЯЗЫК ИНТЕРФЕЙСА: русский, английский, испанский или китайский (упрощённый)
+// Строки в коде пишутся по-русски; tr() возвращает перевод на выбранный язык.
 // Общие компоненты настроек (разделы, переключатели, ползунки, выбор) переводят свои подписи сами.
 // ============================================================================
 
@@ -18,25 +18,27 @@ object I18n {
     private fun systemLang(): String = when (Locale.getDefault().language) {
         "ru", "uk", "be", "kk", "ky", "tg", "tt", "ba", "uz" -> "ru"
         "es" -> "es"
+        "zh" -> "zh"
         else -> "en"
     }
 
-    /** setting: SYSTEM, ru или en. */
+    /** setting: SYSTEM, ru, en или zh. */
     fun apply(setting: String) {
         val next = when (setting) {
-            "ru", "en" -> setting
+            "ru", "en", "zh" -> setting
             else -> systemLang()
         }
         if (next != lang) lang = next
     }
 
-    /** Не русский: английский и испанский (для испанского недостающие строки берутся из английского). */
+    /** Не русский: английский, испанский и китайский (недостающие строки берутся из английского). */
     val isEnglish: Boolean get() = lang != "ru"
 }
 
 fun tr(ru: String): String = when (I18n.lang) {
     "ru" -> ru
     "es" -> ES_EXTRA[ru] ?: ES_STRINGS[ru] ?: EN_EXTRA[ru] ?: EN_STRINGS[ru] ?: ru
+    "zh" -> ZH_STRINGS[ru] ?: EN_EXTRA[ru] ?: EN_STRINGS[ru] ?: ru
     else -> EN_EXTRA[ru] ?: EN_STRINGS[ru] ?: ru
 }
 

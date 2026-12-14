@@ -229,7 +229,7 @@ private fun SkinMiniPreviewCanvas(
     val measurer = if (showLabels) rememberTextMeasurer(cacheSize = 96) else null
     val density = LocalDensity.current
     SideEffect { PatternTiles.density = density.density }
-    val rows = remember(compact, I18n.isEnglish, settings, PluginRepository.active, ScriptHost.layoutOverrides) {
+    val rows = remember(compact, I18n.lang, settings, PluginRepository.active, ScriptHost.layoutOverrides) {
         if (compact) compactRows(I18n.isEnglish) else miniRows(settings)
     }
     // Предвычисляем стили клавиш вне draw-цикла, чтобы не аллоцировать списки и KeyStyle на каждый кадр прокрутки
