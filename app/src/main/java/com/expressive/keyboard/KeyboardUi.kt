@@ -1133,11 +1133,7 @@ internal fun KeyboardScreen(
                         ActivePanel.EMOJI, ActivePanel.GIF, ActivePanel.CLIPBOARD, ActivePanel.VOICE, ActivePanel.PLUGINS -> panel
                         else -> ActivePanel.KEYBOARD
                     }
-                    val targetBody = if (bodyPanel == ActivePanel.KEYBOARD) {
-                        KeyboardBody(bodyPanel, state.symbolsPage)
-                    } else {
-                        KeyboardBody(bodyPanel)
-                    }
+                    val targetBody = KeyboardBody(bodyPanel)
                     if (settings.panelAnimations && effectiveAnimPanel != "NONE") {
                         val motion = remember(effectiveAnimPanel, settings.panelAnimSpeed) {
                             KeyboardBodyMotion(effectiveAnimPanel, settings.panelAnimSpeed)
@@ -1181,7 +1177,7 @@ internal fun KeyboardScreen(
     }
 }
 
-private data class KeyboardBody(val panel: ActivePanel, val page: Int = 0)
+private data class KeyboardBody(val panel: ActivePanel)
 
 private class KeyboardBodyMotion(private val style: String, private val speed: Float) {
     val byRow = style == "CASCADE" || style == "SWEEP"
@@ -1341,7 +1337,7 @@ private fun PanelBody(
             }
         }
     } else {
-        KeyArea(target.page, state, lang, actions, settings, palette, font, popup, layer, glide,
+        KeyArea(state.symbolsPage, state, lang, actions, settings, palette, font, popup, layer, glide,
             active, keyMotion, animationScope)
     }
 }
