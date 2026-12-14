@@ -670,8 +670,10 @@ object Languages {
                 )
             }
             if (ri == last) {
-                val side = max(1.2f, (widest - row.size) / 2f)
                 val noShiftArabic = (lang.id == "ar" || lang.id == "ar-eg") && lang.shiftMap.isEmpty()
+                // совпадает с englishLetters (0.45 / 1.35 / 1.55), чтобы при смене EN ↔ ZH/JA и др. QWERTY клавиши не «прыгали»
+                val qwerty7 = widest == 10 && row.size == 7 && !noShiftArabic
+                val side = if (qwerty7) 1.35f else max(1.2f, (widest - row.size) / 2f)
                 if (!noShiftArabic) {
                     keys += if (lang.id == "fa") {
                         KeyModel(PERSIAN_HALF_SPACE_LABEL, weight = side, output = ZERO_WIDTH_NON_JOINER.toString(),
@@ -679,10 +681,14 @@ object Languages {
                     } else KeyModel("⇧", KeyType.SHIFT, side)
                 }
                 keys += models
-                val backW = if (noShiftArabic) max(1.3f, (widest - row.size).toFloat() + 0.3f) else side + 0.1f
+                val backW = when {
+                    noShiftArabic -> max(1.3f, (widest - row.size).toFloat() + 0.3f)
+                    qwerty7 -> 1.55f
+                    else -> side + 0.1f
+                }
                 keys += KeyModel("⌫", KeyType.BACKSPACE, backW)
             } else {
-                val pad = (widest - row.size) / 2f
+                val pad = if (widest == 10 && row.size == 9) 0.45f else (widest - row.size) / 2f
                 if (pad > 0f) keys += KeyModel("", KeyType.SPACER, pad)
                 keys += models
                 if (pad > 0f) keys += KeyModel("", KeyType.SPACER, pad)
