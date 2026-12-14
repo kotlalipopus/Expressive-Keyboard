@@ -287,6 +287,8 @@ interface KeyboardActions {
     fun rambler() {}
     /** Поле ввода мода: submit — отправить набранное (✓), иначе закрыть без отправки (←). */
     fun scriptPromptDone(submit: Boolean) {}
+    /** Есть ли что стирать: автоповтор ⌫ не вибрирует и не шлёт пустые удаления в пустом поле. */
+    fun canDeleteBackward(): Boolean = true
 }
 
 /**
@@ -355,6 +357,31 @@ internal class SafeActions(private val a: KeyboardActions, private val onError: 
     override fun backspaceSelectDone(delete: Boolean) = guard { a.backspaceSelectDone(delete) }
     override fun rambler() = guard { a.rambler() }
     override fun scriptPromptDone(submit: Boolean) = guard { a.scriptPromptDone(submit) }
+    // не guard: это проверка, а не действие — ошибка не должна считаться сбоем нажатия
+    override fun canDeleteBackward(): Boolean = runCatching { a.canDeleteBackward() }.getOrDefault(true)
+}
+
+/**
+ * Есть ли что стирать по ⌫ — без обращений к полю ввода там, где ответ уже известен.
+ *
+ * Составной текст, отмена автозамены и прямой ввод (TYPE_NULL: терминалы, игры) всегда разрешают
+ * удаление: у них свои правила, а KEYCODE_DEL в терминале — единственный способ стереть символ.
+ * Известное смещение курсора решает всё без IPC: в начале пустого поля стирать нечего, при
+ * выделении — есть что. Только когда поле не сообщает смещения, спрашиваем у него текст.
+ */
+internal fun canDeleteInEditor(
+    hasComposing: Boolean,
+    hasUndo: Boolean,
+    directTyping: Boolean,
+    selStart: Int,
+    selEnd: Int,
+    hasBeforeOrSelected: () -> Boolean
+): Boolean = when {
+    hasComposing || hasUndo || directTyping -> true
+    selStart > 0 -> true
+    selStart >= 0 && selStart != selEnd -> true
+    selStart == 0 && selEnd == 0 -> false
+    else -> hasBeforeOrSelected()
 }
 
 @Stable

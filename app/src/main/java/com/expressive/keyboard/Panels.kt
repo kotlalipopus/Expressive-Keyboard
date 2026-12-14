@@ -162,11 +162,14 @@ internal fun RepeatingBackspace(
     palette: KeyPalette,
     onDown: () -> Unit = {},
     onTick: () -> Unit = {},
+    /** Есть ли что стирать: в пустом поле повтор не вибрирует и не шлёт пустые удаления. */
+    canDelete: () -> Boolean = { true },
     onDelete: () -> Unit
 ) {
     val cb by rememberUpdatedState(onDelete)
     val cDown by rememberUpdatedState(onDown)
     val cTick by rememberUpdatedState(onTick)
+    val cCanDelete by rememberUpdatedState(canDelete)
     Box(
         modifier = Modifier
             .size(width = 64.dp, height = 44.dp)
@@ -181,8 +184,10 @@ internal fun RepeatingBackspace(
                     while (true) {
                         val ended = withTimeoutOrNull(interval) { awaitPressEnd(down.id) }
                         if (ended != null) break
-                        cTick()
-                        cb()
+                        if (cCanDelete()) {
+                            cTick()
+                            cb()
+                        }
                         interval = 55L
                     }
                 }
@@ -582,7 +587,8 @@ internal fun EmojiPanel(recents: List<String>, actions: KeyboardActions, setting
             RepeatingBackspace(
                 palette,
                 onDown = { actions.keyDown(KeyModel("", KeyType.BACKSPACE)) },
-                onTick = { actions.keyTick() }
+                onTick = { actions.keyTick() },
+                canDelete = { actions.canDeleteBackward() }
             ) { actions.deleteBackward() }
         }
     }
@@ -1152,7 +1158,8 @@ internal fun PluginsPanel(state: KeyboardState, actions: KeyboardActions, palett
             RepeatingBackspace(
                 palette,
                 onDown = { actions.keyDown(KeyModel("", KeyType.BACKSPACE)) },
-                onTick = { actions.keyTick() }
+                onTick = { actions.keyTick() },
+                canDelete = { actions.canDeleteBackward() }
             ) { actions.deleteBackward() }
         }
     }
