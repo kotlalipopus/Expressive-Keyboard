@@ -150,6 +150,12 @@ import kotlin.math.sqrt
 /** Что сейчас в строке над клавиатурой. */
 internal enum class HeaderMode { TOOLS, CANDIDATES, INLINE, OFFER, CALCULATION, SUGGESTIONS }
 
+/** Где набирают текст с вариантами пиньиня/ромадзи: поле приложения и строки ввода панелей. */
+private val CANDIDATE_PANELS = setOf(
+    ActivePanel.KEYBOARD, ActivePanel.TRANSLATE, ActivePanel.EMOJI_SEARCH,
+    ActivePanel.GIF_SEARCH, ActivePanel.AI_PROMPT, ActivePanel.SCRIPT_INPUT
+)
+
 internal fun shouldShowHeaderBar(state: KeyboardState, settings: KeyboardSettings, hasToolbarItems: Boolean): Boolean {
     val panel = state.panel
     if (panel != ActivePanel.KEYBOARD) return true
@@ -176,7 +182,8 @@ internal fun HeaderBar(
     val panel = state.panel
     val hasToolbarItems = Toolbar.hasVisibleItems(settings)
     val candidates = state.candidates
-    val showCandidates = candidates.isNotEmpty() && panel == ActivePanel.KEYBOARD && !state.toolbarOpen
+    // варианты пиньиня/ромадзи — и над строками ввода панелей (переводчик, поиск, ИИ, поле мода)
+    val showCandidates = candidates.isNotEmpty() && panel in CANDIDATE_PANELS && !state.toolbarOpen
     // пароли и логины от службы автозаполнения — пока ничего не набрано; потом уступают подсказкам слов
     val inline = state.inlineSuggestions.takeIf {
         it.isNotEmpty() && panel == ActivePanel.KEYBOARD && !state.toolbarOpen && !showCandidates &&

@@ -248,10 +248,16 @@ internal fun TranslatorBar(state: KeyboardState, actions: KeyboardActions, setti
     }
     var pick by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
-    LaunchedEffect(input, target) {
+    // пиньинь/ромадзи ещё набирается (есть варианты) — латиницу не переводим, ждём выбранное слово
+    val composingCjk = state.candidates.isNotEmpty()
+    LaunchedEffect(input, target, composingCjk) {
         failed = false
         if (input.isBlank()) {
             state.translatorResult = ""
+            state.translatorLoading = false
+            return@LaunchedEffect
+        }
+        if (composingCjk) {
             state.translatorLoading = false
             return@LaunchedEffect
         }
@@ -402,6 +408,7 @@ internal fun TranslatorBar(state: KeyboardState, actions: KeyboardActions, setti
                     state.translatorCursor = 0
                     state.translatorResult = ""
                     state.translatorLoading = false
+                    state.candidates = emptyList()
                 },
                 contentAlignment = Alignment.Center
             ) {
