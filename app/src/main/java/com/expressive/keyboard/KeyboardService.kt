@@ -282,6 +282,8 @@ class ComposeKeyboardService : InputMethodService(),
     private var cjkPhraseRaw = ""
     private val cjkPhrase = StringBuilder()
     private var cjkPieces = 0
+    /** Пиньинь/ромадзи в строке панели (переводчик, поиск, ИИ, поле мода): какой кусок строки ещё набирается. */
+    private val panelCjk = PanelCjkEditor()
 
     private val clipListener = ClipboardManager.OnPrimaryClipChangedListener { syncClipboard() }
 
@@ -384,6 +386,8 @@ class ComposeKeyboardService : InputMethodService(),
     private fun schedulePanelPredictions() {
         predictionJob?.cancel()
         panelCorrection = null
+        // пиньинь/ромадзи: вместо подсказок слов — варианты иероглифов и каны
+        if (refreshPanelCjk()) return
         if (!settings.showSuggestions) return
         val text = kb.translatorInput
         val cursor = translatorCursor()
@@ -410,6 +414,11 @@ class ComposeKeyboardService : InputMethodService(),
 
     /** Пробел в переводчике: в конце текста слово с ошибкой исправляется, ⌫ сразу после — отменяет. */
     private fun panelSpace(t: String) {
+        // пробел во время набора пиньиня вставляет лучший вариант, а не пробел
+        if (panelCjkActive()) {
+            commitPanelCandidate(0, all = false)?.let(::applyPanelEdit)
+            return
+        }
         // поиск эмодзи, GIF и поле мода по-прежнему дописывают в конец
         if (kb.panel != ActivePanel.TRANSLATE) {
             panelInput = "$t "
@@ -423,6 +432,96 @@ class ComposeKeyboardService : InputMethodService(),
             kb.translatorCursor = fix.start + fix.fix.length + 1
             panelInput = next
         } else translatorInsert(" ")
+    }
+
+    /** Курсор строки панели: в переводчике — где его поставили, в остальных строках — всегда в конце. */
+    private fun panelCursor(): Int = if (kb.panel == ActivePanel.TRANSLATE) translatorCursor() else panelInput?.length ?: 0
+
+    /** В строке панели сейчас набирается слово пиньинем/ромадзи (и строку с тех пор не меняли со стороны). */
+    private fun panelCjkActive(): Boolean {
+        val t = panelInput ?: return false
+        val comp = kb.language.composer
+        if (!Cjk.isCjk(comp)) {
+            panelCjk.reset()
+            return false
+        }
+        return panelCjk.sync(comp, t, panelCursor())
+    }
+
+    /** Записать правку набора в строку панели; в переводчике варианты пересчитает сеттер panelInput. */
+    private fun applyPanelEdit(e: PanelCjkEdit) {
+        panelUndo = null
+        if (kb.panel == ActivePanel.TRANSLATE) kb.translatorCursor = e.cursor
+        panelInput = e.text
+        if (kb.panel != ActivePanel.TRANSLATE) refreshPanelCjk()
+    }
+
+    /** Варианты для набора в строке панели; false — набора нет (и варианты убраны). */
+    private fun refreshPanelCjk(): Boolean {
+        val t = panelInput ?: return false
+        if (!panelCjkActive()) {
+            if (kb.candidates.isNotEmpty()) kb.candidates = emptyList()
+            return false
+        }
+        predictionJob?.cancel()
+        panelCorrection = null
+        kb.suggestions = SuggestionChipModel.EMPTY_ROW
+        val raw = panelCjk.raw
+        val panel = kb.panel
+        val lang = Languages.withUser(kb.language)
+        predictionJob = serviceScope.launch {
+            val list = withContext(Dispatchers.Default) { Cjk.candidates(lang, raw) }
+            // пока считали, набор могли продолжить, выбрать вариант или стереть
+            if (kb.panel != panel || panelInput != t || !panelCjk.active || panelCjk.raw != raw) return@launch
+            cjk = list
+            cjkFor = raw
+            kb.candidates = list.map { it.text }
+        }
+        return true
+    }
+
+    /** Вариант уходит в строку панели и запоминается — как commitCjk для поля приложения. */
+    private fun commitPanelCandidate(index: Int, all: Boolean): PanelCjkEdit? {
+        val t = panelInput ?: return null
+        if (!panelCjkActive()) return null
+        val raw = panelCjk.raw
+        val list = if (cjkFor == raw && cjk.isNotEmpty()) cjk else Cjk.candidates(kb.language, raw)
+        val c = list.getOrNull(index) ?: CjkCandidate(raw, raw.length)
+        val e = panelCjk.applyCandidate(kb.language.composer, t, panelCursor(), c, all) ?: return null
+        cjk = emptyList()
+        cjkFor = ""
+        if (!settings.incognito) {
+            if (c.text != raw) CjkUser.learn(kb.language, e.usedRaw, c.text)
+            e.phrase?.let { (r, w) -> CjkUser.learn(kb.language, r, w) }
+        }
+        return e
+    }
+
+    /** Пиньинь/ромадзи в строке панели; false — символ вставит обычная логика панели. */
+    private fun typePanelCjk(t: String, text: String): Boolean {
+        val comp = kb.language.composer
+        if (!Cjk.isCjk(comp) || !settings.showSuggestions) return false
+        panelCjk.typeChar(comp, t, panelCursor(), text.singleOrNull())?.let {
+            applyPanelEdit(it)
+            return true
+        }
+        // знак или цифра: сначала лучший вариант со всем набранным, затем китайский/японский знак — как в поле приложения
+        val mark = Cjk.punctuation(comp, text)
+        val base = commitPanelCandidate(0, all = true)
+        if (base == null && mark == text) return false
+        val e = base ?: PanelCjkEdit(t, panelCursor())
+        val c = e.cursor.coerceIn(0, e.text.length)
+        applyPanelEdit(PanelCjkEdit(e.text.substring(0, c) + mark + e.text.substring(c), c + mark.length))
+        return true
+    }
+
+    /** Набранное в строке панели остаётся как есть (латиница пиньиня или кана), варианты убираются. */
+    private fun finishPanelCjk() {
+        val t = panelInput
+        val comp = kb.language.composer
+        val e = if (t != null && Cjk.isCjk(comp)) panelCjk.commitRaw(comp, t, panelCursor()) else null
+        panelCjk.reset()
+        if (e != null) applyPanelEdit(e)
     }
 
     private fun dataPrefs() = getSharedPreferences(WordPredictorEngine.DATA_PREFS, Context.MODE_PRIVATE)
@@ -493,6 +592,12 @@ class ComposeKeyboardService : InputMethodService(),
             var lastPanel = kb.panel
             androidx.compose.runtime.snapshotFlow { kb.panel }.collect { p ->
                 if (lastPanel == ActivePanel.SCRIPT_INPUT && p != ActivePanel.SCRIPT_INPUT) ScriptHost.promptClosed()
+                // варианты пиньиня — только там, где сейчас набирают: в строке панели или в поле приложения
+                if (lastPanel != p && !panelCjkActive()) {
+                    if (p != ActivePanel.KEYBOARD) {
+                        if (kb.candidates.isNotEmpty()) kb.candidates = emptyList()
+                    } else if (Cjk.isCjk(kb.language.composer) && composing.isNotEmpty()) schedulePredictions()
+                }
                 lastPanel = p
                 ScriptHost.voiceBusy = p == ActivePanel.VOICE
                 if (ScriptHost.has("panel")) ScriptHost.emit("panel", p.name.lowercase())
@@ -658,6 +763,7 @@ class ComposeKeyboardService : InputMethodService(),
             kb.clipOffer = null
             ClipStore.clear(this)
         }
+        panelCjk.reset()
         resetForInput(info, restarting)
         applyWindowColors()
         // подтип ввода (язык проверки правописания в приложении) — под текущий язык клавиатуры
@@ -1344,6 +1450,11 @@ class ComposeKeyboardService : InputMethodService(),
             schedulePanelPredictions()
             return
         }
+        // пиньинь в строке поиска, ИИ или поля мода — варианты для неё, а не для поля приложения
+        if (panelCjkActive()) {
+            refreshPanelCjk()
+            return
+        }
         // в поле мода подсказки для текста приложения были бы не к месту
         if (kb.panel == ActivePanel.SCRIPT_INPUT) {
             predictionJob?.cancel()
@@ -1781,6 +1892,13 @@ class ComposeKeyboardService : InputMethodService(),
     }
 
     override fun pickCandidate(index: Int) {
+        if (panelInput != null) {
+            // строка панели: вариант уходит в неё, остаток набора продолжает набираться
+            val e = commitPanelCandidate(index, all = false) ?: return
+            HapticsEngine.keyPress(this, inputView, settings, false)
+            applyPanelEdit(e)
+            return
+        }
         val ic = currentInputConnection ?: return
         if (composing.isEmpty() || rawComposing.isEmpty()) return
         HapticsEngine.keyPress(this, inputView, settings, false)
@@ -1996,6 +2114,11 @@ class ComposeKeyboardService : InputMethodService(),
         deletedText = null
         clearAiUndo()
         panelInput?.let { t ->
+            // ⌫ во время набора пиньиня стирает последнюю набранную букву
+            if (panelCjkActive()) {
+                panelCjk.backspace(kb.language.composer, t, panelCursor())?.let(::applyPanelEdit)
+                return
+            }
             val u = panelUndo
             panelUndo = null
             if (u != null && u.after == t) {
@@ -2224,6 +2347,7 @@ class ComposeKeyboardService : InputMethodService(),
     }
 
     private fun setLanguage(lang: KeyboardLanguage, syncSubtype: Boolean = true) {
+        finishPanelCjk()
         currentInputConnection?.let { ic ->
             if (composing.isNotEmpty()) {
                 learn(lastCommittedWord, composing)
@@ -2404,7 +2528,9 @@ class ComposeKeyboardService : InputMethodService(),
                     ScriptHost.filterKey(text) ?: return
                 } else text
                 if (typingShift == ShiftState.SINGLE && typed.any { isWordLetter(it) || it.isDigit() }) kb.shift = ShiftState.OFF
-                if (pi != null) {
+                if (pi != null && typePanelCjk(pi, text)) {
+                    // пиньинь/ромадзи в строке панели: набор с вариантами, знаки — китайские/японские
+                } else if (pi != null) {
                     if (kb.panel == ActivePanel.TRANSLATE) {
                         val c = translatorCursor()
                         when {
@@ -2460,6 +2586,8 @@ class ComposeKeyboardService : InputMethodService(),
             KeyType.STICKERS -> togglePanel(ActivePanel.EMOJI)
             KeyType.SPACE -> panelInput?.let { panelSpace(it) } ?: typeSpace()
             KeyType.ENTER -> when {
+                // Enter во время набора пиньиня в строке панели оставляет набранное как есть
+                panelCjkActive() -> finishPanelCjk()
                 kb.panel == ActivePanel.EMOJI_SEARCH -> kb.panel = ActivePanel.EMOJI
                 kb.panel == ActivePanel.GIF_SEARCH -> kb.panel = ActivePanel.GIF
                 kb.panel == ActivePanel.TRANSLATE && !kb.translatorLoading && kb.translatorResult.isNotBlank() -> insertTranslation()
@@ -2628,6 +2756,11 @@ class ComposeKeyboardService : InputMethodService(),
     }
 
     private fun deleteWord() {
+        // набираемое пиньинем слово в строке панели стирается целиком
+        if (panelCjkActive()) {
+            panelInput?.let { t -> panelCjk.clearComposing(kb.language.composer, t, panelCursor())?.let(::applyPanelEdit) }
+            return
+        }
         if (kb.panel == ActivePanel.TRANSLATE) {
             val t = kb.translatorInput
             val c = translatorCursor()
@@ -2940,6 +3073,8 @@ class ComposeKeyboardService : InputMethodService(),
 
     override fun togglePanel(panel: ActivePanel) {
         HapticsEngine.keyPress(this, inputView, settings, false)
+        // набор пиньинем в строке панели не переносится в другую панель — набранное остаётся как есть
+        finishPanelCjk()
         val old = kb.panel
         val next = if (old == panel) ActivePanel.KEYBOARD else panel
         if (old == ActivePanel.VOICE && next != ActivePanel.VOICE) voice.stop()
@@ -3547,6 +3682,7 @@ class ComposeKeyboardService : InputMethodService(),
         kb.translatorLoading = false
         panelUndo = null
         panelCorrection = null
+        panelCjk.reset()
         commitText("$result ")
         schedulePredictions()
     }
@@ -3555,6 +3691,8 @@ class ComposeKeyboardService : InputMethodService(),
         if (kb.panel != ActivePanel.TRANSLATE) return
         val cursor = pos.coerceIn(0, kb.translatorInput.length)
         if (cursor == kb.translatorCursor) return
+        // курсор ушёл из набираемого слова — набранное остаётся как есть
+        finishPanelCjk()
         panelUndo = null
         kb.translatorCursor = cursor
         schedulePanelPredictions()
