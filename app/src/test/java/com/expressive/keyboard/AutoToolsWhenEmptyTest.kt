@@ -8,17 +8,15 @@ import org.junit.Test
 class AutoToolsWhenEmptyTest {
     private fun auto(
         fieldEmpty: Boolean = false,
-        autoToolsWhenEmpty: Boolean = true,
         hasCandidates: Boolean = false,
         hasSuggestions: Boolean = false,
         toolsDismissed: Boolean = false,
         pinnedTools: Boolean = false
-    ) = shouldAutoShowTools(fieldEmpty, autoToolsWhenEmpty, hasCandidates, hasSuggestions, toolsDismissed, pinnedTools)
+    ) = shouldAutoShowTools(fieldEmpty, hasCandidates, hasSuggestions, toolsDismissed, pinnedTools)
 
     @Test
-    fun nonEmptyFieldWithoutWordsShowsToolsOnlyWhenEnabled() {
-        assertTrue(auto(autoToolsWhenEmpty = true))
-        assertFalse(auto(autoToolsWhenEmpty = false))
+    fun nonEmptyFieldWithoutWordsShowsTools() {
+        assertTrue(auto())
     }
 
     @Test
@@ -46,18 +44,15 @@ class AutoToolsWhenEmptyTest {
     }
 
     @Test
-    fun emptyFieldKeepsOriginalRuleRegardlessOfSetting() {
-        for (setting in listOf(true, false)) {
-            assertTrue(auto(fieldEmpty = true, autoToolsWhenEmpty = setting))
-            // на пустом поле подсказок и так нет, но правило не зависит от них
-            assertTrue(auto(fieldEmpty = true, autoToolsWhenEmpty = setting, hasSuggestions = true, hasCandidates = true))
-        }
+    fun emptyFieldShowsToolsRegardlessOfWords() {
+        assertTrue(auto(fieldEmpty = true))
+        assertTrue(auto(fieldEmpty = true, hasSuggestions = true, hasCandidates = true))
     }
 
     @Test
     fun settingDefaultsToEnabledAndIsBackedUp() {
-        assertTrue(KeyboardSettings().autoToolsWhenEmpty)
-        assertEquals('b', KeyboardPrefs.KEY_TYPES["auto_tools_when_empty"])
+        assertTrue(KeyboardSettings().toolsButtonToggle)
+        assertEquals('b', KeyboardPrefs.KEY_TYPES["tools_button_toggle"])
         assertEquals('b', KeyboardPrefs.KEY_TYPES["pinned_tools"])
     }
 }

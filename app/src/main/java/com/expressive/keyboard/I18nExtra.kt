@@ -3,9 +3,9 @@ package com.expressive.keyboard
 // Дополнительные английские и испанские строки. tr() смотрит сюда раньше основных таблиц.
 
 internal val EN_EXTRA: Map<String, String> = hashMapOf(
-    "Инструменты без подсказок" to "Show toolbar when no suggestions",
-    "Когда нет кандидатов и подсказок, в верхней строке показывается панель инструментов" to "Show the toolbar whenever there are no candidates or suggestions",
-    "Панель инструментов появляется автоматически только в пустом поле" to "Show the toolbar automatically only when the field is empty",
+    "Переключать панель и подсказки" to "Tap menu button to switch toolbar",
+    "Нажатие на кнопку слева вверху переключает инструменты и подсказки" to "Tapping the top-left button switches between the toolbar and suggestions",
+    "Выключено: верхняя строка сама показывает подсказки при наборе и инструменты без них" to "Off: the top bar automatically shows suggestions while typing and the toolbar otherwise",
     "Скрыта: панель функций появляется, когда нет подсказок" to "Hidden: the toolbar appears whenever there are no suggestions",
     "Первый символ вводится при удержании без сдвига." to "Hold without sliding to enter the first symbol.",
     "Цвета" to "Colors",
@@ -656,9 +656,9 @@ internal val EN_EXTRA: Map<String, String> = hashMapOf(
 )
 
 internal val ES_EXTRA: Map<String, String> = hashMapOf(
-    "Инструменты без подсказок" to "Herramientas sin sugerencias",
-    "Когда нет кандидатов и подсказок, в верхней строке показывается панель инструментов" to "Muestra la barra de herramientas cuando no hay candidatos ni sugerencias",
-    "Панель инструментов появляется автоматически только в пустом поле" to "La barra de herramientas aparece automáticamente solo en un campo vacío",
+    "Переключать панель и подсказки" to "Alternar barra con el botón de menú",
+    "Нажатие на кнопку слева вверху переключает инструменты и подсказки" to "Tocar el botón superior izquierdo alterna entre herramientas y sugerencias",
+    "Выключено: верхняя строка сама показывает подсказки при наборе и инструменты без них" to "Desactivado: la barra muestra sugerencias al escribir y herramientas cuando no hay",
     "Скрыта: панель функций появляется, когда нет подсказок" to "Oculto: la barra de herramientas aparece cuando no hay sugerencias",
     "Первый символ вводится при удержании без сдвига." to "Mantén pulsado sin deslizar para escribir el primer símbolo.",
     "Цвета" to "Colores",

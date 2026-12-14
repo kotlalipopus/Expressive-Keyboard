@@ -2926,9 +2926,10 @@ class ComposeKeyboardService : InputMethodService(),
             if (wasTranslate) schedulePredictions()
             return
         }
+        if (!settings.toolsButtonToggle) return
         toolsAfterPanel = false
         val noWords = kb.candidates.isEmpty() && kb.suggestions.none { !it.isEmpty }
-        val autoTools = kb.fieldEmpty || (settings.autoToolsWhenEmpty && noWords)
+        val autoTools = kb.fieldEmpty || noWords
         if (settings.pinnedTools) {
             // панель функций закреплена над подсказками: повторное нажатие убирает её,
             // а не открывает вторую такую же строку ниже

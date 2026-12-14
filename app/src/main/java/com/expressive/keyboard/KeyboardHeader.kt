@@ -165,19 +165,18 @@ internal fun shouldShowHeaderBar(state: KeyboardState, settings: KeyboardSetting
 }
 
 /**
- * Показывать ли панель инструментов сама: поле пустое либо (при включённой настройке) нет ни кандидатов, ни подсказок;
+ * Показывать ли панель инструментов сама: поле пустое либо нет ни кандидатов, ни подсказок;
  * сброс по кнопке (toolsDismissed) и закреплённая панель (pinnedTools) отключают автопоказ.
  */
 internal fun shouldAutoShowTools(
     fieldEmpty: Boolean,
-    autoToolsWhenEmpty: Boolean,
     hasCandidates: Boolean,
     hasSuggestions: Boolean,
     toolsDismissed: Boolean,
     pinnedTools: Boolean
 ): Boolean {
     val noWords = !hasCandidates && !hasSuggestions
-    return (fieldEmpty || (autoToolsWhenEmpty && noWords)) && !toolsDismissed && !pinnedTools
+    return (fieldEmpty || noWords) && !toolsDismissed && !pinnedTools
 }
 
 @Composable
@@ -219,7 +218,7 @@ internal fun HeaderBar(
     val translating = panel == ActivePanel.TRANSLATE && settings.showSuggestions
     val hasSuggestions = state.suggestions.any { !it.isEmpty }
     val autoTools = shouldAutoShowTools(
-        state.fieldEmpty, settings.autoToolsWhenEmpty, showCandidates, hasSuggestions, state.toolsDismissed, settings.pinnedTools
+        state.fieldEmpty, showCandidates, hasSuggestions, state.toolsDismissed, settings.pinnedTools
     )
     val tools = hasToolbarItems && !showCandidates && offer == null && inline == null &&
         (state.toolbarOpen || (!translating && (panel != ActivePanel.KEYBOARD || !settings.showSuggestions || autoTools)))
