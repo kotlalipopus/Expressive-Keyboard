@@ -39,6 +39,11 @@ object DynamicZones {
     /** Середина клавиши (доля шага от центра) — здесь клавиша срабатывает всегда. */
     private const val CORE = 0.3f
 
+    // В самом центре нет выбора между соседями. Используем меньший порог, чем
+    // CORE: здесь смещение в долях самой кнопки, а не шага между клавишами.
+    internal fun needsGeometry(touchX: Float, touchY: Float): Boolean =
+        !model.isNullOrEmpty() && (abs(touchX) >= 0.2f || abs(touchY) >= 0.2f)
+
     @Synchronized
     fun disable() {
         pendingJob?.cancel()

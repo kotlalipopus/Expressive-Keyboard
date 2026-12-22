@@ -1,0 +1,12 @@
+// Optional signed-package replay. Requires local generated files.
+allprojects {
+    plugins.withId('com.android.application') {
+        android.sourceSets.test.java.srcDir(rootProject.file('tools/typing/audit'))
+        tasks.withType(Test).configureEach {
+            inputs.dir(rootProject.file('build/real/assets/typing/v1'))
+            outputs.files(rootProject.file('build/real/multilingual.tsv'),
+                rootProject.file('build/real/gestures.tsv'),
+                rootProject.file('build/real/centered.tsv'))
+        }
+    }
+}

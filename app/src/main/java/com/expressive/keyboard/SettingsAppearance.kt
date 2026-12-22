@@ -198,6 +198,11 @@ internal fun FontPage(settings: KeyboardSettings) {
                 ThemeOptions.set(context, settings, settings.skinPlugin, "font", "app")
             }
         }
+        ToggleItem(
+            Icons.Rounded.TextFields, "Менять шрифт в приложении",
+            "Применять выбранный шрифт клавиатуры ко всему интерфейсу настроек",
+            settings.applyFontToApp
+        ) { KeyboardPrefs.edit(context) { putBoolean("apply_font_to_app", it) } }
         SliderItem(
             icon = Icons.Rounded.FormatBold, title = "Толщина букв",
             value = settings.fontWeight.toFloat(), range = 300f..900f, steps = 5,
@@ -523,6 +528,12 @@ internal fun EmojiSizeItem(settings: KeyboardSettings) {
         format = { "${it.roundToInt()} dp" },
         onCommit = { v -> KeyboardPrefs.edit(context) { putFloat("emoji_size_dp", v) } }
     )
+    SliderItem(
+        icon = Icons.Rounded.GridView, title = "Отступ между эмодзи",
+        value = settings.emojiSpacingDp, range = 0f..10f,
+        format = { "${it.roundToInt()} dp" },
+        onCommit = { v -> KeyboardPrefs.edit(context) { putFloat("emoji_spacing_dp", v) } }
+    )
 }
 
 @Composable
@@ -531,8 +542,8 @@ internal fun KeyboardSizePage(settings: KeyboardSettings) {
     SettingsSection("Размеры") {
         SliderItem(
             icon = Icons.Rounded.Height, title = "Высота клавиш",
-            // на планшете (от 600 dp) клавиши можно сделать заметно выше
-            value = settings.keyHeightDp, range = 32f..(if (LocalConfiguration.current.smallestScreenWidthDp >= 600) 96f else 68f),
+            // на телефоне до 92 dp, на планшете (от 600 dp) до 116 dp
+            value = settings.keyHeightDp, range = 32f..(if (LocalConfiguration.current.smallestScreenWidthDp >= 600) 116f else 92f),
             format = { "${it.roundToInt()} dp" },
             onCommit = { v -> KeyboardPrefs.edit(context) { putFloat("key_height_dp", v) } }
         )
@@ -546,7 +557,7 @@ internal fun KeyboardSizePage(settings: KeyboardSettings) {
         EmojiSizeItem(settings)
         SliderItem(
             icon = Icons.Rounded.RoundedCorner, title = "Скругление клавиш",
-            value = settings.cornerRadiusDp, range = 6f..30f,
+            value = settings.cornerRadiusDp, range = 0f..30f,
             format = { "${it.roundToInt()} dp" },
             onCommit = { v ->
                 KeyboardPrefs.edit(context) {
@@ -580,6 +591,24 @@ internal fun KeyboardSizePage(settings: KeyboardSettings) {
             onCommit = { v -> KeyboardPrefs.edit(context) { putFloat("bottom_offset_dp", v) } }
         )
     }
+    SettingsSection("Скругление отдельных клавиш") {
+        KeyCornerItem(settings, Icons.Rounded.SpaceBar, "Пробел", "corner_space_dp", settings.cornerSpaceDp)
+        KeyCornerItem(settings, Icons.AutoMirrored.Rounded.Backspace, "Удаление (крестик)", "corner_backspace_dp", settings.cornerBackspaceDp)
+        KeyCornerItem(settings, Icons.Rounded.KeyboardCapslock, "Заглавные (Shift)", "corner_shift_dp", settings.cornerShiftDp)
+        KeyCornerItem(settings, Icons.AutoMirrored.Rounded.Send, "Отправить (ввод)", "corner_enter_dp", settings.cornerEnterDp)
+        val anyCustom = listOf(settings.cornerSpaceDp, settings.cornerBackspaceDp, settings.cornerShiftDp, settings.cornerEnterDp).any { it >= 0f }
+        AnimatedVisibility(anyCustom) {
+            ActionItem(
+                Icons.Rounded.Restore, "Как у остальных клавиш", "Вернуть общее скругление для всех четырёх клавиш",
+                onClick = {
+                    KeyboardPrefs.edit(context) {
+                        remove("corner_space_dp"); remove("corner_backspace_dp")
+                        remove("corner_shift_dp"); remove("corner_enter_dp")
+                    }
+                }
+            )
+        }
+    }
     SettingsSection("Режим одной руки") {
         ChoiceItem(
             Icons.Rounded.SwapHoriz, "Положение", "Также включается кнопкой ⇄ на панели инструментов",
@@ -608,13 +637,29 @@ internal fun KeyboardSizePage(settings: KeyboardSettings) {
                 )
                 SliderItem(
                     icon = Icons.Rounded.Height, title = "Высота клавиш плавающей клавиатуры",
-                    value = settings.floatKeyHeightDp, range = 28f..68f,
+                    value = settings.floatKeyHeightDp, range = 28f..88f,
                     format = { "${it.roundToInt()} dp" },
                     onCommit = { v -> KeyboardPrefs.edit(context) { putFloat("float_key_height_dp", v) } }
                 )
             }
         }
     }
+}
+
+/** Ползунок скругления одной клавиши: пока не тронут — показывает общее скругление и пишет «как у всех». */
+@Composable
+private fun KeyCornerItem(settings: KeyboardSettings, icon: ImageVector, title: String, pref: String, value: Float) {
+    val context = LocalContext.current
+    val custom = value >= 0f
+    SliderItem(
+        icon = icon, title = title,
+        value = if (custom) value else settings.cornerRadiusDp, range = 0f..30f,
+        format = { v ->
+            if (!custom && v.roundToInt() == settings.cornerRadiusDp.roundToInt()) tr("Как у всех · {0} dp", v.roundToInt())
+            else "${v.roundToInt()} dp"
+        },
+        onCommit = { v -> KeyboardPrefs.edit(context) { putFloat(pref, v) } }
+    )
 }
 
 @Composable
@@ -668,7 +713,7 @@ internal fun KeysPage(settings: KeyboardSettings, onNavigate: (SettingsPage) -> 
         ChoiceItem(
             Icons.Rounded.TouchApp, "Удержание кнопки панели функций",
             "Короткое нажатие открывает и закрывает панель инструментов",
-            listOf("PIN" to "Закрепить панель", "EDIT_BAR" to "Панель редактирования"),
+            listOf("PIN" to "Закрепить панель", "EDIT_BAR" to "Панель редактирования", "AI_FIX" to "Кумо: Исправить текст"),
             settings.toolsLongPress
         ) { v ->
             KeyboardPrefs.edit(context) {
@@ -677,12 +722,22 @@ internal fun KeysPage(settings: KeyboardSettings, onNavigate: (SettingsPage) -> 
                 if (v == "EDIT_BAR") putBoolean("pinned_tools", false)
             }
         }
-        ToggleItem(Icons.Rounded.Language, "Кнопка смены языка", "Без неё язык меняется свайпом по пробелу", settings.showGlobeKey) {
-            KeyboardPrefs.edit(context) { putBoolean("show_globe_key", it) }
+        ToggleItem(Icons.Rounded.Language, "Кнопка смены языка", "Без неё язык меняется свайпом по пробелу", settings.showGlobeKey) { enabled ->
+            KeyboardPrefs.edit(context) {
+                putBoolean("show_globe_key", enabled)
+                // Пользователь отключил глобус — автоматически включаем смену языка свайпом по пробелу,
+                // чтобы не остаться без переключения раскладки!
+                if (!enabled && settings.spaceSwipe != "LANGUAGE" && settings.spaceSwipe != "BOTH") {
+                    putString("space_swipe", "LANGUAGE")
+                }
+            }
+            if (!enabled && settings.spaceSwipe != "LANGUAGE" && settings.spaceSwipe != "BOTH") {
+                Toast.makeText(context, tr("Свайп по пробелу переключён на смену языка"), Toast.LENGTH_SHORT).show()
+            }
         }
         if (settings.showGlobeKey) {
             val globeActions = listOf(
-                "LANGUAGES" to "Список языков", "SYSTEM" to "Выбор клавиатуры", "EMOJI" to "Эмодзи", "CLIPBOARD" to "Буфер обмена",
+                "LANGUAGES" to "Список языков", "SYSTEM" to "Выбор клавиатуры", "AI_FIX" to "Кумо: Исправить текст", "EMOJI" to "Эмодзи", "CLIPBOARD" to "Буфер обмена",
                 "VOICE" to "Голосовой ввод", "SETTINGS" to "Настройки", "ONE_HANDED" to "Режим одной руки", "OFF" to "Ничего"
             )
             ChoiceItem(
@@ -696,7 +751,7 @@ internal fun KeysPage(settings: KeyboardSettings, onNavigate: (SettingsPage) -> 
         }
         ToggleItem(
             Icons.Rounded.Keyboard, "Возврат к буквам со страницы ?123",
-            "После пробела или апострофа на странице символов возвращаться к буквам",
+            "После пробела или отправки, если на странице символов уже введён знак, возвращаться к буквам",
             settings.symbolsReturnToKeyboard
         ) { KeyboardPrefs.edit(context) { putBoolean("symbols_return_keyboard", it) } }
         ToggleItem(Icons.Rounded.EmojiEmotions, "Кнопка эмодзи", null, settings.showEmojiKey) {
@@ -717,7 +772,7 @@ internal fun KeysPage(settings: KeyboardSettings, onNavigate: (SettingsPage) -> 
             ChoiceItem(
                 Icons.Rounded.TouchApp, "Кнопка справа вверху", "Что делает кнопка микрофона. Удержание — голосовой ввод",
                 listOf(
-                    "VOICE" to "Микрофон", "EMOJI" to "Эмодзи", "CLIPBOARD" to "Буфер", "TRANSLATE" to "Перевод",
+                    "VOICE" to "Микрофон", "AI_FIX" to "Кумо: Исправить текст", "EMOJI" to "Эмодзи", "CLIPBOARD" to "Буфер", "TRANSLATE" to "Перевод",
                     "GIF" to "GIF", "UNDO" to "Отменить", "HIDE" to "Скрыть", "LANG" to "Смена языка"
                 ), settings.micAction
             ) { v -> KeyboardPrefs.edit(context) { putString("mic_action", v) } }

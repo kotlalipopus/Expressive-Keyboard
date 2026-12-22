@@ -148,6 +148,7 @@ class MainActivity : ComponentActivity() {
         CrashLog.install(this)
         super.onCreate(savedInstanceState)
         KeyboardPrefs.ensureInit(this)
+        ExpressiveCloud.syncFromSiblingApps(this)
         IconStore.ensureLoaded(this)
         PluginRepository.ensureLoaded(this)
         EmojiCatalog.warmUp(this)
@@ -198,6 +199,8 @@ enum class SettingsPage(val title: String, val subtitle: String, val icon: Image
     FEEDBACK("Вибрация и звук", "Сила, длительность и характер отклика", Icons.Rounded.Vibration, ExpressiveShapePreset.COOKIE_12),
     POWER("Энергосбережение", "Когда включается и что при этом выключается", Icons.Rounded.BatterySaver, ExpressiveShapePreset.CLOVER_4),
     PLUGINS("Плагины и моды", "Скрипты, свои панели и кнопки, рисование поверх клавиатуры, темы", Icons.Rounded.Extension, ExpressiveShapePreset.FLOWER_6),
+    AI_ASSISTANT("Kumo (ИИ-помощник)", "Настройка клавиатуры и исправление багов с маскотом Kumo", Icons.Rounded.AutoAwesome, ExpressiveShapePreset.SUNNY_8),
+    SUPPORTER("Поддержать", "Несгораемый Pro-баланс ИИ, облачный бэкап и закрытый канал", Icons.Rounded.Favorite, ExpressiveShapePreset.COOKIE_12),
     BACKUP("Резервная копия", "Экспорт и импорт настроек, сброс, выученные слова", Icons.Rounded.Backup, ExpressiveShapePreset.CLOVER_4),
     ABOUT("О приложении", "Версия, возможности и лицензии", Icons.Rounded.Info, ExpressiveShapePreset.CIRCLE);
 
@@ -305,7 +308,9 @@ private fun SettingsNavigation(settings: KeyboardSettings) {
     }
     val navigate: (SettingsPage) -> Unit = { next ->
         searchFocus = null
-        if (next == SettingsPage.HOME) history = arrayListOf()
+        if (next == SettingsPage.AI_ASSISTANT) {
+            KumoOverlayState.open = true
+        } else if (next == SettingsPage.HOME) history = arrayListOf()
         else if (next != page) {
             val existing = history.indexOf(next)
             history = if (existing >= 0) ArrayList(history.subList(0, existing + 1))
@@ -322,7 +327,9 @@ private fun SettingsNavigation(settings: KeyboardSettings) {
             focusNonce += 1
             SearchFocusTarget(hit.page, hit.targetKey, focusNonce)
         } else null
-        if (hit.page == SettingsPage.HOME) {
+        if (hit.page == SettingsPage.AI_ASSISTANT) {
+            KumoOverlayState.open = true
+        } else if (hit.page == SettingsPage.HOME) {
             if (!settings.classicSettingsUi) section = SettingsTab.APP
             history = arrayListOf()
         } else if (hit.page != page) {
@@ -335,71 +342,50 @@ private fun SettingsNavigation(settings: KeyboardSettings) {
     val clearFocus: (Int) -> Unit = { nonce ->
         if (searchFocus?.nonce == nonce) searchFocus = null
     }
-    // M3, классы размера окна: от 840 dp (expanded) — две панели «список — подробности»,
-    // слева разделы, справа выбранный; на 600–839 dp — одна панель, но не шире 720 dp (строки не растягиваются)
-    val widthDp = LocalConfiguration.current.screenWidthDp
-    if (widthDp >= 840) {
-        val detail = if (page == SettingsPage.HOME) section.pages.firstOrNull() ?: SettingsPage.THEMES else page
-        androidx.activity.compose.BackHandler(enabled = history.isNotEmpty(), onBack = back)
-        Row(Modifier.fillMaxSize()) {
-            Box(Modifier.width(if (widthDp >= 1200) 420.dp else 360.dp).fillMaxHeight()) {
-                SettingsPageScaffold(
-                    SettingsPage.HOME, settings, onNavigate = navigate, selected = detail,
-                    section = section, onSection = selectSection,
-                    searchFocus = searchFocus, onSearchHit = openSearchHit, onFocusDone = clearFocus
-                )
-            }
-            Box(Modifier.weight(1f).fillMaxHeight()) {
-                AnimatedContent(
-                    targetState = detail,
-                    transitionSpec = { (fadeIn(tween(220)) + scaleIn(spring(dampingRatio = 0.85f, stiffness = 380f), 0.96f)) togetherWith fadeOut(tween(120)) },
-                    label = "detailPane"
-                ) { p ->
-                    SettingsPageScaffold(
-                        p, settings,
-                        onNavigate = {
-                            searchFocus = null
-                            if (it == SettingsPage.HOME) history = arrayListOf()
-                            else if (history.isEmpty()) history = if (it == p) arrayListOf() else arrayListOf(p, it)
-                            else {
-                                val existing = history.indexOf(it)
-                                history = if (existing >= 0) ArrayList(history.subList(0, existing + 1))
-                                else if (it != page) ArrayList(history + it)
-                                else history
-                            }
-                        },
-                        showBack = history.isNotEmpty(), onBack = back,
-                        searchFocus = searchFocus, onSearchHit = openSearchHit, onFocusDone = clearFocus
-                    )
+    val kumoBlurDp by animateDpAsState(
+        targetValue = if (KumoOverlayState.open) 6.dp else 0.dp,
+        animationSpec = spring(dampingRatio = 0.90f, stiffness = 360f),
+        label = "kumoBackdropBlur"
+    )
+    Box(Modifier.fillMaxSize()) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .then(if (kumoBlurDp > 0.5.dp) Modifier.blur(kumoBlurDp, BlurredEdgeTreatment.Rectangle) else Modifier)
+        ) {
+            androidx.activity.compose.BackHandler(enabled = history.isNotEmpty(), onBack = back)
+            AnimatedContent(
+                targetState = page,
+                transitionSpec = {
+                    val forward = initialState == SettingsPage.HOME || initialState in history.dropLast(1)
+                    val enterSpring = spring<IntOffset>(dampingRatio = 0.85f, stiffness = 380f)
+                    if (forward) {
+                        (slideInHorizontally(enterSpring) { it / 3 } + fadeIn(tween(220))) togetherWith
+                            (slideOutHorizontally(enterSpring) { -it / 6 } + fadeOut(tween(160)))
+                    } else {
+                        (slideInHorizontally(enterSpring) { -it / 6 } + fadeIn(tween(220))) togetherWith
+                            (slideOutHorizontally(enterSpring) { it / 3 } + fadeOut(tween(160)))
+                    }
+                },
+                label = "settingsPage"
+            ) { p ->
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+                    Box(Modifier.widthIn(max = 720.dp)) {
+                        SettingsPageScaffold(
+                            p, settings, onNavigate = navigate, section = section, onSection = selectSection, onBack = back,
+                            searchFocus = searchFocus, onSearchHit = openSearchHit, onFocusDone = clearFocus
+                        )
+                    }
                 }
             }
         }
-        return
-    }
-    androidx.activity.compose.BackHandler(enabled = history.isNotEmpty(), onBack = back)
-    AnimatedContent(
-        targetState = page,
-        transitionSpec = {
-            val forward = initialState == SettingsPage.HOME || initialState in history.dropLast(1)
-            val enterSpring = spring<IntOffset>(dampingRatio = 0.85f, stiffness = 380f)
-            if (forward) {
-                (slideInHorizontally(enterSpring) { it / 3 } + fadeIn(tween(220))) togetherWith
-                    (slideOutHorizontally(enterSpring) { -it / 6 } + fadeOut(tween(160)))
-            } else {
-                (slideInHorizontally(enterSpring) { -it / 6 } + fadeIn(tween(220))) togetherWith
-                    (slideOutHorizontally(enterSpring) { it / 3 } + fadeOut(tween(160)))
-            }
-        },
-        label = "settingsPage"
-    ) { p ->
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-            Box(Modifier.widthIn(max = 720.dp)) {
-                SettingsPageScaffold(
-                    p, settings, onNavigate = navigate, section = section, onSection = selectSection, onBack = back,
-                    searchFocus = searchFocus, onSearchHit = openSearchHit, onFocusDone = clearFocus
-                )
-            }
-        }
+        // Плавающий живой Kumo поверх размытого фона: M3 Expressive 1:1 как в лаунчере
+        KumoFloatingHost(
+            settings = settings,
+            isMainMenu = page == SettingsPage.HOME,
+            onSupportPage = page == SettingsPage.SUPPORTER,
+            onNavigate = navigate
+        )
     }
 }
 
@@ -423,7 +409,7 @@ private fun SettingsPageScaffold(
     val cs = MaterialTheme.colorScheme
     val density = LocalDensity.current
     var testText by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
-    val showTest = page != SettingsPage.HOME && page != SettingsPage.THEME_EDITOR && page != SettingsPage.WHATS_NEW
+    val showTest = page != SettingsPage.HOME && page != SettingsPage.THEME_EDITOR && page != SettingsPage.WHATS_NEW && page != SettingsPage.SUPPORTER
     Scaffold(
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         containerColor = cs.surfaceContainer,
@@ -489,6 +475,7 @@ private fun SettingsPageScaffold(
                     if (showBack) SettingsBackButton(onBack)
                 },
                 actions = {
+                    if (page == SettingsPage.SUPPORTER) SupportModelMenu(settings)
                     if (home) {
                         Row(
                             Modifier.padding(end = 8.dp),
@@ -583,6 +570,11 @@ private fun SettingsPageScaffold(
                     SettingsPage.CLIPBOARD -> TypingPage(settings, SettingsPage.CLIPBOARD)
                     SettingsPage.FEEDBACK -> FeedbackPage(settings)
                     SettingsPage.PLUGINS -> PluginsPage()
+                    SettingsPage.AI_ASSISTANT -> Unit
+                    SettingsPage.SUPPORTER -> Column(
+                        Modifier.widthIn(max = 540.dp).align(Alignment.CenterHorizontally),
+                        verticalArrangement = Arrangement.spacedBy(20.dp)
+                    ) { SupporterPage(settings) }
                     SettingsPage.BACKUP -> BackupPage()
                     SettingsPage.ABOUT -> AboutPage(settings, onNavigate)
                 }
@@ -654,7 +646,11 @@ private fun HomePage(
     }
     UpdatePillBanner()
     var query by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
     PillField(query, { query = it }, "Найти настройку: вибрация, шрифт, свайп…", Icons.Rounded.Search, tonal = true)
+    if (query.isBlank()) {
+        SupportEntryBanner(onClick = { onNavigate(SettingsPage.SUPPORTER) })
+    }
     if (query.isNotBlank()) {
         val found = SettingsSearch.find(query)
         SettingsSection(tr("Найдено: {0}", found.size)) {
@@ -758,6 +754,7 @@ private fun HomePage(
             }
         }
     }
+    }
 }
 
 @Composable
@@ -797,7 +794,7 @@ private enum class SettingsTab(val title: String, val icon: ImageVector, val pag
         SettingsPage.CLIPBOARD, SettingsPage.FEEDBACK, SettingsPage.MY_WORDS, SettingsPage.POWER
     )),
     APP("Настройки", Icons.Rounded.Settings, listOf(
-        SettingsPage.BACKUP
+        SettingsPage.AI_ASSISTANT, SettingsPage.SUPPORTER, SettingsPage.BACKUP
     ))
 }
 
@@ -1049,13 +1046,17 @@ internal fun AboutContent(
 ) {
     val context = LocalContext.current
     val cs = MaterialTheme.colorScheme
+    val cloudStatus by ExpressiveCloud.status.collectAsState()
+    LaunchedEffect(Unit) {
+        ExpressiveCloud.hydrateFromCache(context)
+    }
     val version = remember {
         runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "?"
     }
     fun openUrl(url: String) {
         runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
     }
-    // Аккуратная карточка приложения и автора в стиле M3 Expressive (без «нейрослопных» заглушек)
+    // Аккуратная карточка приложения и автора в стиле M3 Expressive
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(24.dp),
@@ -1074,9 +1075,14 @@ internal fun AboutContent(
                     Modifier.size(52.dp).clip(RoundedCornerShape(16.dp)).background(cs.primaryContainer),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Rounded.Keyboard, null, tint = cs.onPrimaryContainer, modifier = Modifier.size(28.dp))
+                    Icon(
+                        painter = painterResource(R.drawable.ic_brand_cookie),
+                        contentDescription = null,
+                        tint = cs.onPrimaryContainer,
+                        modifier = Modifier.size(38.dp)
+                    )
                 }
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     Text(
                         "Expressive Keyboard",
                         style = MaterialTheme.typography.titleLarge,
@@ -1085,17 +1091,22 @@ internal fun AboutContent(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Surface(
-                        shape = CircleShape,
-                        color = cs.secondaryContainer
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text(
-                            "v$version",
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = cs.onSecondaryContainer
-                        )
+                        Surface(
+                            shape = CircleShape,
+                            color = cs.secondaryContainer
+                        ) {
+                            Text(
+                                "v$version",
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = cs.onSecondaryContainer
+                            )
+                        }
                     }
                 }
             }
@@ -1126,7 +1137,7 @@ internal fun AboutContent(
             }
         }
     }
-    // Резервная копия сразу после плашки автора
+    // Резервная копия и параметры приложения сразу после плашки автора
     SettingsSection("Приложение") {
         CategoryTile(
             SettingsPage.BACKUP,
@@ -1164,7 +1175,7 @@ internal fun AboutContent(
             })
         }
     }
-    SettingsSection("Обновления") {
+    if (!BuildConfig.IS_PLAY_BUILD) SettingsSection("Обновления") {
         val scope = rememberCoroutineScope()
         var auto by remember { mutableStateOf(Updater.autoEnabled(context)) }
         ActionItem(

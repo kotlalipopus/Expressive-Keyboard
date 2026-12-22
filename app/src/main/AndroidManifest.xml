@@ -13,6 +13,11 @@
         android:maxSdkVersion="32" />
     <!-- обновления по воздуху: скачанный с GitHub APK открывается системной установкой -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Безопасный обмен статусом Supporter (EXPR-XXXX-XXXX) между приложениями экосистемы Expressive -->
+    <permission
+        android:name="com.expressive.permission.SUPPORTER_SYNC"
+        android:protectionLevel="signature" />
+    <uses-permission android:name="com.expressive.permission.SUPPORTER_SYNC" />
 
     <!-- без этого на Android 11+ система скрывает сервис распознавания речи -->
     <queries>
@@ -44,6 +49,7 @@
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTask"
+            android:screenOrientation="portrait"
             android:windowSoftInputMode="adjustResize" />
 
         <activity-alias
@@ -110,6 +116,12 @@
                 android:name="android.service.notification.disabled_filter_types"
                 android:value="ongoing,conversations,alerting,silent" />
         </service>
+
+        <provider
+            android:name=".SupporterSyncProvider"
+            android:authorities="${applicationId}.supporter.sync"
+            android:exported="true"
+            android:readPermission="com.expressive.permission.SUPPORTER_SYNC" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

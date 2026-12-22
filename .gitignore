@@ -24,3 +24,9 @@ AGENTS.md
 tools/video/out-*.mp4
 tools/video/chk*.png
 tools/video/render.log
+
+# локальные сборки APK, кэш Python и 3D-исходники Blender
+*.apk
+__pycache__/
+*.pyc
+Blender/

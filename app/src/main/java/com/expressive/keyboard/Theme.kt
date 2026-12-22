@@ -171,8 +171,50 @@ internal val LightFallback = lightColorScheme(
 private fun tone(h: Float, s: Float, l: Float): Color =
     Color.hsl(((h % 360f) + 360f) % 360f, s.coerceIn(0f, 1f), l.coerceIn(0f, 1f))
 
+private const val TRUE_BLACK_SEED = 0xFF000000.toInt()
+
+/** Настоящая монохромная схема (чёрно-белая + сдержанный нейтральный серый, ноль цветного оттенка). */
+private fun trueMonochromeColorScheme(dark: Boolean): ColorScheme = if (!dark) lightColorScheme(
+    primary = Color(0xFF000000), onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFFE4E4E4), onPrimaryContainer = Color(0xFF000000),
+    inversePrimary = Color(0xFFE0E0E0),
+    secondary = Color(0xFF2E2E2E), onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = Color(0xFFECECEC), onSecondaryContainer = Color(0xFF000000),
+    tertiary = Color(0xFF454545), onTertiary = Color(0xFFFFFFFF),
+    tertiaryContainer = Color(0xFFE0E0E0), onTertiaryContainer = Color(0xFF000000),
+    background = Color(0xFFFFFFFF), onBackground = Color(0xFF000000),
+    surface = Color(0xFFFFFFFF), onSurface = Color(0xFF000000),
+    surfaceVariant = Color(0xFFEBEBEB), onSurfaceVariant = Color(0xFF525252),
+    surfaceTint = Color(0xFF000000),
+    inverseSurface = Color(0xFF141414), inverseOnSurface = Color(0xFFFFFFFF),
+    outline = Color(0xFF737373), outlineVariant = Color(0xFFD6D6D6),
+    surfaceBright = Color(0xFFFFFFFF), surfaceDim = Color(0xFFE6E6E6),
+    surfaceContainerLowest = Color(0xFFFFFFFF), surfaceContainerLow = Color(0xFFF6F6F6),
+    surfaceContainer = Color(0xFFEFEFEF), surfaceContainerHigh = Color(0xFFE6E6E6),
+    surfaceContainerHighest = Color(0xFFDCDCDC)
+) else darkColorScheme(
+    primary = Color(0xFFFFFFFF), onPrimary = Color(0xFF000000),
+    primaryContainer = Color(0xFF262626), onPrimaryContainer = Color(0xFFFFFFFF),
+    inversePrimary = Color(0xFF1A1A1A),
+    secondary = Color(0xFFD4D4D4), onSecondary = Color(0xFF000000),
+    secondaryContainer = Color(0xFF1E1E1E), onSecondaryContainer = Color(0xFFF5F5F5),
+    tertiary = Color(0xFFE0E0E0), onTertiary = Color(0xFF000000),
+    tertiaryContainer = Color(0xFF2B2B2B), onTertiaryContainer = Color(0xFFFFFFFF),
+    background = Color(0xFF000000), onBackground = Color(0xFFFFFFFF),
+    surface = Color(0xFF000000), onSurface = Color(0xFFFFFFFF),
+    surfaceVariant = Color(0xFF222222), onSurfaceVariant = Color(0xFFB0B0B0),
+    surfaceTint = Color(0xFFFFFFFF),
+    inverseSurface = Color(0xFFF5F5F5), inverseOnSurface = Color(0xFF0A0A0A),
+    outline = Color(0xFF666666), outlineVariant = Color(0xFF2A2A2A),
+    surfaceBright = Color(0xFF2A2A2A), surfaceDim = Color(0xFF000000),
+    surfaceContainerLowest = Color(0xFF000000), surfaceContainerLow = Color(0xFF0D0D0D),
+    surfaceContainer = Color(0xFF141414), surfaceContainerHigh = Color(0xFF1E1E1E),
+    surfaceContainerHighest = Color(0xFF282828)
+)
+
 /** Схема Material 3 из одного «зерна» — когда Monet недоступен или выбран свой цвет. */
 fun seedColorScheme(seed: Color, dark: Boolean): ColorScheme {
+    if (seed.toArgb() == TRUE_BLACK_SEED) return trueMonochromeColorScheme(dark)
     val hsl = FloatArray(3)
     androidx.core.graphics.ColorUtils.colorToHSL(seed.toArgb(), hsl)
     val h = hsl[0]
@@ -226,7 +268,17 @@ fun resolveColorScheme(context: Context, dark: Boolean, amoled: Boolean, setting
         dark -> DarkFallback
         else -> LightFallback
     }
-    return if (!amoled) base else base.copy(
+    val isTrueMono = settings.colorSource == "SEED" && settings.seedColor == TRUE_BLACK_SEED
+    return if (!amoled) base else if (isTrueMono) base.copy(
+        background = Color.Black,
+        surface = Color.Black,
+        surfaceContainerLowest = Color.Black,
+        surfaceContainerLow = Color(0xFF0A0A0A),
+        surfaceContainer = Color.Black,
+        surfaceContainerHigh = Color(0xFF1A1A1A),
+        surfaceContainerHighest = Color(0xFF242424),
+        surfaceBright = Color(0xFF2A2A2A)
+    ) else base.copy(
         background = Color.Black,
         surface = Color.Black,
         surfaceContainerLowest = Color.Black,
@@ -275,9 +327,9 @@ fun ExpressiveTheme(settings: KeyboardSettings, appUi: Boolean = false, content:
         resolveColorScheme(context, dark, settings.themeMode == "AMOLED", settings)
     }
     val font = remember(settings.fontStyle, settings.customFontVersion) { FontRepository.resolve(context, settings) }
-    // экран настроек не берёт свой/моно/serif шрифт клавиатуры: с ним заголовки и кнопки расползаются
-    val uiFont = remember(font, appUi, settings.fontStyle) {
-        if (appUi && settings.fontStyle != "ROUNDED" && settings.fontStyle != "SYSTEM") FontRepository.resolve(context, KeyboardSettings()) else font
+    // По умолчанию интерфейс настроек сохраняет стандартный шрифт; если включено «Менять шрифт в приложении» — берёт выбранный шрифт клавиатуры
+    val uiFont = remember(font, appUi, settings.applyFontToApp) {
+        if (appUi && !settings.applyFontToApp) FontRepository.resolve(context, KeyboardSettings()) else font
     }
     val typography = remember(uiFont) { typographyWith(uiFont) }
     if (appUi) {

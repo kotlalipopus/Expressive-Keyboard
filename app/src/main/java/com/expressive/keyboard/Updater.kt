@@ -85,12 +85,14 @@ object Updater {
 
     /** Один раз за запуск, если не выключено в настройках. */
     suspend fun autoCheck(context: Context) {
+        if (BuildConfig.IS_PLAY_BUILD) return
         if (autoChecked || !autoEnabled(context)) return
         autoChecked = true
         check(context, quiet = true)
     }
 
     suspend fun check(context: Context, quiet: Boolean = false) {
+        if (BuildConfig.IS_PLAY_BUILD) return
         if (checking) return
         checking = true
         error = null
@@ -157,6 +159,7 @@ object Updater {
 
     /** Скачать APK и открыть установку. Без разрешения «Установка неизвестных приложений» — сначала просим его. */
     suspend fun downloadAndInstall(context: Context, info: UpdateInfo) {
+        if (BuildConfig.IS_PLAY_BUILD) return
         if (progress != null) return
         if (Build.VERSION.SDK_INT >= 26 && !context.packageManager.canRequestPackageInstalls()) {
             error = tr("Разрешите установку обновлений и нажмите ещё раз")
@@ -280,6 +283,7 @@ object Updater {
 /** Компактный пилюльный баннер обновления в стиле M3 Expressive (для главного экрана настроек). */
 @Composable
 internal fun UpdatePillBanner() {
+    if (BuildConfig.IS_PLAY_BUILD) return
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     LaunchedEffect(Unit) { Updater.autoCheck(context) }
@@ -386,6 +390,7 @@ internal fun UpdatePillBanner() {
 /** Карточка «Доступна новая версия»: что нового и кнопка обновления. */
 @Composable
 internal fun UpdateCard() {
+    if (BuildConfig.IS_PLAY_BUILD) return
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     LaunchedEffect(Unit) { Updater.autoCheck(context) }

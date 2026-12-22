@@ -511,7 +511,7 @@ internal fun ThemeStudioCanvas(
             }
 
             override fun toggleVoice() {
-                if (voice.listening) voice.stop() else voice.start(studioState.language, studioState.rambler)
+                if (voice.listening) voice.stop() else voice.start(studioState.language)
             }
 
             override fun openSettings() = Unit

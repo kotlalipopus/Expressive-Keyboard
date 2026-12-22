@@ -341,6 +341,18 @@ internal fun KeyStyle.withoutPlate(): KeyStyle = copy(
 )
 
 /** Доля скругления от меньшей стороны: в покое → при нажатии (морфинг формы). */
+/** Своё скругление клавиши из «Размер и положение» (dp) или null — как у остальных клавиш. */
+internal fun KeyboardSettings.keyCornerOverrideDp(type: KeyType): Float? {
+    val v = when (type) {
+        KeyType.SPACE -> cornerSpaceDp
+        KeyType.BACKSPACE -> cornerBackspaceDp
+        KeyType.SHIFT -> cornerShiftDp
+        KeyType.ENTER -> cornerEnterDp
+        else -> -1f
+    }
+    return v.takeIf { it >= 0f }
+}
+
 internal fun shapeFractions(type: KeyType): Pair<Float, Float> = when (type) {
     KeyType.CHARACTER, KeyType.SHIFT -> 0.38f to 0.5f
     KeyType.BACKSPACE -> 0.5f to 0.28f

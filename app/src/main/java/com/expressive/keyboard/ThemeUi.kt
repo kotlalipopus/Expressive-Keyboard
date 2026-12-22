@@ -1202,7 +1202,7 @@ object ThemeEditor {
             } else {
                 putString("accent_shape_preset", ExpressiveShapePreset.CIRCLE.id)
             }
-            skin?.styles?.get("*")?.radius?.let { putFloat("corner_radius_dp", it.coerceIn(6f, 30f)) }
+            skin?.styles?.get("*")?.radius?.let { putFloat("corner_radius_dp", it.coerceIn(0f, 30f)) }
             if (clearedSkinOptions != null) putString(ThemeOptions.PREF, clearedSkinOptions)
             remove("color_background")
             remove("color_key")

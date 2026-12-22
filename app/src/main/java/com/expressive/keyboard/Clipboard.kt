@@ -188,6 +188,7 @@ object ClipStore {
     private var scanJob: Job? = null
 
     fun hasPhotoAccess(context: Context): Boolean {
+        if (BuildConfig.IS_PLAY_BUILD) return false
         fun granted(p: String) = androidx.core.content.ContextCompat.checkSelfPermission(context, p) == android.content.pm.PackageManager.PERMISSION_GRANTED
         // Для автоматического обнаружения новых скриншотов в MediaStore нужен полный доступ READ_MEDIA_IMAGES
         // (частичный READ_MEDIA_VISUAL_USER_SELECTED на Android 14+ не видит новые скриншоты).
@@ -214,6 +215,7 @@ object ClipStore {
      * Без разрешения или с выключенной настройкой — ничего не делает.
      */
     fun watch(context: Context, s: KeyboardSettings, onFound: (Uri, String, Long) -> Unit) {
+        if (BuildConfig.IS_PLAY_BUILD) return
         val app = context.applicationContext
         val on = s.clipScreenshots && s.clipboardHistory && !s.incognito && hasPhotoAccess(app)
         if (!on) {

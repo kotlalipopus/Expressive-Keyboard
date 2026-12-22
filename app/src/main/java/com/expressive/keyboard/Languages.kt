@@ -110,7 +110,8 @@ object Languages {
         accents: String = "", shift: String = "", dict: String? = id, hasCase: Boolean = true,
         composer: Composer = Composer.NONE, autoCorrect: Boolean = true, rtl: Boolean = false
     ) = KeyboardLanguage(
-        id, label, space, title, locale, rows.map(::r), sh(shift), acc(accents), dict, hasCase, composer, autoCorrect, rtl
+        id, label, space, title, locale, rows.map(::r), sh(shift), acc(accents),
+        dict ?: id.takeIf { composer == Composer.NONE && it in TypingPacks.available }, hasCase, composer, autoCorrect, rtl
     )
 
     private val QWERTY = listOf("qwertyuiop", "asdfghjkl", "zxcvbnm")
@@ -410,7 +411,7 @@ object Languages {
         ),
         L(
             "ti", "TI", "ትግርኛ", "Тигринья", "ti-ER", QWERTY, ETHIOPIC_ACCENTS,
-            dict = null, hasCase = false, composer = Composer.ETHIOPIC, autoCorrect = false
+            dict = "ti", hasCase = false, composer = Composer.ETHIOPIC, autoCorrect = false
         ),
         // ---- языки России и соседей (кириллица)
         L("myv", "MYV", "Эрзянь", "Эрзянский", "myv-RU", listOf(RU_ROWS_1 + "ъ", RU_ROWS_2, RU_ROWS_3 + "ё"), dict = null),

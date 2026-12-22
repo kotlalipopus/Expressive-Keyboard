@@ -59,6 +59,13 @@ Java_com_expressive_keyboard_NeuralSwipeNative_nativeForward(
     jsize nPts = env->GetArrayLength(traceX);
     jsize nKeys = env->GetArrayLength(keyLabels);
     if (nPts < 2 || nKeys < 2) return nullptr;
+    if (env->GetArrayLength(traceY) < nPts || env->GetArrayLength(traceT) < nPts) {
+        return nullptr;
+    }
+    if (env->GetArrayLength(keyCx) < nKeys || env->GetArrayLength(keyCy) < nKeys ||
+        env->GetArrayLength(keyHw) < nKeys || env->GetArrayLength(keyHh) < nKeys) {
+        return nullptr;
+    }
 
     std::vector<float> tx(static_cast<size_t>(nPts));
     std::vector<float> ty(static_cast<size_t>(nPts));

@@ -83,6 +83,7 @@ object SettingsSearch {
         add(SettingsPage.FONT, "Толщина букв", "жирность тонкий жирный вес шрифта font weight bold light")
         add(SettingsPage.FONT, "Размер букв", "крупный мелкий шрифт масштаб букв font size scale")
         add(SettingsPage.FONT, "Загрузить свой шрифт", "ttf otf кастомный шрифт custom font")
+        add(SettingsPage.FONT, "Менять шрифт в приложении", "шрифт интерфейс настройки app font ui")
 
         // Форма кнопок
         add(SettingsPage.BUTTON_SHAPES, "Форма кнопок", "печенька цветок волна круг выразительные формы expressive shape")
@@ -134,7 +135,7 @@ object SettingsSearch {
         add(SettingsPage.KEYS, "Клавиша слева от пробела", "запятая символ у пробела space left")
         add(SettingsPage.KEYS, "Клавиша справа от пробела", "точка символ у пробела space right")
         add(SettingsPage.KEYS, "Запятая и точка на странице ?123", "пунктуация punctuation")
-        add(SettingsPage.KEYS, "Возврат к буквам со страницы ?123", "символы оставаться на странице keep symbols open return")
+        add(SettingsPage.KEYS, "Возврат к буквам со страницы ?123", "символы цифры пробел отправить enter оставаться на странице keep symbols open return")
         add(SettingsPage.KEYS, "Раздельная клавиатура на широких экранах", "альбомная складной планшет split foldable landscape")
         add(SettingsPage.KEYS, "Удержание кнопки панели функций", "закрепить панель редактирование tools long press")
 
@@ -216,7 +217,15 @@ object SettingsSearch {
         add(SettingsPage.POWER, "Энергосбережение", "экономия заряда батарея eco battery power", target = "")
         add(SettingsPage.POWER, "Когда включать", "вместе с системой всегда никогда eco when")
 
-        // Плагины, резервная копия, о приложении, главная
+        // ИИ-помощник, Поддержать, плагины, резервная копия, о приложении, главная
+        add(SettingsPage.AI_ASSISTANT, "ИИ-помощник", "баги помощь диагностика починить настроить кумо ai assistant bug fix", target = "")
+        add(SettingsPage.SUPPORTER, "Показывать плавающего Кумо", "кумо вернуть показать скрыть маскот kumo visible")
+        add(SettingsPage.SUPPORTER, "Поддержать", "поддержать поддержка донат pro баланс telegram stars cloudtips бэкап канал лимиты expressive+ supporter", target = "")
+        add(SettingsPage.TYPING, "Чистая диктовка (ИИ)", "голос диктовка эээ типо короче повторы паразиты voice clean")
+        add(SettingsPage.TYPING, "Распознавание голоса Whisper (облако)", "whisper groq голос микрофон speech")
+        add(SettingsPage.TYPING, "Язык голосового ввода", "голос микрофон язык другой voice language")
+        add(SettingsPage.CLIPBOARD, "Масштаб плиток буфера", "размер буфера обмена компактный масштаб clipboard scale")
+        add(SettingsPage.SIZE, "Отступ между эмодзи", "промежуток сетка эмодзи emoji spacing")
         add(SettingsPage.PLUGINS, "Плагины и моды", "скрипты js расширения plugins mods", target = "")
         add(SettingsPage.PLUGINS, "Импорт из файла", "установить плагин мод zip js json")
         add(SettingsPage.BACKUP, "Резервная копия и сброс", "бэкап экспорт импорт сброс настроек backup reset", target = "")

@@ -183,6 +183,7 @@ internal fun popupRow(n: Int, anchorX: Float, layerWidth: Float, density: Float)
 class PopupController {
     var state by mutableStateOf<PopupState?>(null)
         private set
+    val isExpanded by derivedStateOf { state?.expanded == true }
 
     private var pressSerial = 0L
 
@@ -273,7 +274,7 @@ internal fun enterActionSelector(enterAction: Int): String? = when (enterAction)
 internal fun KeyView(
     key: KeyModel,
     label: String,
-    upper: Boolean,
+    upperState: State<Boolean>?,
     shift: ShiftState,
     enterAction: Int,
     settings: KeyboardSettings,
@@ -291,7 +292,7 @@ internal fun KeyView(
     translatorSpace: Boolean = false,
     editorEnter: Boolean = false,
     interactive: Boolean = true,
-    liveUpper: () -> Boolean = { upper },
+    liveUpper: () -> Boolean = { upperState?.value == true },
     /** Промежутки между клавишами (по горизонтали и между рядами): касание в половине промежутка — тоже эта клавиша. */
     gapX: Dp = 0.dp,
     gapY: Dp = 0.dp,
@@ -312,10 +313,11 @@ internal fun KeyView(
             val mid = (letters.size + 1) / 2
             letters.take(mid) + hold + letters.drop(mid)
         }
-    val variants = remember(key, upper, pluginState, hold, noDigits, settings.keyVariants) {
-        variantsFor(upper)
+    // Варианты для обоих регистров кэшируются сразу: переключение Shift не пересоздаёт списки на 33 клавишах.
+    val variantsPair = remember(key, pluginState, hold, noDigits, settings.keyVariants) {
+        variantsFor(false) to variantsFor(true)
     }
-    val output = remember(key, upper) { key.text(upper) }
+    val outputBase = remember(key) { key.text(false) }
     val holder = remember { CoordsHolder() }
     // область касания: клавиша вместе с половинами промежутков вокруг (раньше касание между клавишами терялось)
     val cell = remember { CoordsHolder() }
@@ -326,7 +328,7 @@ internal fun KeyView(
     // внешний вид клавиши перерисовывается только при заметном изменении нажатия: «желейные» колебания после
     // отпускания двигают лишь масштаб слоя (дёшево), а не перерисовывают стекло и тени каждый кадр
     val drawP by remember { derivedStateOf { (anim.value.coerceIn(0f, 1f) * 8f).roundToInt() / 8f } }
-    var pressed by remember { mutableStateOf(false) }
+    val pressedState = remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val skin = LocalSkin.current
     val backdrop = LocalBackdrop.current
@@ -370,37 +372,38 @@ internal fun KeyView(
     val mergeStyle = style?.takeIf { it.material == SkinMaterial.GLASS &&
         (it.shape == null || it.shape == SkinShape.ROUNDED || it.shape == SkinShape.PILL) }
     val merges = interactive && merge != null && mergeStyle != null
+    val cMerges by rememberUpdatedState(merges)
+    val cMerge by rememberUpdatedState(merge)
     if (merges) {
         DisposableEffect(merge, holder, mergeStyle, key.type, settings.cornerRadiusDp) {
-            merge.register(holder, mergeStyle, key.type, settings.cornerRadiusDp)
+            merge.register(holder, mergeStyle, key.type, settings.cornerRadiusDp, anim)
             onDispose { merge.unregister(holder) }
-        }
-        LaunchedEffect(merge, holder, mergeStyle) {
-            snapshotFlow { anim.value }.collect { merge.update(holder, it) }
         }
     }
     val skinCache = remember { SkinKeyCache() }
     val isChar = key.type == KeyType.CHARACTER
-    val upHint = if (isChar) remember(label, variants, hold, userSet) {
-        hold ?: (if (userSet) UserVariants.primary(key.label) else null) ?: hintFor(label, variants)
+    val hintsPair = if (isChar) remember(key, variantsPair, hold, userSet) {
+        val baseHint = hold ?: (if (userSet) UserVariants.primary(key.label) else null)
+        val lo = baseHint ?: hintFor(key.shownLabel(false), variantsPair.first)
+        val hi = baseHint ?: hintFor(key.shownLabel(true), variantsPair.second)
+        lo to hi
     } else null
     val cKey by rememberUpdatedState(key)
     val cLabel by rememberUpdatedState(label)
-    val cOutput by rememberUpdatedState(output)
-    val cVariants by rememberUpdatedState(variants)
+    val cOutputBase by rememberUpdatedState(outputBase)
+    val cVariantsPair by rememberUpdatedState(variantsPair)
     val cSettings by rememberUpdatedState(settings)
     val cActions by rememberUpdatedState(actions)
     val cGlide by rememberUpdatedState(glideEnabled)
     val cLiveUpper by rememberUpdatedState(liveUpper)
-    val cVariantsFor by rememberUpdatedState<(Boolean) -> List<String>>(::variantsFor)
-    val cUpper by rememberUpdatedState(upper)
-    val cUpHint by rememberUpdatedState(upHint)
+    val cHintsPair by rememberUpdatedState(hintsPair)
     val cTranslatorSpace by rememberUpdatedState(translatorSpace)
     val cEditorEnter by rememberUpdatedState(editorEnter)
     val cGx by rememberUpdatedState(gx)
     val cGy by rememberUpdatedState(gy)
     val fr = shapeFractions(key.type)
     val capPx = with(LocalDensity.current) { settings.cornerRadiusDp.dp.toPx() }
+    val overridePx = settings.keyCornerOverrideDp(key.type)?.let { with(LocalDensity.current) { it.dp.toPx() } }
     val border = settings.showKeyBorders
     val borderColor = if (style?.material == SkinMaterial.GLASS || skin?.usesGlass == true) {
         glassOutline(palette.background)
@@ -413,18 +416,19 @@ internal fun KeyView(
     val speed2 = settings.pressAnimSpeed * settings.pressAnimSpeed
     val cSpeed2 by rememberUpdatedState(speed2)
     val weight = LocalKeyWeight.current
-    val hintVisible = isChar && settings.showHints && style?.hideHint != true &&
-        upHint != null && !(numberRow && upHint.length == 1 && upHint[0].isDigit())
-    val hint = if (hintVisible) upHint else null
-    val cHintVisible by rememberUpdatedState(hintVisible)
+    val hintAllowed = isChar && settings.showHints && style?.hideHint != true
+    val cHintAllowed by rememberUpdatedState(hintAllowed)
+    val cNumberRow by rememberUpdatedState(numberRow)
 
-    // клавиша видна модам: kb.keys(), kb.pressKey()
-    val handle = remember(key, label) {
+    // клавиша видна модам: kb.keys(), kb.pressKey(); ключ не зависит от регистра — Shift не перерегистрирует 33 клавиши
+    val handle = remember(key, label, holder) {
         KeyHandle(key, label, holder) {
             scope.launch {
+                if (cMerges) cMerge?.markActive(holder)
                 anim.snapTo(0f)
                 anim.animateTo(1f, spring(dampingRatio = 0.85f, stiffness = 1800f))
                 anim.animateTo(0f, spring(dampingRatio = 0.5f, stiffness = 600f))
+                if (anim.value <= 0.02f && !pressedState.value) cMerge?.markInactive(holder)
             }
         }
     }
@@ -488,38 +492,42 @@ internal fun KeyView(
                     val act = cActions
                     val pressSerial = popup.beginPress()
                     Rollover.press(holder, null)
-                    // сначала отклик (вибрация, звук), потом всё остальное
-                    act.keyDown(k)
-                    pressed = true
+                    // сначала визуальное состояние нажатия на ближайший кадр, затем звук/вибрация/скрипты
+                    pressedState.value = true
+                    if (cMerges) cMerge?.markActive(holder)
                     // размер самой клавиши — без половин промежутков вокруг
                     val inset = Offset(cGx / 2f, cGy / 2f)
                     val iw = max(1f, size.width - cGx.toFloat())
                     val ih = max(1f, size.height - cGy.toFloat())
                     skinCache.touch = down.position - inset
-                    // клавиша гаснет досрочно: палец уже жмёт следующую
-                    val releaseEarly = {
-                        pressed = false
-                        popup.clear(holder)
-                        scope.launch { anim.animateTo(0f, spring(dampingRatio = 1f, stiffness = 1500f * cSpeed2)) }
-                    }
                     // нажатие видно в ближайшем же кадре: без запуска корутины «на потом» и без разгона пружины с нуля
                     if (cSettings.pressAnimation <= 0f) scope.launch(start = CoroutineStart.UNDISPATCHED) { anim.snapTo(1f) }
                     else scope.launch(start = CoroutineStart.UNDISPATCHED) {
                         anim.snapTo(max(anim.value, 0.6f))
                         anim.animateTo(1f, spring(dampingRatio = 1f, stiffness = 4000f * cSpeed2))
                     }
+                    act.keyDown(k)
+                    // клавиша гаснет досрочно: палец уже жмёт следующую
+                    val releaseEarly = {
+                        pressedState.value = false
+                        popup.clear(holder)
+                        scope.launch {
+                            anim.animateTo(0f, spring(dampingRatio = 1f, stiffness = 1500f * cSpeed2))
+                            if (anim.value <= 0.02f && !pressedState.value) cMerge?.markInactive(holder)
+                        }
+                    }
                     try {
                         when (k.type) {
                             KeyType.ENTER -> {
                                 if (cEditorEnter && cSettings.enterHoldSend) {
                                     val released = withTimeoutOrNull(cSettings.enterHoldMs.toLong()) { awaitPressEnd(id) }
-                                    if (released == true) act.commitKey(k, cOutput)
+                                    if (released == true) act.commitKey(k, cOutputBase)
                                     else if (released == null) {
                                         act.keyTick()
                                         act.holdEnter()
                                         awaitPressEnd(id)
                                     }
-                                } else if (awaitPressEnd(id)) act.commitKey(k, cOutput)
+                                } else if (awaitPressEnd(id)) act.commitKey(k, cOutputBase)
                             }
                             KeyType.BACKSPACE -> {
                                 // со свайпом по ⌫ первый символ стирается по отпусканию (или когда удержание
@@ -603,7 +611,7 @@ internal fun KeyView(
                             KeyType.SHIFT -> {
                                 // Shift — в момент касания, как в Gboard: при быстром наборе палец уже жмёт букву,
                                 // пока Shift ещё не отпущен, и раньше заглавная терялась
-                                act.commitKey(k, cOutput)
+                                act.commitKey(k, cOutputBase)
                                 while (true) {
                                     val ch = awaitPointerEvent().changes.firstOrNull { it.id == id } ?: break
                                     if (!ch.pressed) break
@@ -611,7 +619,11 @@ internal fun KeyView(
                             }
                             KeyType.SPACE -> {
                                 val inTranslator = cTranslatorSpace
-                                val mode = if (inTranslator) "CURSOR" else cSettings.spaceSwipe
+                                val mode = when {
+                                    inTranslator -> "CURSOR"
+                                    !cSettings.showGlobeKey && cSettings.spaceSwipe == "OFF" -> "LANGUAGE"
+                                    else -> cSettings.spaceSwipe
+                                }
                                 var swiped = false
                                 var picker = false
                                 var rolled = false
@@ -738,16 +750,18 @@ internal fun KeyView(
                             else -> {
                                 val letterKey = k.type == KeyType.CHARACTER
                                 val keyUpper = letterKey && cLiveUpper()
-                                val caseChanged = keyUpper != cUpper
-                                val vars = if (caseChanged) cVariantsFor(keyUpper) else cVariants
-                                val lbl = if (caseChanged) k.shownLabel(keyUpper) else cLabel
-                                val out = if (caseChanged) k.text(keyUpper) else cOutput
+                                val vars = if (keyUpper) cVariantsPair.second else cVariantsPair.first
+                                val lbl = if (letterKey) k.shownLabel(keyUpper) else cLabel
+                                val out = if (letterKey) k.text(keyUpper) else cOutputBase
                                 val glideOn = letterKey && cGlide && lbl.length == 1 && lbl[0].isLetter()
                                 // мгновенный ввод: буква/цифра уходит в поле в момент касания
-                                val instant = letterKey && cSettings.instantInput && out.length in 1..2 && out.all { it.isLetterOrDigit() }
-                                var upSymbol = if (letterKey && cSettings.swipeUpHint && cHintVisible) {
-                                    if (caseChanged) hintFor(lbl, vars) else cUpHint
-                                } else null
+                                // После свайпа сначала отличаем новый жест от тапа. Иначе первая
+                                // буква отменит ещё не завершившееся распознавание прошлого слова.
+                                val instant = letterKey && cSettings.instantInput && out.length in 1..2 &&
+                                    out.all { it.isLetterOrDigit() } && !(glideOn && act.glidePending())
+                                val rawHint = if (letterKey) (if (keyUpper) cHintsPair?.second else cHintsPair?.first) else null
+                                val hintShown = cHintAllowed && rawHint != null && !(cNumberRow && rawHint.length == 1 && rawHint[0].isDigit())
+                                var upSymbol = if (letterKey && cSettings.swipeUpHint && hintShown) rawHint else null
                                 val a0 = anchor()
                                 // точка касания внутри клавиши (-0.5…0.5) — автоисправление учитывает, куда попал палец
                                 var touchX = (down.position.x - inset.x) / iw - 0.5f
@@ -756,7 +770,8 @@ internal fun KeyView(
                                 var tapOut = out
                                 var shownLabel = lbl
                                 var shownAnchor = a0
-                                if (letterKey && cSettings.dynamicZones && out == lbl && lbl.length == 1 && lbl[0].isLetter()) {
+                                if (letterKey && cSettings.dynamicZones && out == lbl && lbl.length == 1 && lbl[0].isLetter()
+                                    && DynamicZones.needsGeometry(touchX, touchY)) {
                                     val o0 = origin()
                                     val lc = layer.coords
                                     val hit = if (o0 != null && lc != null) DynamicZones.resolve(lbl[0].lowercaseChar(), o0 + down.position, glide, lc) else null
@@ -803,6 +818,10 @@ internal fun KeyView(
                                 var gesture = KeyGesture.CANCELED
                                 var last = down.position
                                 var lastT = down.uptimeMillis
+                                val preGlidePts = if (glideOn) ArrayList<Offset>(12) else null
+                                val preGlideTimes = if (glideOn) ArrayList<Double>(12) else null
+                                preGlidePts?.add(down.position)
+                                preGlideTimes?.add(down.uptimeMillis.toDouble())
                                 val flick = if (upSymbol != null) UpFlick(upDist) else null
                                 // куда «перепрыгнул» палец: на старых экранах отпускание пальца иногда теряется, и
                                 // следующее нажатие приходит тем же касанием — скачком через клавиатуру. Это два
@@ -824,6 +843,14 @@ internal fun KeyView(
                                     val prev = last
                                     last = ch.position
                                     lastT = ch.uptimeMillis
+                                    if (preGlidePts != null && ch.pressed && preGlidePts.size < 24) {
+                                        for (h in ch.historical) {
+                                            preGlidePts.add(h.position)
+                                            preGlideTimes?.add(h.uptimeMillis.toDouble())
+                                        }
+                                        preGlidePts.add(ch.position)
+                                        preGlideTimes?.add(ch.uptimeMillis.toDouble())
+                                    }
                                     if (letterKey && !glideOn && !rolled && ch.pressed && (prev - down.position).getDistance() < glideStart) {
                                         var from = prev
                                         var jump = 0f
@@ -956,32 +983,72 @@ internal fun KeyView(
                                     }
                                     KeyGesture.GLIDE -> {
                                         popup.clear(holder)
+                                        // Палец ушёл с клавиши в свайп — сразу снимаем её визуальное нажатие
+                                        if (pressedState.value) {
+                                            pressedState.value = false
+                                            val pa = cPressAnim
+                                            if (cSettings.pressAnimation <= 0f) scope.launch {
+                                                anim.snapTo(0f)
+                                                if (!pressedState.value) cMerge?.markInactive(holder)
+                                            } else scope.launch {
+                                                anim.animateTo(0f, spring(dampingRatio = pa.damping, stiffness = pa.stiffness * cSpeed2))
+                                                if (anim.value <= 0.02f && !pressedState.value) cMerge?.markInactive(holder)
+                                            }
+                                        }
                                         // буква мгновенного ввода остаётся, пока не ясно, что это слово свайпом:
                                         // раньше она стиралась в начале свайпа — буквы пропадали и появлялись
                                         val o = origin() ?: Offset.Zero
                                         glide.trail.clear()
                                         glide.trailTimes.clear()
-                                        glide.trail.add(o + down.position)
-                                        glide.trailTimes.add(down.uptimeMillis.toDouble())
-                                        glide.trail.add(o + last)
-                                        glide.trailTimes.add(lastT.toDouble())
+                                        if (preGlidePts != null && preGlideTimes != null && preGlidePts.size >= 2) {
+                                            for (pi in preGlidePts.indices) {
+                                                glide.trail.add(o + preGlidePts[pi])
+                                                glide.trailTimes.add(preGlideTimes[pi])
+                                            }
+                                        } else {
+                                            glide.trail.add(o + down.position)
+                                            glide.trailTimes.add(down.uptimeMillis.toDouble())
+                                            glide.trail.add(o + last)
+                                            glide.trailTimes.add(lastT.toDouble())
+                                        }
+                                        val glideSnap = layer.coords?.let { glide.snapshot(it) }
+                                        glideSnap?.let { (keys, width) ->
+                                            act.glideStarted(glide.trail.first(), keys, width)
+                                        }
                                         act.keyTick()
                                         var released = false
+                                        var lastPreviewAt = 0L
+                                        var previewDistance = 0f
+                                        for (pi in 1 until glide.trail.size) {
+                                            previewDistance += (glide.trail[pi] - glide.trail[pi - 1]).getDistance()
+                                        }
+                                        val tapLetterArg = if (instant) tapOut else null
                                         while (true) {
                                             val ch = awaitPointerEvent().changes.firstOrNull { it.id == id } ?: break
                                             // промежуточные точки между кадрами: без них быстрый росчерк срезал углы
                                             val movement = ch.position - down.position
                                             if (ch.pressed) flick?.move(movement, ch.uptimeMillis - down.uptimeMillis)
                                             for (h in ch.historical) {
-                                                glide.trail.add(o + h.position)
+                                                val pt = o + h.position
+                                                if (glide.trail.isNotEmpty()) previewDistance += (pt - glide.trail.last()).getDistance()
+                                                glide.trail.add(pt)
                                                 glide.trailTimes.add(h.uptimeMillis.toDouble())
                                             }
-                                            glide.trail.add(o + ch.position)
+                                            val curPt = o + ch.position
+                                            if (glide.trail.isNotEmpty()) previewDistance += (curPt - glide.trail.last()).getDistance()
+                                            glide.trail.add(curPt)
                                             glide.trailTimes.add(ch.uptimeMillis.toDouble())
                                             lastT = ch.uptimeMillis
                                             if (!ch.pressed) {
                                                 released = true
                                                 break
+                                            }
+                                            // Живой предпросмотр слова по мере движения пальца (каждые ~65 мс)
+                                            if (glideSnap != null && previewDistance >= glideSnap.second * 0.72f &&
+                                                ch.uptimeMillis - lastPreviewAt >= 65L && glide.trail.size >= 3
+                                            ) {
+                                                lastPreviewAt = ch.uptimeMillis
+                                                act.glideMoved(glide.trail.toList(), glideSnap.first, glideSnap.second, tapLetterArg)
                                             }
                                             ch.consume()
                                         }
@@ -994,22 +1061,29 @@ internal fun KeyView(
                                             var len = 0f
                                             for (i in 1 until pts.size) len += (pts[i] - pts[i - 1]).getDistance()
                                             val elapsed = max(lastT - down.uptimeMillis, SystemClock.uptimeMillis() - downWall)
-                                            val snap = layer.coords?.let { glide.snapshot(it) }
+                                            val snap = layer.coords?.let { glide.snapshot(it) } ?: glideSnap
                                             val flickDt = lastT - down.uptimeMillis
                                             if (upSymbol != null && popup.isLatestPress(pressSerial) &&
                                                 flickDt >= 95L && abs(net.x) < -net.y * 0.48f &&
                                                 flick?.released(net, flickDt) == true && len < iw * 2.0f) {
+                                                act.glideCanceled(tapLetterArg)
                                                 if (instant) act.replaceLast(tapOut, upSymbol) else act.commitKey(k, upSymbol)
-                                            } else if (snap == null || len < snap.second * 0.95f || !looksLikeGlide(pts, snap.first, snap.second, elapsed)) {
+                                            } else if (snap == null || !looksLikeGlide(
+                                                    pts, snap.first, snap.second, elapsed,
+                                                    acceptShort = if (rolled) null else act::acceptsShortGlide
+                                                )) {
                                                 // короткий или слишком быстрый мазок при быстром наборе — это нажатие, а не слово:
                                                 // раньше палец, чуть съехавший с «п» на «а», вставлял «пап» и «папа»
+                                                act.glideCanceled(tapLetterArg)
                                                 if (!instant) {
                                                     act.keyTouch(touchX, touchY)
                                                     act.commitKey(k, tapOut)
                                                 }
                                             } else {
-                                                act.commitGlide(pts, snap.first, snap.second, if (instant) tapOut else null, times)
+                                                act.commitGlide(pts, snap.first, snap.second, tapLetterArg, times)
                                             }
+                                        } else {
+                                            act.glideCanceled(tapLetterArg)
                                         }
                                     }
                                 }
@@ -1017,23 +1091,36 @@ internal fun KeyView(
                         }
                     } finally {
                         Rollover.done(holder)
-                        pressed = false
+                        pressedState.value = false
                         popup.clear(holder)
-                        if (k.type == KeyType.CHARACTER) glide.trail.clear()
+                        if (k.type == KeyType.CHARACTER) {
+                            glide.trail.clear()
+                            glide.trailTimes.clear()
+                        }
                         act.keyUp()
                         val pa = cPressAnim
-                        if (cSettings.pressAnimation <= 0f) scope.launch { anim.snapTo(0f) }
-                        else scope.launch { anim.animateTo(0f, spring(dampingRatio = pa.damping, stiffness = pa.stiffness * cSpeed2)) }
+                        if (cSettings.pressAnimation <= 0f) scope.launch {
+                            anim.snapTo(0f)
+                            if (!pressedState.value) cMerge?.markInactive(holder)
+                        } else scope.launch {
+                            anim.animateTo(0f, spring(dampingRatio = pa.damping, stiffness = pa.stiffness * cSpeed2))
+                            if (anim.value <= 0.02f && !pressedState.value) cMerge?.markInactive(holder)
+                        }
                     }
                 }
             },
         contentAlignment = Alignment.Center
     ) {
     val isDarkBg = remember(palette.background) { palette.background.luminance() < 0.4f }
-    Box(
+    KeyFace(
+        pressedState = pressedState,
+        upperState = if (isChar) upperState else null,
         modifier = Modifier.fillMaxSize()
             .padding(horizontal = gapX / 2, vertical = gapY / 2)
-            .onGloballyPositioned { holder.coords = it }
+            .onGloballyPositioned {
+                if (holder.coords !== it || holder.coords?.size != it.size) merge?.invalidateGeometry()
+                holder.coords = it
+            }
             .graphicsLayer {
                 // Keep the frame aligned with the bridge while the glass stretches.
                 if (!merges) Anims.apply(this, pressAnim, anim.value.coerceIn(-0.6f, 1.3f), press)
@@ -1045,6 +1132,7 @@ internal fun KeyView(
                 val m = min(size.width, size.height)
                 var rest = if (settings.cornerRadiusUser) min(0.5f * m, capPx) else fr.first * m
                 if (isChar && !settings.cornerRadiusUser) rest = min(rest, capPx)
+                if (overridePx != null) rest = min(0.5f * m, overridePx)
                 drawSkinKey(st, colors, drawP, rest, fr.second * m, skinCache, backdrop, SKIN_SHADOW, isDarkBg) { keyPosIn(holder, backdrop) }
             }
             // аппаратный RenderNode-слой (Auto, без тяжёлого Offscreen FBO на 40 клавишах каждый кадр)
@@ -1054,6 +1142,7 @@ internal fun KeyView(
                 val m = min(size.width, size.height)
                 var rest = if (settings.cornerRadiusUser) min(0.5f * m, capPx) else fr.first * m
                 if (isChar && !settings.cornerRadiusUser) rest = min(rest, capPx)
+                if (overridePx != null) rest = min(0.5f * m, overridePx)
                 val st = style
                 if (st != null) {
                     drawSkinKey(st, colors, p, rest, fr.second * m, skinCache, backdrop, SKIN_BODY,
@@ -1066,9 +1155,8 @@ internal fun KeyView(
                     drawRoundRect(color = lerp(colors.bg, colors.activeBg, p), cornerRadius = cr)
                     if (border) drawRoundRect(color = borderColor, cornerRadius = cr, style = Stroke(1.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
                 }
-            },
-        contentAlignment = Alignment.Center
-    ) {
+            }
+    ) { pressed, faceUpper ->
         val st = style
         val fg = pressedLabelColor(st, colors, pressed)
         val shiftActive = key.type == KeyType.SHIFT && shift != ShiftState.OFF
@@ -1081,14 +1169,15 @@ internal fun KeyView(
         val keyFont = remember(st?.font, font, themeCustomFont) {
             st?.font?.let { resolveFontFamily(it, font, themeCustomFont) } ?: font
         }
-        val textStyle = remember(st, dens, pressed, keyFont) {
+        val hideGlow = pressed && st?.pressedText != null
+        val textStyle = remember(st, dens, hideGlow, keyFont) {
             TextStyle(
                 fontFamily = keyFont,
                 fontStyle = if (st?.italic == true) FontStyle.Italic else null,
                 letterSpacing = st?.letterSpacing?.sp ?: TextUnit.Unspecified,
                 // жёсткая тень без размытия (Minecraft) или мягкое свечение (убираем при нажатии с контрастным pressedText)
                 shadow = st?.textShadow?.takeIf { it.alpha > 0.01f }?.let { Shadow(it, Offset(1.6f * dens, 1.6f * dens), 0f) }
-                    ?: st?.textGlow?.takeIf { it.alpha > 0.01f && (!pressed || st.pressedText == null) }?.let { Shadow(it, Offset.Zero, 16f) }
+                    ?: st?.textGlow?.takeIf { it.alpha > 0.01f && !hideGlow }?.let { Shadow(it, Offset.Zero, 16f) }
             )
         }
         // «Толщина букв» из настроек действует во всех темах
@@ -1129,7 +1218,8 @@ internal fun KeyView(
             )
             key.type == KeyType.SPACER -> Unit
             else -> {
-                val rawText = if (custom != null && !upper) custom else if (custom != null) custom.uppercase() else label
+                val shownChar = if (isChar) key.shownLabel(faceUpper) else label
+                val rawText = if (custom != null && !faceUpper) custom else if (custom != null) custom.uppercase() else shownChar
                 val displayText = if (key.type == KeyType.CHARACTER) {
                     when (st?.textTransform) {
                         "upper" -> rawText.uppercase()
@@ -1156,6 +1246,8 @@ internal fun KeyView(
                 )
             }
         }
+        val upHint = if (hintAllowed) (if (faceUpper) hintsPair?.second else hintsPair?.first) else null
+        val hint = if (upHint != null && !(numberRow && upHint.length == 1 && upHint[0].isDigit())) upHint else null
         if (hint != null) {
             // у скруглённой клавиши угол «съедает» подсказку: отступ растёт вместе со скруглением,
             // иначе «@» у правого верхнего края вылезает за плашку
@@ -1175,6 +1267,20 @@ internal fun KeyView(
             )
         }
     }
+    }
+}
+
+// Состояние нажатия и регистра читается только в этой части композиции. Смена цвета подписи
+// или переключение Shift не пересобирают обработчики жестов и модификаторы 33 клавиш.
+@Composable
+private fun KeyFace(
+    pressedState: State<Boolean>,
+    upperState: State<Boolean>?,
+    modifier: Modifier,
+    content: @Composable BoxScope.(Boolean, Boolean) -> Unit
+) {
+    Box(modifier, contentAlignment = Alignment.Center) {
+        content(pressedState.value, upperState?.value == true)
     }
 }
 

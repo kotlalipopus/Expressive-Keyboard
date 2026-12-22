@@ -258,7 +258,7 @@ internal fun LanguagesPage(settings: KeyboardSettings) {
                     LanguageRow(lang, dictState(context, lang, status, enabled = false), trailing = {
                         FilledTonalIconButton(onClick = {
                             save(enabled + lang)
-                            if (settings.dictAutoDownload && lang.dict != null && !Dictionaries.isInstalled(context, lang.dict)) download(lang)
+                            if (settings.dictAutoDownload && !settings.incognito && lang.dict != null && !Dictionaries.isInstalled(context, lang.dict)) download(lang)
                         }) { Icon(Icons.Rounded.Add, "Добавить") }
                     }, onDict = null)
                 }
@@ -548,7 +548,7 @@ internal fun ToolbarPage(settings: KeyboardSettings) {
     SettingsSection("Верхняя панель") {
         SliderItem(
             icon = Icons.Rounded.Height, title = "Толщина верхней панели",
-            value = settings.headerHeightDp, range = 40f..60f,
+            value = settings.headerHeightDp, range = 32f..60f,
             format = { "${it.roundToInt()} dp" },
             onCommit = { v -> KeyboardPrefs.edit(context) { putFloat("header_height_dp", v) } }
         )
@@ -574,9 +574,11 @@ internal fun ToolbarPage(settings: KeyboardSettings) {
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Box(Modifier.size(40.dp).clip(CircleShape).background(if (visible) cs.secondaryContainer else cs.surfaceContainerHighest), contentAlignment = Alignment.Center) {
+                    val bg = if (visible) cs.secondaryContainer else cs.surfaceContainerHighest
+                    Box(Modifier.size(40.dp).clip(CircleShape).background(bg), contentAlignment = Alignment.Center) {
                         val tint = if (visible) cs.onSecondaryContainer else cs.outline
                         when {
+                            id == "kumo_fix" -> KumoGlyphIcon(tint = tint, eyeColor = bg, modifier = Modifier.size(22.dp))
                             def.slot != null && def.icon != null -> SlotIcon(def.slot, tint, 20.dp) { Icon(def.icon, null, tint = tint, modifier = Modifier.size(20.dp)) }
                             def.spec != null -> SpecIcon(def.spec, tint, 20.dp)
                         }
@@ -750,7 +752,7 @@ internal fun LangLayoutDialog(lang: KeyboardLanguage, onDismiss: () -> Unit) {
 
 private const val MY_WORDS_SHOWN = 200
 
-/** «Мой словарь»: слова, которых нет в словаре языка (с диакритикой, имена, термины). */
+/** «Мой словарь»: слова и фразы для ЛЮБОГО языка, включая китайский (пиньинь), японский (кана/кандзи), языки с диакритикой и т. д. */
 @Composable
 internal fun MyWordsPage(settings: KeyboardSettings) {
     val context = LocalContext.current
@@ -758,24 +760,41 @@ internal fun MyWordsPage(settings: KeyboardSettings) {
     val langs = Languages.enabled(settings)
     var langId by remember { mutableStateOf(langs.firstOrNull { it.id != "ru" && it.id != "en" }?.id ?: langs.firstOrNull()?.id.orEmpty()) }
     val lang = langs.firstOrNull { it.id == langId } ?: langs.firstOrNull() ?: return
+    val isCjk = Cjk.isCjk(lang.composer)
     val code = lang.dict ?: lang.id
     var all by remember { mutableStateOf(WordPredictorEngine.readMyWords(context)) }
+    var cjkList by remember(lang.id) { mutableStateOf(if (isCjk) CjkUser.listFor(context, lang) else emptyList()) }
     var adding by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val words = all[code].orEmpty()
+    val itemCount = if (isCjk) cjkList.size else words.size
+
+    LaunchedEffect(lang.id) {
+        if (isCjk) {
+            Cjk.prepare(context, lang)
+            cjkList = withContext(Dispatchers.IO) { CjkUser.listFor(context, lang) }
+        }
+    }
+
     val fileLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) scope.launch {
             val r = withContext(Dispatchers.IO) {
                 runCatching {
                     val input = context.contentResolver.openInputStream(uri) ?: error(tr("Файл не открылся"))
-                    // потоком: словарь на сотни мегабайт не должен попадать в память целиком
-                    input.use { WordPredictorEngine.importMyWords(context, lang, it) }
+                    input.use {
+                        if (isCjk) CjkUser.importCustomWords(context, lang, it)
+                        else WordPredictorEngine.importMyWords(context, lang, it)
+                    }
                 }
             }
-            all = WordPredictorEngine.readMyWords(context)
+            if (isCjk) {
+                cjkList = withContext(Dispatchers.IO) { CjkUser.listFor(context, lang) }
+            } else {
+                all = WordPredictorEngine.readMyWords(context)
+            }
             r.onSuccess { n ->
-                val capped = all[code].orEmpty().size >= WordPredictorEngine.MAX_MY_WORDS
+                val capped = !isCjk && all[code].orEmpty().size >= WordPredictorEngine.MAX_MY_WORDS
                 val msg = when {
                     capped && n <= 0 -> tr("Словарь уже заполнен: {0} слов", WordPredictorEngine.MAX_MY_WORDS)
                     capped -> tr("Добавлено слов: {0}. Предел словаря — {1} слов", n, WordPredictorEngine.MAX_MY_WORDS)
@@ -789,8 +808,11 @@ internal fun MyWordsPage(settings: KeyboardSettings) {
 
     InfoCard(
         Icons.Rounded.MenuBook,
-        "Добавьте слова, которых не хватает в словаре языка: с ударениями и диакритикой (você, ação), имена, термины. " +
-            "Они появятся в подсказках и не будут исправляться. Можно добавить сразу несколько — через пробел или запятую."
+        when (lang.composer) {
+            Composer.PINYIN -> "Добавляйте китайские слова и фразы: можно ввести просто иероглифы (например «你好世界» — пиньинь подберётся сам) или пару «пиньинь слово» (например «nh 你好»). Поддерживается импорт .txt, Gboard и Rime."
+            Composer.KANA -> "Добавляйте японские слова (хирагана, катакана, кандзи): введите «ромадзи слово» (например «katakana カタカナ») или само слово каной. Они появятся первыми в ленте."
+            else -> "Добавьте слова, которых не хватает в словаре языка: с ударениями и диакритикой (você, ação), имена, термины. Они появятся в подсказках, свайпе и не будут исправляться. Можно добавить сразу несколько — через пробел или запятую."
+        }
     )
     if (langs.size > 1) {
         ChoiceItem(
@@ -798,30 +820,55 @@ internal fun MyWordsPage(settings: KeyboardSettings) {
             langs.map { it.id to it.spaceLabel }, lang.id
         ) { langId = it }
     }
-    SettingsSection(tr("Слова: {0}", words.size)) {
+    SettingsSection(tr("Слова: {0}", itemCount)) {
         ActionItem(Icons.Rounded.Add, "Добавить слова", lang.spaceLabel, onClick = { adding = true })
-        ActionItem(Icons.Rounded.UploadFile, "Загрузить словарь из файла", "Файл .txt: слова по строкам или через пробел, подходит выгрузка Gboard", onClick = {
-            runCatching { fileLauncher.launch(arrayOf("*/*")) }.onFailure {
-                Toast.makeText(context, tr("На телефоне нет приложения для выбора файлов"), Toast.LENGTH_LONG).show()
+        ActionItem(
+            Icons.Rounded.UploadFile,
+            "Загрузить словарь из файла",
+            if (isCjk) "Файл .txt / Rime / Gboard: «слово⇥пиньинь», «пиньинь⇥слово» или список иероглифов"
+            else "Файл .txt: слова по строкам или через пробел, подходит выгрузка Gboard",
+            onClick = {
+                runCatching { fileLauncher.launch(arrayOf("*/*")) }.onFailure {
+                    Toast.makeText(context, tr("На телефоне нет приложения для выбора файлов"), Toast.LENGTH_LONG).show()
+                }
             }
-        })
-        if (words.isNotEmpty()) ActionItem(Icons.Rounded.DeleteForever, "Удалить все слова", lang.spaceLabel, onClick = { confirmClear = true })
-        // большой загруженный словарь целиком не показываем: длинный список тормозит страницу
-        if (words.size > MY_WORDS_SHOWN) Text(
+        )
+        if (itemCount > 0) ActionItem(Icons.Rounded.DeleteForever, "Удалить все слова", lang.spaceLabel, onClick = { confirmClear = true })
+        if (itemCount > MY_WORDS_SHOWN) Text(
             tr("Показаны последние {0}", MY_WORDS_SHOWN), Modifier.padding(horizontal = 16.dp),
             style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant
         )
-        words.take(MY_WORDS_SHOWN).forEach { w ->
-            GroupItem {
-                Row(
-                    Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(w, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = cs.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    IconButton(onClick = {
-                        WordPredictorEngine.removeMyWord(context, lang, w)
-                        all = WordPredictorEngine.readMyWords(context)
-                    }) { Icon(Icons.Rounded.Close, tr("Удалить")) }
+        if (isCjk) {
+            cjkList.take(MY_WORDS_SHOWN).forEach { (w, reading) ->
+                GroupItem {
+                    Row(
+                        Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(w, style = MaterialTheme.typography.titleMedium, color = cs.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(reading, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        IconButton(onClick = {
+                            CjkUser.remove(lang, reading, w)
+                            cjkList = CjkUser.listFor(context, lang)
+                        }) { Icon(Icons.Rounded.Close, tr("Удалить")) }
+                    }
+                }
+            }
+        } else {
+            words.take(MY_WORDS_SHOWN).forEach { w ->
+                GroupItem {
+                    Row(
+                        Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(w, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = cs.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        IconButton(onClick = {
+                            WordPredictorEngine.removeMyWord(context, lang, w)
+                            all = WordPredictorEngine.readMyWords(context)
+                        }) { Icon(Icons.Rounded.Close, tr("Удалить")) }
+                    }
                 }
             }
         }
@@ -834,19 +881,37 @@ internal fun MyWordsPage(settings: KeyboardSettings) {
             confirmButton = {
                 Button(onClick = {
                     confirmClear = false
-                    WordPredictorEngine.clearMyWords(context, lang)
-                    all = WordPredictorEngine.readMyWords(context)
+                    if (isCjk) {
+                        CjkUser.clearFor(lang)
+                        cjkList = emptyList()
+                    } else {
+                        WordPredictorEngine.clearMyWords(context, lang)
+                        all = WordPredictorEngine.readMyWords(context)
+                    }
                 }) { Text(tr("Удалить")) }
             },
             dismissButton = { TextButton(onClick = { confirmClear = false }) { Text(tr("Отмена")) } }
         )
     }
     if (adding) {
-        TextInputDialog("Добавить слова", "", "Например: você ação coração", onDismiss = { adding = false }) { v ->
+        val hint = when (lang.composer) {
+            Composer.PINYIN -> "Например: 你好世界 или nh 你好"
+            Composer.KANA -> "Например: カタカナ или neko 猫"
+            else -> "Например: você ação coração"
+        }
+        TextInputDialog("Добавить слова", "", hint, onDismiss = { adding = false }) { v ->
             adding = false
-            val n = WordPredictorEngine.addMyWords(context, lang, v)
-            all = WordPredictorEngine.readMyWords(context)
-            Toast.makeText(context, if (n > 0) tr("Добавлено слов: {0}", n) else tr("Нечего добавлять"), Toast.LENGTH_SHORT).show()
+            if (isCjk) {
+                scope.launch {
+                    val n = withContext(Dispatchers.IO) { CjkUser.addCustomWords(context, lang, v) }
+                    cjkList = withContext(Dispatchers.IO) { CjkUser.listFor(context, lang) }
+                    Toast.makeText(context, if (n > 0) tr("Добавлено слов: {0}", n) else tr("Нечего добавлять"), Toast.LENGTH_SHORT).show()
+                }
+            } else {
+                val n = WordPredictorEngine.addMyWords(context, lang, v)
+                all = WordPredictorEngine.readMyWords(context)
+                Toast.makeText(context, if (n > 0) tr("Добавлено слов: {0}", n) else tr("Нечего добавлять"), Toast.LENGTH_SHORT).show()
+            }
         }
     }
 }

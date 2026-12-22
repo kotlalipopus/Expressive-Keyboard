@@ -223,7 +223,7 @@ internal fun TypingPage(settings: KeyboardSettings, part: SettingsPage) {
             onCommit = { v -> KeyboardPrefs.edit(context) { putFloat("space_vertical_speed", v) } }
         )
         val spaceActions = listOf(
-            "PICKER" to "Выбор клавиатуры", "LANGUAGE" to "Смена языка", "AI_FIX" to "Улучшить текст", "VOICE" to "Голосовой ввод", "EMOJI" to "Эмодзи",
+            "PICKER" to "Выбор клавиатуры", "LANGUAGE" to "Смена языка", "AI_FIX" to "Кумо: Исправить текст", "VOICE" to "Голосовой ввод", "EMOJI" to "Эмодзи",
             "CLIPBOARD" to "Буфер обмена", "TOOLBAR" to "Панель функций", "SETTINGS" to "Настройки", "OFF" to "Ничего"
         )
         ChoiceItem(
@@ -265,8 +265,8 @@ internal fun TypingPage(settings: KeyboardSettings, part: SettingsPage) {
         InfoCard(
             Icons.Rounded.AutoFixHigh,
             "Кнопка ИИ на панели инструментов открывает панель ИИ: исправить, деловой или дружелюбный тон, короче, эмоциональнее, эмодзи, " +
-                "подробнее, дописать и своё указание. Работает с выделенным текстом, а если ничего не выделено — со всем текстом в поле. " +
-                "Исправлять умеют все сервисы, остальное — только ИИ по ключу. Облачные сервисы получают обрабатываемый текст."
+                "подробнее, дописать и своё указание. Работает сразу бесплатно через Expressive Cloud без API-ключа (с дневным лимитом), " +
+                "а при желании можно вставить свой ключ (BYOK) для работы без ограничений."
         )
         val providers = AiProvider.entries.filter { it != AiProvider.CUSTOM }.map { it.id to it.title } +
             settings.aiCustom.map { "CUSTOM:${it.id}" to it.title }
@@ -279,7 +279,8 @@ internal fun TypingPage(settings: KeyboardSettings, part: SettingsPage) {
         ChoiceItem(
             Icons.Rounded.AutoFixHigh, "Кто исправляет",
             when (AiProvider.from(settings.aiProvider)) {
-                AiProvider.AUTO -> tr("Сначала на телефоне, потом сервис с ключом, потом LanguageTool")
+                AiProvider.AUTO -> tr("Сначала на телефоне, потом свой ключ (BYOK), потом бесплатный Expressive Cloud")
+                AiProvider.CLOUD -> tr("Expressive Cloud — бесплатно без ключа (дневной лимит + каскад моделей)")
                 AiProvider.NANO -> tr("Gemini Nano на телефоне: без интернета, английский и ещё 6 языков (без русского) — {0}", tr(nanoText))
                 AiProvider.GEMINI -> tr("Google Gemini — бесплатный ключ в Google AI Studio")
                 AiProvider.CLAUDE -> tr("Claude от Anthropic — платный ключ")
@@ -345,12 +346,9 @@ internal fun TypingPage(settings: KeyboardSettings, part: SettingsPage) {
                 if (testing) return@ActionItem
                 testing = true
                 val keys = AiKeys.of(settings)
-                // выбранный сервис; при «Авто» и «На телефоне» — первый, у которого есть ключ
-                val p = AiFix.llmOrder(keys).firstOrNull()
-                if (p == null) {
-                    testing = false
-                    Toast.makeText(context, tr("Сначала вставьте ключ"), Toast.LENGTH_LONG).show()
-                } else aiScope.launch {
+                // выбранный сервис; при «Авто» — свой ключ (если задан) или бесплатный Expressive Cloud
+                val p = AiFix.llmOrder(keys).firstOrNull() ?: AiTarget(AiProvider.CLOUD)
+                aiScope.launch {
                     val r = AiFix.test(context, keys, p)
                     testing = false
                     Toast.makeText(
@@ -363,9 +361,28 @@ internal fun TypingPage(settings: KeyboardSettings, part: SettingsPage) {
         )
         ToggleItem(
             Icons.Rounded.AutoFixHigh, "Чистая диктовка (ИИ)",
-            "Как Rambler в Pixel: из голосового ввода убираются «э-э», повторы и оговорки, расставляются знаки. Нужен ключ ИИ",
+            "Из голосового ввода убираются «э-э», повторы и оговорки, расставляются знаки. Короткие фразы до 5 слов чистятся локально",
             settings.aiVoiceCleanup
         ) { KeyboardPrefs.edit(context) { putBoolean("ai_voice_cleanup", it) } }
+        ToggleItem(
+            Icons.Rounded.GraphicEq, "Распознавание голоса Whisper (облако)",
+            "Опционально: Groq whisper-large-v3-turbo через Expressive Cloud (вместо системного распознавания)",
+            settings.whisperVoice
+        ) { KeyboardPrefs.edit(context) { putBoolean("whisper_voice", it) } }
+        val voiceLangChoices = remember(settings.languages) {
+            val enabled = Languages.enabled(settings)
+            val popular = listOf("ru", "en", "uk", "de", "es", "fr", "it", "pt", "tr", "pl", "zh", "ja", "ko")
+                .mapNotNull { id -> Languages.all.firstOrNull { it.id == id } }
+            val combined = (enabled + popular).distinctBy { it.id }
+            listOf("AUTO" to tr("Как на клавиатуре")) + combined.map { it.id to it.spaceLabel }
+        }
+        val currentVoiceLabel = voiceLangChoices.firstOrNull { it.first == settings.voiceLanguage }?.second ?: tr("Как на клавиатуре")
+        ChoiceItem(
+            Icons.Rounded.RecordVoiceOver, "Язык голосового ввода",
+            currentVoiceLabel,
+            voiceLangChoices,
+            settings.voiceLanguage
+        ) { v -> KeyboardPrefs.edit(context) { putString("voice_language", v) } }
     }
     keyDialog?.let { k ->
         val (title, current, hint) = when (k) {
@@ -516,6 +533,12 @@ internal fun TypingPage(settings: KeyboardSettings, part: SettingsPage) {
                     format = { "${it.roundToInt()}" },
                     onCommit = { v -> KeyboardPrefs.edit(context) { putInt("clipboard_size", v.roundToInt()) } }
                 )
+                SliderItem(
+                    icon = Icons.Rounded.PhotoSizeSelectLarge, title = "Масштаб плиток буфера",
+                    value = settings.clipboardScale, range = 0.70f..1.25f,
+                    format = { "${(it * 100).roundToInt()}%" },
+                    onCommit = { v -> KeyboardPrefs.edit(context) { putFloat("clipboard_scale", v) } }
+                )
                 ScreenshotClipItem(settings)
             }
         }
@@ -551,6 +574,7 @@ internal fun TypingPage(settings: KeyboardSettings, part: SettingsPage) {
 /** «Скриншоты в буфер»: переключатель и запрос доступа к фото, без которого новые скриншоты не видны. */
 @Composable
 private fun ScreenshotClipItem(settings: KeyboardSettings) {
+    if (BuildConfig.IS_PLAY_BUILD) return
     val context = LocalContext.current
     val focused = LocalWindowInfo.current.isWindowFocused
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current

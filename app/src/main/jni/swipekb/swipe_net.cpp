@@ -58,7 +58,9 @@ std::vector<float> transpose(const std::vector<float> &m, size_t rows, size_t co
 inline float fastExp(float x) {
     x = x < -87.f ? -87.f : (x > 87.f ? 87.f : x);
     const float t = x * 1.44269504089f;
-    const float n = (t + 12582912.f) - 12582912.f;          // round to nearest integer without a libm call
+    // The add/subtract rounding trick is eliminated by Android's -ffast-math:
+    // n becomes t and the entire residual polynomial collapses to 1.
+    const float n = std::nearbyint(t);
     const float r = (t - n) * 0.69314718056f;
     float p = 1.f / 720.f;
     p = p * r + 1.f / 120.f; p = p * r + 1.f / 24.f; p = p * r + 1.f / 6.f; p = p * r + 0.5f; p = p * r + 1.f; p = p * r + 1.f;

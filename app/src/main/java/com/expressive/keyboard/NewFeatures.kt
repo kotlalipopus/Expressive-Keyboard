@@ -25,34 +25,34 @@ internal fun WhatsNewPage(onNavigate: (SettingsPage) -> Unit) {
     InfoCard(Icons.Rounded.NewReleases, tr("В версии {0}", BuildConfig.VERSION_NAME.substringBefore('-')))
     SettingsSection("В этом обновлении") {
         ActionItem(
-            Icons.Rounded.Palette,
-            "Полноценная студия тем",
-            "Настоящая живая клавиатура в редакторе, слои клавиш, умный генератор палитры из фото, переменные \$var, стекло, орбы, встроенные шрифты (.ttf/.otf), экспорт .zip/.json и синхронизация шрифтов и форм.",
-            onClick = { onNavigate(SettingsPage.THEMES) }
-        )
-        ActionItem(
-            Icons.Rounded.Animation,
-            "Анимации открытия клавиатуры",
-            "7 выразительных стилей появления (Пружинный взлёт, Домино 3D, Ударная волна, Каскад рядов, Шторка, Оригами 3D, Цифровой дождь) с живым превью и быстрой проверкой (по умолчанию выключено).",
-            onClick = { onNavigate(SettingsPage.ANIMATIONS) }
-        )
-        ActionItem(
-            Icons.Rounded.MusicNote,
-            "Свой звук для каждой клавиши",
-            "Назначайте синтезированный звук или свой аудиофайл (.mp3, .ogg, .wav) для пробела, Enter, Backspace, Shift и отдельных букв — как в настройках, так и внутри своей темы.",
-            onClick = { onNavigate(SettingsPage.FEEDBACK) }
-        )
-        ActionItem(
-            Icons.Rounded.Gesture,
-            "Нейросетевой свайп-набор и языки",
-            "Более точный свайп-набор с контекстной языковой моделью, поддержка сингальского ввода, улучшенный Telex, обновлённый русский словарь и исправленное переключение языков.",
-            onClick = { onNavigate(SettingsPage.LANGUAGES) }
-        )
-        ActionItem(
             Icons.Rounded.AutoAwesome,
-            "Обновлённый интерфейс M3 Expressive",
-            "Баннер новых обновлений сверху вкладок, адаптивная векторная иконка в заголовке, улучшенная анимация нижней навигации, кнопки «Отменить» и «Повторить действие» и полная английская локализация редактора.",
-            onClick = { onNavigate(SettingsPage.ABOUT) }
+            "Живой Кумо и мгновенная правка текста",
+            "Интерактивный маскот Кумо с меню по удержанию (выбор Pro-модели и Whisper), кнопка «Кумо: Исправить текст» в панели функций, на верхней кнопке и на удержании пробела и языка.",
+            onClick = { onNavigate(SettingsPage.KEYS) }
+        )
+        ActionItem(
+            Icons.Rounded.GraphicEq,
+            "Облачный Whisper и умная очистка речи",
+            "Точная диктовка Whisper с автостопом по тишине и живой пиксельной волной прямо в верхней строке — убирает оговорки и расставляет знаки препинания.",
+            onClick = { onNavigate(SettingsPage.TYPING) }
+        )
+        ActionItem(
+            Icons.Rounded.Favorite,
+            "Раздел «Поддержать» и облачный бэкап",
+            "Вход через Telegram, несгораемый Pro-баланс с выбором моделей (DeepSeek, Qwen, Gemma, GPT-OSS), облачное сохранение настроек и закрытый канал.",
+            onClick = { onNavigate(SettingsPage.SUPPORTER) }
+        )
+        ActionItem(
+            Icons.Rounded.RoundedCorner,
+            "Скругление отдельных клавиш, монохром и шрифт приложения",
+            "Отдельное скругление для пробела, Backspace, Shift и Enter, минимум скругления от 0 dp, чистая чёрно-белая палитра (#000000) и настройка «Менять шрифт в приложении».",
+            onClick = { onNavigate(SettingsPage.SIZE) }
+        )
+        ActionItem(
+            Icons.Rounded.Bolt,
+            "Живой свайп, возврат с ?123 и ускорение",
+            "Живой предпросмотр одного слова при свайпе, автовозврат к буквам с ?123 по пробелу и отправке после ввода символа, снижение расхода ОЗУ и плавная работа в Telegram и Chrome.",
+            onClick = { onNavigate(SettingsPage.TYPING) }
         )
     }
 }

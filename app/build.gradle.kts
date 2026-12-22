@@ -1,5 +1,6 @@
 import java.util.Properties
 import java.security.KeyStore
+import java.security.MessageDigest
 import java.security.PrivateKey
 import java.security.cert.X509Certificate
 
@@ -9,9 +10,11 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val isPlayBuild = providers.gradleProperty("playStore").orNull?.toBoolean() == true
+
 android {
     namespace = "com.expressive.keyboard"
-    compileSdk = 35
+    compileSdk = 36
     ndkVersion = "28.2.13676358"
     externalNativeBuild {
         ndkBuild {
@@ -22,9 +25,10 @@ android {
     defaultConfig {
         applicationId = "com.expressive.keyboard"
         minSdk = 26
-        targetSdk = 35
-        versionCode = 44
-        versionName = "11.3.2"
+        targetSdk = 36
+        buildConfigField("boolean", "IS_PLAY_BUILD", isPlayBuild.toString())
+        versionCode = 47
+        versionName = "11.3.3"
         vectorDrawables {
             useSupportLibrary = true
         }
@@ -38,6 +42,19 @@ android {
         }
         buildConfigField("String", "KLIPY_API_KEY", "\"${local.getProperty("KLIPY_API_KEY", "").trim()}\"")
         buildConfigField("String", "GIPHY_API_KEY", "\"${local.getProperty("GIPHY_API_KEY", "").trim()}\"")
+
+        // Общий секрет клиента Expressive Cloud из local.properties (не попадает в git, в APK хранится в XOR-маске)
+        val cloudSecretRaw = (local.getProperty("EXPRESSIVE_CLOUD_SECRET")
+            ?: System.getenv("EXPRESSIVE_CLOUD_SECRET")
+            ?: "").trim()
+        val cloudAuthBlob = if (cloudSecretRaw.isEmpty()) "" else {
+            val mask = MessageDigest.getInstance("SHA-256")
+                .digest("expressive.cloud.mask.v1:com.expressive.keyboard".toByteArray(Charsets.UTF_8))
+            cloudSecretRaw.toByteArray(Charsets.UTF_8).mapIndexed { idx, b ->
+                "%02x".format((b.toInt() xor mask[idx % mask.size].toInt()) and 0xFF)
+            }.joinToString("")
+        }
+        buildConfigField("String", "CLOUD_AUTH_BLOB", "\"$cloudAuthBlob\"")
     }
 
     // своя подпись релиза — если в local.properties (он не попадает в git) указан keystore:
@@ -82,6 +99,13 @@ android {
         }
     }
 
+    if (isPlayBuild) {
+        sourceSets {
+            getByName("release").manifest.srcFile("src/play/AndroidManifest.xml")
+            getByName("debug").manifest.srcFile("src/play/AndroidManifest.xml")
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -99,6 +123,7 @@ android {
     }
 
     androidResources {
+        // Text n-grams load on demand. Compress them in the APK.
         noCompress += listOf("onnx", "bin")
     }
 
@@ -118,6 +143,8 @@ android {
     }
 
     packaging {
+        // Один APK для всех ABI. Установщик распакует библиотеки архитектуры устройства.
+        jniLibs.useLegacyPackaging = true
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
             excludes += "/META-INF/*.version"
@@ -236,6 +263,20 @@ run {
     }
 }
 
+// Проверяем конечный APK после упаковки и ротации подписи. Мегабайты десятичные.
+val releaseOutput = layout.buildDirectory.dir("outputs/apk/release")
+tasks.matching { it.name == "assembleRelease" }.configureEach {
+    val directory = releaseOutput
+    doLast {
+        val apks = directory.get().asFile.listFiles { f -> f.extension == "apk" }.orEmpty()
+        check(apks.isNotEmpty()) { "Release APK не найден" }
+        for (apk in apks) {
+            logger.lifecycle("Release APK " + apk.name + " (" + apk.length() + " bytes)")
+            check(apk.length() <= 170_000_000L) { "Размер APK превышает 170 МБ" }
+        }
+    }
+}
+
 composeCompiler {
     // меньше лишних перекомпозиций: лямбды и нестабильные параметры тоже пропускаются, если не изменились
     enableStrongSkippingMode = true
@@ -259,6 +300,7 @@ dependencies {
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3:1.5.0-alpha13")
     implementation("androidx.compose.material:material-icons-extended")
+    implementation("com.google.android.material:material:1.12.0")
 
     // пароли и логины из Google Паролей (и других служб автозаполнения) в строке подсказок, как в Gboard
     implementation("androidx.autofill:autofill:1.1.0")

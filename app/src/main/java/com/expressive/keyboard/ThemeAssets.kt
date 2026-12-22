@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.OpenableColumns
 import android.util.Base64
+import android.util.LruCache
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.text.font.FontFamily
@@ -16,8 +17,6 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.security.MessageDigest
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.ConcurrentLinkedDeque
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlin.math.max
@@ -29,32 +28,12 @@ import kotlin.math.roundToInt
  */
 object ThemeAssets {
     private const val MAX_CACHE = 8
+    private const val MAX_SOUND_CACHE = 32
     private const val MAX_ASSET_BYTES = 16L * 1024 * 1024
 
-    private val imageCache = ConcurrentHashMap<String, ImageBitmap>()
-    private val imageOrder = ConcurrentLinkedDeque<String>()
-    private val fontCache = ConcurrentHashMap<String, FontFamily>()
-    private val fontOrder = ConcurrentLinkedDeque<String>()
-
-    private fun touch(order: ConcurrentLinkedDeque<String>, key: String) {
-        order.remove(key)
-        order.addLast(key)
-    }
-
-    private fun <V : Any> putBounded(
-        cache: ConcurrentHashMap<String, V>,
-        order: ConcurrentLinkedDeque<String>,
-        key: String,
-        value: V
-    ) {
-        order.remove(key)
-        order.addLast(key)
-        cache[key] = value
-        while (cache.size > MAX_CACHE) {
-            val oldest = order.pollFirst() ?: break
-            if (oldest != key) cache.remove(oldest)
-        }
-    }
+    private val imageCache = LruCache<String, ImageBitmap>(MAX_CACHE)
+    private val fontCache = LruCache<String, FontFamily>(MAX_CACHE)
+    private val soundFileCache = LruCache<String, File>(MAX_SOUND_CACHE)
 
     private fun resolveBytes(context: Context, pluginId: String, rawValue: String, limit: Long = MAX_ASSET_BYTES): ByteArray? {
         if (rawValue.isBlank()) return null
@@ -76,10 +55,7 @@ object ThemeAssets {
     ): ImageBitmap? {
         val rawValue = files[assetPath]?.takeIf { it.isNotBlank() } ?: return null
         val key = "$pluginId|$assetPath|${rawValue.hashCode()}"
-        imageCache[key]?.let { cached ->
-            touch(imageOrder, key)
-            return cached
-        }
+        imageCache.get(key)?.let { return it }
         return runCatching {
             val bytes = resolveBytes(context, pluginId, rawValue, MAX_ASSET_BYTES) ?: return null
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -100,7 +76,7 @@ object ThemeAssets {
             val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return null
             val finalBmp = scaleDownIfNeeded(decoded, limit)
             val img = finalBmp.asImageBitmap()
-            putBounded(imageCache, imageOrder, key, img)
+            imageCache.put(key, img)
             img
         }.getOrNull()
     }
@@ -114,10 +90,7 @@ object ThemeAssets {
     ): FontFamily? {
         val rawValue = files[assetPath]?.takeIf { it.isNotBlank() } ?: return null
         val key = "$pluginId|$assetPath|${rawValue.hashCode()}"
-        fontCache[key]?.let { cached ->
-            touch(fontOrder, key)
-            return cached
-        }
+        fontCache.get(key)?.let { return it }
         return runCatching {
             val bytes = resolveBytes(context, pluginId, rawValue, MAX_ASSET_BYTES) ?: return null
             val hash = sha256Short(bytes)
@@ -133,12 +106,22 @@ object ThemeAssets {
             }
             val tf = AndroidTypeface.createFromFile(fontFile)
             val family = FontFamily(tf)
-            putBounded(fontCache, fontOrder, key, family)
+            fontCache.put(key, family)
             family
         }.getOrNull()
     }
 
-    /** Извлекает встроенный аудиофайл темы в cacheDir для загрузки в SoundPool. */
+    /** Быстрый доступ к уже декодированному аудиофайлу темы без I/O на главном потоке. */
+    fun cachedSoundFile(
+        pluginId: String,
+        files: Map<String, String>,
+        assetPath: String
+    ): File? {
+        val rawValue = files[assetPath]?.takeIf { it.isNotBlank() } ?: return null
+        return soundFileCache.get("$pluginId|$assetPath|${rawValue.hashCode()}")
+    }
+
+    /** Извлекает встроенный аудиофайл темы в cacheDir для загрузки в SoundPool (с LRU-кэшем в памяти). */
     fun decodeSoundFile(
         context: Context,
         pluginId: String,
@@ -146,6 +129,11 @@ object ThemeAssets {
         assetPath: String
     ): File? {
         val rawValue = files[assetPath]?.takeIf { it.isNotBlank() } ?: return null
+        val key = "$pluginId|$assetPath|${rawValue.hashCode()}"
+        soundFileCache.get(key)?.let { cached ->
+            if (cached.isFile) return cached
+            soundFileCache.remove(key)
+        }
         return runCatching {
             val bytes = resolveBytes(context, pluginId, rawValue, 2 * 1024 * 1024) ?: return null
             if (bytes.isEmpty()) return null
@@ -161,6 +149,7 @@ object ThemeAssets {
                     tmp.delete()
                 }
             }
+            soundFileCache.put(key, file)
             file
         }.getOrNull()
     }
@@ -313,12 +302,11 @@ object ThemeAssets {
         outFile
     }
 
-    /** Очищает кэш изображений и шрифтов тем в памяти. */
+    /** Очищает кэш изображений, шрифтов и звуков тем в памяти. */
     fun clearCache() {
-        imageCache.clear()
-        imageOrder.clear()
-        fontCache.clear()
-        fontOrder.clear()
+        imageCache.evictAll()
+        fontCache.evictAll()
+        soundFileCache.evictAll()
     }
 
     private fun scaleDownIfNeeded(bmp: Bitmap, maxSide: Int): Bitmap {

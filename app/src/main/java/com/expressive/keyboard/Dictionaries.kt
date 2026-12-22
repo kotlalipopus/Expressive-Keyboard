@@ -128,13 +128,8 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
-import java.net.URLEncoder
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -314,6 +309,266 @@ class RareWords private constructor(
         }.filter { !looksLikeNoise(it.first) }.take(limit)
     }
 
+    /** До [limit] самых частых чистых редких слов (без шума) — для префиксного дерева свайпа. */
+    internal fun topCleanWords(limit: Int): List<Pair<String, Int>> {
+        if (size == 0 || limit <= 0) return emptyList()
+        val letters = CharArray(codes.size + 1)
+        for ((c, i) in codes) letters[i] = c
+        val out = ArrayList<Pair<String, Int>>(min(size, limit))
+        val buf = CharArray(64)
+        for (i in 0 until size) {
+            val r = ranks[i]
+            if (r >= limit) continue
+            val s = starts[i]
+            val len = starts[i + 1] - s
+            if (len < 2 || len > buf.size) continue
+            for (k in 0 until len) buf[k] = letters[data[s + k].toInt() and 0xFF]
+            val w = String(buf, 0, len)
+            if (!looksLikeNoise(w)) out.add(w to (firstRank + r))
+        }
+        return out
+    }
+
+    // Group packed entries by first and last letter. The index holds only
+    // integer offsets, never a second copy of the dictionary or a second trie.
+    internal inner class Edges(main: List<String>) {
+        private val latinMode = main.take(200).count { w -> w.isNotEmpty() && w[0] in 'a'..'z' } >
+            main.take(200).count { w -> w.isNotEmpty() && (w[0] in 'а'..'я' || w[0] == 'ё') }
+        private val alphaSize = if (latinMode) 27 else 33
+        // Count letter triples including the word ending. A spelling
+        // with ordinary triples is too plausible to change to a rare form.
+        private val triples = ByteArray(alphaSize * alphaSize * alphaSize)
+
+        internal fun support(word: String, train: Boolean = false): Int {
+            var code = 0
+            var lowest = 3
+            val endSym = alphaSize - 1
+            for (i in 0..word.length) {
+                val c = if (i == word.length) endSym else {
+                    val ch = word[i]
+                    if (latinMode) {
+                        if (ch in 'a'..'z') ch - 'a' else return 2
+                    } else {
+                        when (ch) {
+                            'ё' -> 'е' - 'а'
+                            in 'а'..'я' -> ch - 'а'
+                            else -> return 2
+                        }
+                    }
+                }
+                code = (code % (alphaSize * alphaSize)) * alphaSize + c
+                if (i < 2) continue
+                val count = triples[code].toInt()
+                if (train && count < 3) triples[code]++
+                if (count < lowest) lowest = count
+            }
+            return lowest
+        }
+
+        private val width = codes.size + 1
+        val alphabet = CharArray(width).also { out -> for ((c, i) in codes) out[i] = c }
+        private val offsets = IntArray(width * width + 1)
+        private val words = IntArray(size)
+
+        init {
+            for (word in main) support(word, train = true)
+            for (i in 0 until size) offsets[group(i) + 1]++
+            for (i in 1 until offsets.size) offsets[i] += offsets[i - 1]
+            val cursor = offsets.copyOf()
+            for (i in 0 until size) words[cursor[group(i)]++] = i
+        }
+
+        private fun group(i: Int): Int {
+            val a = starts[i]
+            val b = starts[i + 1]
+            if (a == b) return 0
+            return code(a) * width + code(b - 1)
+        }
+
+        fun code(pos: Int): Int = data[pos].toInt() and 255
+        private fun letter(pos: Int) = alphabet[code(pos)]
+        private fun codeOf(c: Char) = codes[c] ?: 0
+        fun start(first: Int, last: Int) = offsets[first * width + last]
+        fun end(first: Int, last: Int) = offsets[first * width + last + 1]
+        fun from(index: Int) = starts[words[index]]
+        fun until(index: Int) = starts[words[index] + 1]
+        fun rank(index: Int) = firstRank + ranks[words[index]]
+        fun uniqueEdit(
+            typed: String, frequent: String?, neighbor: (Int, Char) -> Boolean
+        ): String? {
+            val n = typed.length
+            if (n !in 6..20) return null
+            val first = codeOf(typed.first())
+            val last = codeOf(typed.last())
+            val seen = support(typed)
+            if (first == 0 || last == 0 || seen > 1) return null
+            // A substitution at the centre of a key needs stronger evidence
+            // than a swap. Check ambiguity across both dictionary tiers.
+            val allowSub = n >= 7 && seen == 0
+            val allowExtra = n >= 8 && seen == 0
+            var main: String? = null
+            if (allowSub && frequent != null && frequent.length == n) {
+                val j = typed.indices.firstOrNull { typed[it] != frequent[it] } ?: return null
+                if (j in 1 until n - 1 && typed.regionMatches(j + 1, frequent, j + 1, n - j - 1) &&
+                    neighbor(j, frequent[j])) main = frequent
+            }
+            var found = -1
+            for (i in start(first, last) until end(first, last)) {
+                val at = from(i)
+                val size = until(i) - at
+                if (size != n && size != n + 1 && (!allowExtra || size != n - 1)) continue
+                var j = 1
+                val limit = min(n, size)
+                while (j < limit && typed[j] == letter(at + j)) j++
+                if (j == n && size == n) continue
+                if (size == n) {
+                    if (j + 1 >= n) continue
+                    if (typed[j] == letter(at + j + 1) && typed[j + 1] == letter(at + j)) {
+                        j += 2
+                    } else {
+                        if (!allowSub) continue
+                        val mismatch = j++
+                        while (j < n && typed[j] == letter(at + j)) j++
+                        if (j != n || !neighbor(mismatch, letter(at + mismatch))) continue
+                        if (frequent != null) return null
+                    }
+                    while (j < n && typed[j] == letter(at + j)) j++
+                    if (j != n) continue
+                } else if (size == n + 1) {
+                    while (j < n && typed[j] == letter(at + j + 1)) j++
+                    if (j != n) continue
+                } else {
+                    // size == n - 1: единственная лишняя внутренняя буква (при невозможном триграме seen == 0)
+                    if (j !in 1 until n - 1) continue
+                    var k = j + 1
+                    while (k < n && typed[k] == letter(at + k - 1)) k++
+                    if (k != n) continue
+                    if (frequent != null) return null
+                }
+                if (found >= 0 || main != null) return null
+                found = i
+            }
+            if (found < 0) return main?.takeIf { support(it) >= 3 }
+            val winner = word(found)
+            if (winner.length > n && (n < 7 || winner.endsWith("ться") && typed.endsWith("тся"))) return null
+            return winner.takeIf { support(it) >= 3 }
+        }
+
+        /** Есть ли в редком словаре слово на расстоянии 1 соседней клавиши (защита от ложных 2-edit / фонетических правок). */
+        fun hasAdjacentNeighbor(typed: String, isAdjacent: (Char, Char) -> Boolean): Boolean {
+            val n = typed.length
+            if (n < 5) return false
+            val first = codeOf(typed.first())
+            val last = codeOf(typed.last())
+            if (first == 0 || last == 0) return false
+            for (i in start(first, last) until end(first, last)) {
+                val at = from(i)
+                if (until(i) - at != n) continue
+                var mismatch = -1
+                var j = 1
+                while (j < n - 1) {
+                    if (typed[j] != letter(at + j)) {
+                        if (mismatch >= 0) { mismatch = -2; break }
+                        mismatch = j
+                    }
+                    j++
+                }
+                if (mismatch >= 1 && isAdjacent(typed[mismatch], letter(at + mismatch))) return true
+            }
+            return false
+        }
+
+        /**
+         * Поиск единственной строгой орфографической правки удвоенной буквы в редком словаре (len 7..22).
+         * Фонетические замены редкое→редкое не делаем, чтобы не ломать редкие имена и формы.
+         */
+        fun uniqueSpellingEdit(
+            typed: String,
+            maxRareRank: Int
+        ): String? {
+            val n = typed.length
+            if (n !in 7..22) return null
+            val first = codeOf(typed.first())
+            val last = codeOf(typed.last())
+            if (first == 0 || last == 0) return null
+            var found = -1
+            for (i in start(first, last) until end(first, last)) {
+                if (ranks[words[i]] >= maxRareRank) continue
+                val at = from(i)
+                val sz = until(i) - at
+                val diff = sz - n
+                if (diff != 1 && diff != -1) continue
+                var j = 1
+                val minLen = min(n, sz)
+                while (j < minLen && typed[j] == letter(at + j)) j++
+                var ok = false
+                if (diff == 1) {
+                    val insCh = letter(at + j)
+                    val isDouble = (j > 0 && letter(at + j - 1) == insCh) || (j + 1 < sz && letter(at + j + 1) == insCh)
+                    if (isDouble) {
+                        var k = j
+                        while (k < n && typed[k] == letter(at + k + 1)) k++
+                        if (k == n) ok = true
+                    }
+                } else {
+                    val delCh = typed[j]
+                    val isSpellingDouble = if (latinMode) delCh in "clmnprsfbgd" else delCh in "нслмпкфрбгжз"
+                    val isDouble = n >= 8 && isSpellingDouble && j in 1..(n - 3) && typed[j] == typed[j + 1]
+                    if (isDouble) {
+                        var k = j + 1
+                        while (k < n && typed[k] == letter(at + k - 1)) k++
+                        if (k == n) ok = true
+                    }
+                }
+                if (!ok) continue
+                if (found >= 0) return null
+                found = i
+            }
+            if (found < 0) return null
+            val winner = word(found)
+            if (!latinMode && (winner.endsWith("ться") || winner.endsWith("тся") ||
+                    (winner.endsWith("нно") && typed.endsWith("но")) ||
+                    (winner.endsWith("нна") && typed.endsWith("на")) ||
+                    (winner.endsWith("нны") && typed.endsWith("ны")))) return null
+            return winner.takeIf { !looksLikeNoise(it) && support(it) >= 3 }
+        }
+
+        fun word(index: Int): String {
+            val a = from(index)
+            return String(CharArray(until(index) - a) { letter(a + it) })
+        }
+    }
+
+    // Built on the dictionary loader. A space press never waits for indexing.
+    @Volatile internal var edges: Edges? = null
+        private set
+    internal fun prepareEdges(main: List<String>) {
+        if (edges == null) edges = Edges(main)
+    }
+
+    /** Единственная внутренняя перестановка двух соседних букв (сохраняя первую букву), дающая редкое слово. */
+    internal fun uniqueSwap(typed: String, maxRareRank: Int = 140_000): String? {
+        val n = typed.length
+        if (n !in 7..22) return null
+        val edgeIdx = edges
+        if (edgeIdx != null && edgeIdx.support(typed) > 1) return null
+        val chars = typed.toCharArray()
+        var found: String? = null
+        // i >= 1: никогда не меняем первую букву (защита от «нагаром»→«ангаром», «астанинского»→«сатанинского»)
+        for (i in 1 until n - 1) {
+            if (chars[i] == chars[i + 1]) continue
+            val t = chars[i]; chars[i] = chars[i + 1]; chars[i + 1] = t
+            val candidate = String(chars)
+            chars[i + 1] = chars[i]; chars[i] = t
+            val r = rankOf(candidate)
+            if (r >= 0 && r - firstRank < maxRareRank && !looksLikeNoise(candidate)) {
+                if (found != null && found != candidate) return null
+                found = candidate
+            }
+        }
+        return found?.takeIf { edgeIdx == null || edgeIdx.support(it) >= 3 }
+    }
+
     /** Место слова в частотном списке языка или -1. */
     fun rankOf(w: String): Int {
         var lo = 0
@@ -332,67 +587,73 @@ class RareWords private constructor(
 }
 
 /**
- * Пары слов из Google Books Ngrams (dict/<code>_bi.txt): что идёт за предыдущим словом и насколько вероятно.
- * Хранится массивами, а не картой строк: 200 000 пар занимают единицы мегабайт памяти.
- * Строка файла: «слово следующее/вес следующее/вес …», вес = round(-2·ln P), варианты по убыванию вероятности.
+ * Встроенные пары и тройки отсортированы по контексту в UTF-8. Ищем строку прямо
+ * в отображённом файле APK. Разбираем только её, не создавая словарь из сотен
+ * тысяч строк во время запуска клавиатуры. Порядок файлов проверяет BigramModelTest.
  */
-class BigramModel(lines: List<String>) {
-    private val vocab: Array<String>
-    private val starts: IntArray
-    private val prevs: IntArray
-    private val nexts: IntArray
-    private val weights: ByteArray
-
-    init {
-        val all = java.util.TreeSet<String>()
-        val rows = lines.mapNotNull { l -> l.split(' ').takeIf { it.size >= 2 } }
-        for (r in rows) {
-            all += r[0]
-            for (i in 1 until r.size) all += r[i].substringBefore('/')
+class BigramModel(private val data: java.nio.ByteBuffer, private val triples: Boolean = false) {
+    internal class Row(val words: List<String>, private val weights: ByteArray) {
+        fun cost(w: String): Float {
+            val index = words.indexOf(w)
+            return if (index < 0) -1f else weights[index] / 2f
         }
-        vocab = all.toTypedArray()
-        val sorted = rows.sortedBy { it[0] }
-        val total = sorted.sumOf { it.size - 1 }
-        prevs = IntArray(sorted.size)
-        starts = IntArray(sorted.size + 1)
-        nexts = IntArray(total)
-        weights = ByteArray(total)
-        var k = 0
-        sorted.forEachIndexed { n, r ->
-            prevs[n] = java.util.Arrays.binarySearch(vocab, r[0])
-            starts[n] = k
-            for (i in 1 until r.size) {
-                val cut = r[i].lastIndexOf('/')
-                nexts[k] = java.util.Arrays.binarySearch(vocab, r[i].substring(0, cut))
-                weights[k] = (r[i].substring(cut + 1).toIntOrNull() ?: 40).toByte()
-                k++
-            }
-        }
-        starts[sorted.size] = k
     }
 
-    private fun row(prev: String): Int {
-        val id = java.util.Arrays.binarySearch(vocab, prev)
-        return if (id < 0) -1 else java.util.Arrays.binarySearch(prevs, id)
+    // При ранжировании десятков вариантов запрашивается всё время одна строка.
+    // Кэшируем только строки из модели, без неизвестных слов пользователя.
+    private val cache = object : LinkedHashMap<String, Row>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Row>?) = size > 96
+    }
+
+    internal fun row(prev: String): Row? {
+        synchronized(cache) { cache[prev] }?.let { return it }
+        if (prev.isEmpty() || ' ' in prev || triples != ('|' in prev)) return null
+        val key = ((if (triples) prev.replace('|', ' ') else prev) + " ").toByteArray()
+        var lo = 0
+        var hi = data.limit()
+        // Границы всегда указывают на начало строки либо конец файла.
+        while (lo < hi) {
+            var start = (lo + hi) ushr 1
+            while (start > lo && data.get(start - 1) != LF) start--
+            var i = 0
+            while (i < key.size && start + i < hi && data.get(start + i) == key[i]) i++
+            if (i < key.size && start + i < hi &&
+                (data.get(start + i).toInt() and 255) > (key[i].toInt() and 255)
+            ) {
+                hi = start
+                continue
+            }
+            var end = start + i
+            while (end < hi && data.get(end) != LF) end++
+            if (i == key.size) {
+                val bytes = ByteArray(end - start - i)
+                data.duplicate().apply { position(start + i) }.get(bytes)
+                val entries = bytes.toString(Charsets.UTF_8).trimEnd().split(' ')
+                val words = ArrayList<String>(entries.size)
+                val weights = ByteArray(entries.size)
+                for ((j, entry) in entries.withIndex()) {
+                    val slash = entry.lastIndexOf('/')
+                    if (slash < 1) return null
+                    words.add(entry.substring(0, slash))
+                    weights[j] = (entry.substring(slash + 1).toIntOrNull() ?: 40).toByte()
+                }
+                val result = Row(words, weights)
+                synchronized(cache) { cache[prev] = result }
+                return result
+            }
+            lo = end + 1
+        }
+        return null
     }
 
     /** -ln P(w | prev) или отрицательное, если такой пары в модели нет. */
-    fun cost(prev: String, w: String): Float {
-        val r = row(prev)
-        if (r < 0) return -1f
-        val id = java.util.Arrays.binarySearch(vocab, w)
-        if (id < 0) return -1f
-        for (i in starts[r] until starts[r + 1]) if (nexts[i] == id) return weights[i] / 2f
-        return -1f
-    }
+    fun cost(prev: String, w: String): Float = row(prev)?.cost(w) ?: -1f
 
-    fun known(prev: String): Boolean = row(prev) >= 0
+    fun known(prev: String): Boolean = row(prev) != null
+    fun next(prev: String): List<String> = row(prev)?.words.orEmpty()
 
-    /** Следующие слова по убыванию вероятности. */
-    fun next(prev: String): List<String> {
-        val r = row(prev)
-        if (r < 0) return emptyList()
-        return (starts[r] until starts[r + 1]).map { vocab[nexts[it]] }
+    private companion object {
+        const val LF: Byte = 10
     }
 }
 
@@ -438,11 +699,11 @@ internal fun foldWord(s: String): String {
 }
 
 /** Проверяет, подходит ли [candidate] под [typed]: явно введённая диакритика должна совпасть точно, обычная буква — с любой диакритикой. */
-internal fun matchesTypedPrefix(candidate: String, typed: String): Boolean {
-    if (candidate.length < typed.length) return false
+internal fun matchesTypedPrefix(candidate: String, typed: String, offset: Int = 0): Boolean {
+    if (candidate.length - offset < typed.length) return false
     for (i in typed.indices) {
         val tc = typed[i]
-        val cc = candidate[i]
+        val cc = candidate[offset + i]
         if (tc == cc) continue
         if (foldChar(tc) != tc) return false
         if (foldChar(cc) != tc) return false
@@ -493,26 +754,48 @@ class LangDict(words: List<String>, rare: RareWords? = null, typos: Map<String, 
     /** Индексы слов с диакритикой, которые сворачиваются в [plain] (по убыванию частоты). */
     fun diacriticMatches(plain: String): IntArray = foldedVariants[plain] ?: EMPTY_INT_ARRAY
 
-    /** Слова с диакритикой, чья свёрнутая форма начинается с [typed] (включая той же длины: sa→să, stii→știi). */
-    fun foldedCompletions(typed: String, limit: Int): List<Pair<String, Int>> {
-        if (foldedKeys.isEmpty() || typed.isEmpty()) return emptyList()
-        val plain = foldWord(typed)
+    // В кэш попадают только индексы слов из этого словаря. Контекст, регистр и личные
+    // частоты применяются заново при каждом запросе, в том числе после обучения.
+    private data class Prefix(val typed: String, val folded: Boolean, val limit: Int)
+    private val frequent = object : LinkedHashMap<Prefix, IntArray>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Prefix, IntArray>?) = size > 192
+    }
+
+    /** Первые [limit] мест по частоте. Возвращаемый массив может быть общим, менять его нельзя. */
+    internal fun completionRanks(typed: String, limit: Int, folded: Boolean = false): IntArray {
+        val keys = if (folded) foldedKeys else sorted
+        if (keys.isEmpty() || typed.isEmpty() || limit <= 0) return EMPTY_INT_ARRAY
+        val key = if (typed.length <= 2 && limit <= 128) Prefix(typed, folded, limit) else null
+        if (key != null) synchronized(frequent) { frequent[key] }?.let { return it }
+        val prefix = if (folded) foldWord(typed) else typed
         var lo = 0
-        var hi = foldedKeys.size
+        var hi = keys.size
         while (lo < hi) {
             val mid = (lo + hi) ushr 1
-            if (foldedKeys[mid] < plain) lo = mid + 1 else hi = mid
+            if (keys[mid] < prefix) lo = mid + 1 else hi = mid
         }
-        val top = ArrayList<Pair<String, Int>>()
+        if (lo == keys.size || !keys[lo].startsWith(prefix)) return EMPTY_INT_ARRAY
+        // Тысячи слов на одну букву. Храним только лучшие места, без Pair на каждое
+        // совпадение и без полной сортировки. Вставки сдвигают короткий участок массива.
+        val top = IntArray(min(limit, keys.size - lo))
+        var count = 0
         var i = lo
-        while (i < foldedKeys.size && foldedKeys[i].startsWith(plain)) {
-            val idx = foldedIdx[i]
-            val w = words[idx]
-            if (w != typed && matchesTypedPrefix(w, typed)) top += w to idx
-            i++
+        while (i < keys.size && keys[i].startsWith(prefix)) {
+            val index = i++
+            val r = if (folded) foldedIdx[index] else rank.getValue(keys[index])
+            if (count == top.size && r >= top.last()) continue
+            if (words[r] == typed || (folded && !matchesTypedPrefix(words[r], typed))) continue
+            var pos = min(count, top.lastIndex)
+            while (pos > 0 && top[pos - 1] > r) {
+                top[pos] = top[pos - 1]
+                pos--
+            }
+            top[pos] = r
+            if (count < top.size) count++
         }
-        top.sortBy { it.second }
-        return if (top.size > limit) top.subList(0, limit) else top
+        val result = if (count == top.size) top else top.copyOf(count)
+        if (key != null && count > 0) synchronized(frequent) { frequent[key] = result }
+        return result
     }
     /**
      * Индекс опечаток SymSpell («симметричное удаление»): для 40 000 самых частых слов — хэши самого слова и
@@ -556,6 +839,38 @@ class LangDict(words: List<String>, rare: RareWords? = null, typos: Map<String, 
         for (a in 0 until n) lookup(hashSkipping(lower, a, -1), out)
     }
 
+    /** Хэши слов со свёрнутыми подряд идущими повторами («классный» → «класный», «accommodate» → «acomodate»). */
+    private val collapsed: LongArray = run {
+        val n = min(this.words.size, SYMSPELL_WORDS)
+        var count = 0
+        for (i in 0 until n) if (hasAdjacentRepeat(this.words[i])) count++
+        val out = LongArray(count)
+        var k = 0
+        for (i in 0 until n) {
+            val w = this.words[i]
+            if (hasAdjacentRepeat(w)) out[k++] = pack(hashCollapsed(w), i)
+        }
+        out.sort()
+        out
+    }
+
+    /** Поиск слов словаря, совпадающих с [s] после схлопывания всех удвоенных букв. */
+    fun lookupCollapsed(s: String, out: MutableSet<Int>) {
+        if (s.length < 3 || collapsed.isEmpty()) return
+        val hash = hashCollapsed(s)
+        val key = hash.toLong() shl 32
+        var lo = 0
+        var hi = collapsed.size
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (collapsed[mid] < key) lo = mid + 1 else hi = mid
+        }
+        while (lo < collapsed.size && (collapsed[lo] ushr 32).toInt() == hash) {
+            out += (collapsed[lo] and 0xFFFFFFFFL).toInt()
+            lo++
+        }
+    }
+
     private fun lookup(hash: Int, out: MutableSet<Int>) {
         val key = hash.toLong() shl 32
         var lo = 0
@@ -577,10 +892,28 @@ class LangDict(words: List<String>, rare: RareWords? = null, typos: Map<String, 
 
     companion object {
         private val EMPTY_INT_ARRAY = IntArray(0)
-        private const val SYMSPELL_WORDS = 40_000
-        private const val SYMSPELL_MAX_LEN = 20
+        private const val SYMSPELL_WORDS = 65_000
+        private const val SYMSPELL_MAX_LEN = 22
 
         private fun pack(hash: Int, index: Int): Long = (hash.toLong() shl 32) or index.toLong()
+
+        private fun hasAdjacentRepeat(s: String): Boolean {
+            for (i in 1 until s.length) if (s[i] == s[i - 1]) return true
+            return false
+        }
+
+        private fun hashCollapsed(s: String): Int {
+            var h = 0
+            var prev = '\u0000'
+            for (i in s.indices) {
+                val c = s[i]
+                if (c != prev) {
+                    h = 31 * h + c.code
+                    prev = c
+                }
+            }
+            return h
+        }
 
         /** String.hashCode() строки без символов a и b — без создания самой строки. */
         private fun hashSkipping(s: String, a: Int, b: Int): Int {
@@ -593,11 +926,6 @@ class LangDict(words: List<String>, rare: RareWords? = null, typos: Map<String, 
 
 object Dictionaries {
     private const val DIR = "dicts"
-    private const val BASE = "https://raw.githubusercontent.com/hermitdave/FrequencyWords/master/content/2018"
-    private const val LIMIT = 50_000
-    /** Сколько редких слов (кроме 50 000 частых) оставляем у скачанного словаря. */
-    private const val MORE_LIMIT = 600_000
-    /** Версия набора редких слов: у словарей, скачанных по старой схеме, она другая — их докачают. */
     private const val MORE_VERSION = "v3"
 
     /** code → "загрузка…" / текст ошибки; готовые словари определяются по файлу. */
@@ -616,7 +944,7 @@ object Dictionaries {
 
     fun file(context: Context, code: String) = File(File(context.applicationContext.filesDir, DIR), "$code.txt")
 
-    fun isInstalled(context: Context, code: String) = bundled(context, code) || file(context, code).let { it.exists() && it.length() > 0 }
+    fun isInstalled(context: Context, code: String) = bundled(context, code) || TypingPacks.installed(context, code) || file(context, code).let { it.exists() && it.length() > 0 }
 
     fun read(context: Context, code: String): List<String>? = runCatching {
         val f = file(context, code)
@@ -663,21 +991,24 @@ object Dictionaries {
         return rare
     }
 
-    fun readBigrams(context: Context, code: String): BigramModel? = runCatching {
-        if (!bundled(context, code + "_bi")) null
-        else BigramModel(context.assets.open("dict/${code}_bi.txt").bufferedReader().use { it.readLines() })
+    private fun model(context: Context, code: String, triples: Boolean): BigramModel? = runCatching {
+        if (!bundled(context, code)) return null
+        val path = "dict/$code.txt"
+        val data = try {
+            context.assets.openFd(path).use { fd ->
+                java.io.FileInputStream(fd.fileDescriptor).use { stream ->
+                    stream.channel.map(java.nio.channels.FileChannel.MapMode.READ_ONLY, fd.startOffset, fd.length)
+                }
+            }
+        } catch (_: java.io.IOException) {
+            // Отдельные сборщики сжимают txt независимо от noCompress.
+            context.assets.open(path).use { java.nio.ByteBuffer.wrap(it.readBytes()) }
+        }
+        BigramModel(data, triples)
     }.getOrNull()
 
-    /** Тройки: строки «слово слово следующее/вес …» → модель с контекстом «слово|слово». */
-    fun readTrigrams(context: Context, code: String): BigramModel? = runCatching {
-        if (!bundled(context, code + "_tri")) null
-        else BigramModel(context.assets.open("dict/${code}_tri.txt").bufferedReader().use { r ->
-            r.readLines().mapNotNull { l ->
-                val a = l.indexOf(' ')
-                if (a <= 0) null else l.substring(0, a) + "|" + l.substring(a + 1)
-            }
-        })
-    }.getOrNull()
+    fun readBigrams(context: Context, code: String) = model(context, "${code}_bi", triples = false)
+    fun readTrigrams(context: Context, code: String) = model(context, "${code}_tri", triples = true)
 
     fun readNames(context: Context, code: String): Set<String> = runCatching {
         if (!bundled(context, code + "_names")) emptySet()
@@ -692,91 +1023,29 @@ object Dictionaries {
         }
     }.getOrDefault(emptyMap())
 
-    private val WORD = Regex("^\\p{L}[\\p{L}\\p{M}'\\-]*$")
-
-    /** Скачивает частотный список (OpenSubtitles, FrequencyWords) и оставляет 50 000 настоящих слов. */
+    /** Fetch a verified package on the IO dispatcher. */
     suspend fun download(context: Context, code: String): Result<Int> = withContext(Dispatchers.IO) {
         val app = context.applicationContext
         status = status + (code to "загрузка…")
-        var moreLines: List<String> = emptyList()
-        val r = runCatching {
-            var lastError: Throwable? = null
-            for (suffix in listOf("full", "50k")) {
-                val res = runCatching {
-                    val conn = (URL("$BASE/$code/${code}_$suffix.txt").openConnection() as HttpURLConnection).apply {
-                        connectTimeout = 10_000
-                        readTimeout = 20_000
-                    }
-                    try {
-                        if (conn.responseCode != 200) throw IllegalStateException("сервер ответил ${conn.responseCode}")
-                        val out = LinkedHashSet<String>()
-                        val seen = HashSet<String>()
-                        val more = ArrayList<String>()
-                        conn.inputStream.bufferedReader().useLines { lines ->
-                            for (line in lines) {
-                                if (out.size >= LIMIT && more.size >= MORE_LIMIT) break
-                                val parts = line.trim().split(' ')
-                                val w = normalizeWord(code, parts[0].lowercase())
-                                if (w.isEmpty() || !WORD.matches(w) || w.endsWith("'") || w.endsWith("-") || !seen.add(w)) continue
-                                if (out.size < LIMIT) out += w
-                                else {
-                                    // редкие слова — в отдельный файл: «слово место», место считается после частых; опечатки
-                                    // из субтитров встречаются один раз, поэтому слова с одним упоминанием не берём
-                                    val count = parts.getOrNull(1)?.toIntOrNull() ?: 2
-                                    if (count < 3) break
-                                    more += w + " " + more.size.toString(36)
-                                }
-                            }
-                        }
-                        require(out.size >= 500) { "слишком маленький словарь" }
-                        moreLines = more
-                        out
-                    } finally {
-                        conn.disconnect()
-                    }
-                }
-                val words = res.getOrElse { lastError = it; null } ?: continue
-                val f = file(app, code)
-                f.parentFile?.mkdirs()
-                val tmp = File(f.parentFile, "$code.tmp")
-                tmp.writeText(words.joinToString("\n"))
-                // при обновлении словаря старый файл мешает переименованию на части файловых систем
-                if (!tmp.renameTo(f)) {
-                    f.delete()
-                    if (!tmp.renameTo(f)) throw IllegalStateException("не удалось сохранить словарь")
-                }
-                val mf = moreFile(app, code)
-                if (moreLines.isNotEmpty()) {
-                    val mtmp = File(mf.parentFile, "${code}_more.tmp")
-                    mtmp.writeText(moreLines.joinToString("\n"))
-                    if (!mtmp.renameTo(mf)) {
-                        mf.delete()
-                        mtmp.renameTo(mf)
-                    }
-                } else mf.delete()
-                runCatching { moreMarker(app, code).writeText("ok") }
-                return@runCatching words.size + moreLines.size
-            }
-            throw lastError ?: IllegalStateException("словарь не найден")
-        }
+        val r = runCatching { TypingPacks.install(app, code) }
         status = if (r.isSuccess) status - code else status + (code to (r.exceptionOrNull()?.message ?: "ошибка"))
         withContext(Dispatchers.Main) { version++ }
-        WordPredictorEngine.invalidate(code)
+        if (r.isSuccess) WordPredictorEngine.invalidate(code) else tried.remove(code)
         r
     }
 
     /** Один раз за запуск: если словаря языка нет — скачать в фоне. */
     fun ensureAsync(context: Context, lang: KeyboardLanguage) {
         val code = lang.dict ?: return
-        if (!tried.add(code)) return
-        // словарь, скачанный раньше (50 000 слов без редких форм), обновляем до большого — один раз
-        val old = !bundled(context, code) && file(context, code).let { it.exists() && it.length() > 0 } && !moreMarker(context, code).exists()
-        if (isInstalled(context, code) && !old) return
-        if (!KeyboardPrefs.current(context).dictAutoDownload) return
+        val prefs = KeyboardPrefs.current(context)
+        if (!prefs.dictAutoDownload || prefs.incognito || code !in TypingPacks.available ||
+            bundled(context, code) || TypingPacks.fresh(context, code) || !tried.add(code)) return
         CoroutineScope(Dispatchers.IO + BackgroundErrors).launch { download(context, code) }
     }
 
     fun delete(context: Context, code: String) {
+        tried.add(code)
+        TypingPacks.delete(context, code)
         file(context, code).delete()
         moreFile(context, code).delete()
         moreMarker(context, code).delete()
@@ -799,14 +1068,12 @@ object SystemSpell {
     private const val ATTRS = SuggestionsInfo.RESULT_ATTR_IN_THE_DICTIONARY or
         SuggestionsInfo.RESULT_ATTR_LOOKS_LIKE_TYPO or SuggestionsInfo.RESULT_ATTR_HAS_RECOMMENDED_SUGGESTIONS
 
-    private class Pending(val latch: CountDownLatch, val at: Long)
-
     private val handler: Handler by lazy { Handler(HandlerThread("system-spell").also { it.start() }.looper) }
     private val main: Handler by lazy { Handler(android.os.Looper.getMainLooper()) }
     private val cache = object : LinkedHashMap<String, Result>(256, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Result>?) = size > 500
     }
-    private val pending = ConcurrentHashMap<String, Pending>()
+    private val pending = ConcurrentHashMap<String, Long>()
 
     // только в потоке handler
     private var session: SpellCheckerSession? = null
@@ -837,12 +1104,17 @@ object SystemSpell {
         if (synchronized(cache) { cache.containsKey(k) }) return
         val now = SystemClock.uptimeMillis()
         val p = pending[k]
-        if (p != null && now - p.at < 1500L) return
-        pending[k] = Pending(CountDownLatch(1), now)
+        if (p != null && now - p < 1500L) return
+        pending[k] = now
         val app = context.applicationContext
         lateinit var task: Runnable
         task = Runnable {
-            synchronized(debounceToken) { if (queued?.second === task) queued = null }
+            if (debounceMs > 0L) synchronized(debounceToken) {
+                // flush мог уже поставить тот же Runnable в начало очереди,
+                // пока обработчик доставал его по таймеру.
+                if (queued?.second !== task) return@Runnable
+                queued = null
+            }
             runCatching { send(app, lang.locale, word, k) }.onFailure { finish(k, null) }
         }
         if (debounceMs <= 0L) {
@@ -853,27 +1125,21 @@ object SystemSpell {
             // прошлая буква ещё не ушла в проверку — она уже не нужна
             queued?.let { (oldKey, oldTask) ->
                 handler.removeCallbacks(oldTask, debounceToken)
-                pending.remove(oldKey)?.latch?.countDown()
+                if (oldKey != k) pending.remove(oldKey)
             }
             queued = k to task
             handler.postAtTime(task, debounceToken, SystemClock.uptimeMillis() + debounceMs)
         }
     }
 
-    /** Отложенный запрос — сейчас же (пробел: ответ нужен немедленно). */
-    fun flush() {
-        val t = synchronized(debounceToken) { queued?.second } ?: return
-        handler.removeCallbacks(t, debounceToken)
-        handler.postAtFrontOfQueue(t)
-    }
-
-    /** Ответ для слова; если запрос ещё в пути — ждёт его не дольше timeoutMs (по пробелу, обычно 0 мс). */
-    fun await(lang: KeyboardLanguage, word: String, timeoutMs: Long): Result? {
-        cached(lang, word)?.let { return it }
-        val p = pending[key(lang.locale, word)] ?: return null
-        flush()
-        runCatching { p.latch.await(timeoutMs, TimeUnit.MILLISECONDS) }
-        return cached(lang, word)
+    /** При касании разделителя даём проверке время до отпускания клавиши. */
+    fun flush(lang: KeyboardLanguage, word: String) {
+        synchronized(debounceToken) {
+            val (k, task) = queued ?: return
+            if (k != key(lang.locale, word)) return
+            handler.removeCallbacks(task, debounceToken)
+            handler.postAtFrontOfQueue(task)
+        }
     }
 
     fun close() = handler.post {
@@ -905,7 +1171,7 @@ object SystemSpell {
 
     private fun finish(k: String, r: Result?) {
         synchronized(cache) { cache[k] = r ?: NONE }
-        pending.remove(k)?.latch?.countDown()
+        pending.remove(k)
         if (r != null && r.hasOpinion) {
             val word = k.substringAfter('|')
             main.post { onResult?.invoke(word) }

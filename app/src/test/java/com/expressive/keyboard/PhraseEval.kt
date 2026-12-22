@@ -12,22 +12,14 @@ import kotlin.random.Random
 class PhraseEval {
     private fun words(code: String) = File("src/main/assets/dict/$code.txt").readLines().map { it.trim() }.filter { it.isNotEmpty() }
 
-    private fun model(code: String): BigramModel? =
-        File("src/main/assets/dict/${code}_bi.txt").takeIf { it.exists() }?.let { BigramModel(it.readLines()) }
-
-    /** Тройки: «слово слово следующее/вес» → контекст «слово|слово», как в Dictionaries.readTrigrams. */
-    private fun trigrams(code: String): BigramModel? =
-        File("src/main/assets/dict/${code}_tri.txt").takeIf { it.exists() }?.let { f ->
-            BigramModel(f.readLines().mapNotNull { l -> val a = l.indexOf(' '); if (a <= 0) null else l.substring(0, a) + "|" + l.substring(a + 1) })
-        }
-
     private fun phrases(code: String, file: String = "phrases_$code.txt") =
         File("src/test/resources/$file").takeIf { it.exists() }?.readLines().orEmpty()
             .map { it.trim().lowercase().split(' ').filter { w -> w.isNotEmpty() } }.filter { it.size > 1 }
 
     private fun install(lang: KeyboardLanguage, code: String, withModel: Boolean) {
         WordPredictorEngine.installDictionary(
-            lang, words(code), bigrams = if (withModel) model(code) else null, trigrams = if (withModel) trigrams(code) else null
+            lang, words(code), bigrams = if (withModel) testModel(code) else null,
+            trigrams = if (withModel) testModel(code, triples = true) else null
         )
     }
 
@@ -92,7 +84,7 @@ class PhraseEval {
             val list = phrases(code)
             install(lang, code, false)
             report.appendLine("$code без модели: ${fmt(score(lang, list))}")
-            if (model(code) != null) {
+            if (testModel(code) != null) {
                 install(lang, code, true)
                 report.appendLine("$code с моделью:  ${fmt(score(lang, list))}")
                 // большой отложенный набор (в обучении не участвовал): точнее, чем 80 фраз

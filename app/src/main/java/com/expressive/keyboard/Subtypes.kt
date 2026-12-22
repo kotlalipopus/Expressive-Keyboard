@@ -32,6 +32,9 @@ object Subtypes {
     /** Подтип, на который клавиатура переключилась сама: его ответный вызов не меняет язык. */
     @Volatile private var lastSwitched: InputMethodSubtype? = null
     @Volatile private var lastSwitchedAt: Long = 0L
+    @Volatile private var lastSyncedLangId: String? = null
+    @Volatile private var lastAttemptLangId: String? = null
+    @Volatile private var lastAttemptAt: Long = 0L
 
     private fun imm(context: Context) = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
 
@@ -49,10 +52,14 @@ object Subtypes {
     private fun sameLocale(a: InputMethodSubtype?, b: InputMethodSubtype?): Boolean {
         if (a == null || b == null) return false
         if (a == b) return true
-        val tagA = tagOf(a)
-        val tagB = tagOf(b)
-        if (!tagA.equals(tagB, ignoreCase = true)) return false
-        return a.extraValue.orEmpty() == b.extraValue.orEmpty()
+        val exA = a.extraValue.orEmpty()
+        val exB = b.extraValue.orEmpty()
+        if (exA.startsWith(EXTRA) || exB.startsWith(EXTRA)) {
+            if (exA != exB) return false
+        }
+        val tagA = tagOf(a).replace('_', '-')
+        val tagB = tagOf(b).replace('_', '-')
+        return tagA.equals(tagB, ignoreCase = true)
     }
 
     private fun build(lang: KeyboardLanguage): InputMethodSubtype {
@@ -153,20 +160,41 @@ object Subtypes {
 
     /**
      * Переключить подтип под язык клавиатуры (без смены самой клавиатуры).
-     * Всегда сверяемся с реальным currentInputMethodSubtype системы, чтобы проверка орфографии
-     * никогда не оставалась на чужом языке.
-     * Возвращает true, если подтип уже совпадает или переключение отправлено; false — если подтип ещё не появился в IMMS.
+     * При force = false (авто-сверка в onStartInputView) защищаемся от повторных вызовов
+     * switchInputMethod — на ряде прошивок лишний switchInputMethod перезапускает окно клавиатуры
+     * при каждом фокусе поля (OTP-коды, повторные нажатия в Telegram и т.п.).
      */
-    fun switchTo(service: InputMethodService, lang: KeyboardLanguage): Boolean = runCatching {
+    fun switchTo(service: InputMethodService, lang: KeyboardLanguage, force: Boolean = true): Boolean = runCatching {
+        val now = SystemClock.uptimeMillis()
+        if (!force) {
+            if (lastSyncedLangId == lang.id) return@runCatching true
+            if (lastAttemptLangId == lang.id && now - lastAttemptAt < 4000L) return@runCatching true
+        }
         val i = ownInfo(service) ?: return@runCatching false
         val target = subtypeFor(service, lang) ?: return@runCatching false
         val actual = imm(service)?.currentInputMethodSubtype
+        if (!force && actual == null) {
+            // Во время быстрого переключения фокуса IMMS может временно вернуть null — не перезапускаем IME!
+            return@runCatching true
+        }
         if (sameLocale(actual, target)) {
             lastSwitched = actual ?: target
+            lastSyncedLangId = lang.id
+            return@runCatching true
+        }
+        // На ряде OEM-прошивок (MIUI/HyperOS, OneUI, ColorOS) системный подтип может быть
+        // ru вместо ru_RU или en_US вместо en_GB — при авто-сверке (force = false) не дёргаем
+        // switchInputMethod, если базовый язык уже совпадает, иначе система закрывает окно IME!
+        if (!force && actual != null && baseOf(tagOf(actual)) == baseOf(lang.locale)) {
+            lastSwitched = actual
+            lastSyncedLangId = lang.id
             return@runCatching true
         }
         lastSwitched = target
-        lastSwitchedAt = SystemClock.uptimeMillis()
+        lastSwitchedAt = now
+        lastSyncedLangId = lang.id
+        lastAttemptLangId = lang.id
+        lastAttemptAt = now
         if (Build.VERSION.SDK_INT >= 28) {
             service.switchInputMethod(i.id, target)
         } else {
@@ -180,5 +208,6 @@ object Subtypes {
     /** Подтип сменили извне (системная кнопка, выбор клавиатуры): запомнить, чтобы не переключать обратно зря. */
     fun noteCurrent(subtype: InputMethodSubtype?) {
         lastSwitched = subtype
+        lastSyncedLangId = null
     }
 }

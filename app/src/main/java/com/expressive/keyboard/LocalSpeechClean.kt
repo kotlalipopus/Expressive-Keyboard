@@ -7,7 +7,9 @@ package com.expressive.keyboard
  */
 object LocalSpeechClean {
     private val RU_FILLERS = listOf(
-        "э+м*", "э-э+", "м+м*", "а+м+", "х+м+", "ну+", "типа", "как бы", "это самое", "так сказать", "короче", "в общем-то", "собственно"
+        "э+м*", "э(?:-э+)+", "м+м*", "а+м+", "а(?:-а+)+", "х+м+", "ну(?:-у+)?+",
+        "типа", "типо", "как бы", "это самое", "так сказать", "короче", "короч",
+        "в общем-то", "в общем", "собственно", "ну вот", "как говорится"
     )
     private val EN_FILLERS = listOf("u+m+", "u+h+m*", "e+r+m*", "a+h+", "h+m+", "you know", "i mean", "sort of", "kind of")
 
@@ -20,6 +22,8 @@ object LocalSpeechClean {
     fun clean(text: String, lang: String): String {
         var t = text.trim()
         if (t.isEmpty()) return t
+        // заикания через дефис: «я-я пошёл» → «я пошёл»
+        t = Regex("(?<![\\p{L}\\p{N}])([\\p{L}]{1,3})-\\1(?![\\p{L}\\p{N}])", RegexOption.IGNORE_CASE).replace(t, "$1")
         for (f in fillersFor(lang)) {
             // слово-паразит целиком, вместе с запятой после него; «ну» в начале фразы и «как бы» внутри — оба случая
             t = Regex("(?<![\\p{L}\\p{N}-])$f(?![\\p{L}\\p{N}-])\\s*,?", RegexOption.IGNORE_CASE).replace(t, " ")

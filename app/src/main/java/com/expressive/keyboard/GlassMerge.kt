@@ -3,10 +3,12 @@ package com.expressive.keyboard
 import android.graphics.RuntimeShader
 import android.os.Build
 import androidx.annotation.RequiresApi
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
@@ -16,6 +18,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.unit.IntSize
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -25,33 +29,118 @@ internal val LocalGlassMerge = staticCompositionLocalOf<GlassMerge?> { null }
 
 /** Geometry is local to one keyboard. Previews and outgoing panels cannot leave stale neighbours. */
 internal class GlassMerge(private val layer: CoordsHolder) {
-    private data class Key(val style: KeyStyle, val type: KeyType, val cornerDp: Float)
-    private val keys = LinkedHashMap<CoordsHolder, Key>()
-    val active = mutableStateMapOf<CoordsHolder, Float>()
+    internal class KeyEntry(
+        val holder: CoordsHolder,
+        val style: KeyStyle,
+        val type: KeyType,
+        val cornerDp: Float,
+        val anim: Animatable<Float, AnimationVector1D>,
+        var rect: Rect = Rect.Zero,
+        var valid: Boolean = false,
+        val neighbours: ArrayList<KeyEntry> = ArrayList(8),
+        val neighbourGaps: FloatArray = FloatArray(8),
+        var reachPx: Float = 0f
+    )
 
-    fun register(holder: CoordsHolder, style: KeyStyle, type: KeyType, cornerDp: Float) {
-        keys[holder] = Key(style, type, cornerDp)
+    private val keys = LinkedHashMap<CoordsHolder, KeyEntry>()
+    val activeHolders = mutableStateListOf<CoordsHolder>()
+
+    private var geometryDirty = true
+    private var cachedRoot: LayoutCoordinates? = null
+    private var cachedRootSize: IntSize = IntSize.Zero
+    private var cachedDensity: Float = -1f
+    private var allPlaced: Boolean = false
+
+    fun register(
+        holder: CoordsHolder,
+        style: KeyStyle,
+        type: KeyType,
+        cornerDp: Float,
+        anim: Animatable<Float, AnimationVector1D>
+    ) {
+        keys[holder] = KeyEntry(holder, style, type, cornerDp, anim)
+        geometryDirty = true
     }
 
     fun unregister(holder: CoordsHolder) {
         keys.remove(holder)
-        active.remove(holder)
+        activeHolders.remove(holder)
+        geometryDirty = true
     }
 
-    fun update(holder: CoordsHolder, press: Float) {
-        if (press > 0.02f && (holder in active || active.size < 3)) active[holder] = press.coerceAtMost(1f)
-        else active.remove(holder)
+    fun invalidateGeometry() {
+        geometryDirty = true
     }
 
-    fun shapes(density: Float): List<GlassMergeShape> {
-        val root = layer.coords ?: return emptyList()
-        return keys.mapNotNull { (holder, key) ->
-            val coords = holder.coords ?: return@mapNotNull null
-            val origin = root.safePositionOf(coords) ?: return@mapNotNull null
-            val rect = skinKeyRect(Size(coords.size.width.toFloat(), coords.size.height.toFloat()), key.style, density)
-            if (rect.width <= 1f || rect.height <= 1f) return@mapNotNull null
-            GlassMergeShape(rect.translate(origin), key.style, key.type, key.cornerDp, active[holder] ?: 0f)
+    fun markActive(holder: CoordsHolder) {
+        if (holder !in keys) return
+        if (holder in activeHolders) return
+        if (activeHolders.size < 3) activeHolders.add(holder)
+    }
+
+    fun markInactive(holder: CoordsHolder) {
+        activeHolders.remove(holder)
+    }
+
+    internal fun entryFor(holder: CoordsHolder): KeyEntry? = keys[holder]
+
+    internal fun ensureGeometry(density: Float): Boolean {
+        val root = layer.coords ?: return false
+        if (!root.isAttached) return false
+        val rootSize = root.size
+        if (!geometryDirty && allPlaced && cachedRoot === root && cachedRootSize == rootSize && cachedDensity == density) {
+            return true
         }
+        val list = ArrayList<KeyEntry>(keys.size)
+        var missing = false
+        for (entry in keys.values) {
+            val coords = entry.holder.coords
+            if (coords == null || !coords.isAttached) {
+                entry.valid = false
+                missing = true
+                continue
+            }
+            val origin = root.safePositionOf(coords)
+            if (origin == null) {
+                entry.valid = false
+                missing = true
+                continue
+            }
+            val rect = skinKeyRect(Size(coords.size.width.toFloat(), coords.size.height.toFloat()), entry.style, density)
+            if (rect.width <= 1f || rect.height <= 1f) {
+                entry.valid = false
+                continue
+            }
+            entry.rect = rect.translate(origin)
+            entry.reachPx = min(16f * density, entry.rect.minDimension * 0.52f)
+            entry.valid = true
+            list.add(entry)
+        }
+        val tmp = ArrayList<Pair<KeyEntry, Float>>(12)
+        for (self in list) {
+            self.neighbours.clear()
+            tmp.clear()
+            val r = self.rect
+            val reach = self.reachPx
+            for (other in list) {
+                if (other === self) continue
+                if (adjacent(r, other.rect, reach)) {
+                    tmp.add(other to gapBetween(r, other.rect))
+                }
+            }
+            if (tmp.size > 1) tmp.sortBy { it.second }
+            val count = min(tmp.size, 8)
+            for (i in 0 until count) {
+                self.neighbours.add(tmp[i].first)
+                self.neighbourGaps[i] = tmp[i].second
+            }
+        }
+        cachedRoot = root
+        cachedRootSize = rootSize
+        cachedDensity = density
+        allPlaced = !missing && list.isNotEmpty()
+        geometryDirty = false
+        return true
     }
 
     companion object {
@@ -217,15 +306,66 @@ internal class GlassBridgeRenderer {
         }
     }
 
-    private fun radius(s: GlassMergeShape, density: Float): Float {
-        val side = s.rect.minDimension
-        if (s.style.shape == SkinShape.PILL) return side / 2f
-        val outerSide = side + 2f * (s.style.inset ?: 0f) * density
-        val (idle, peak) = shapeFractions(s.type)
-        val rest = if (s.type == KeyType.CHARACTER) min(idle * outerSide, s.cornerDp * density) else idle * outerSide
-        val press = (s.press.coerceIn(0f, 1f) * 8).roundToInt() / 8f
-        return skinKeyRadius(s.style, side, rest, peak * outerSide, press, density)
+    fun drawCached(scope: DrawScope, merge: GlassMerge, background: Color) = with(scope) {
+        if (!merge.ensureGeometry(density)) return
+        val dark = background.luminance() < 0.45f
+        val bandPx = 1.85.dp.toPx()
+        val shoulderCap = 14.dp.toPx()
+        val inflateExtra = 5.dp.toPx()
+        var slot = 0
+        for (h in merge.activeHolders) {
+            val self = merge.entryFor(h) ?: continue
+            if (!self.valid) continue
+            val press = self.anim.value.coerceAtMost(1f)
+            if (press <= 0.24f) continue
+            val count = self.neighbours.size
+            if (count == 0) continue
+            val shader = shaders.getOrNull(slot++) ?: break
+            val r = self.rect
+            for (i in 0 until count) {
+                val n = self.neighbours[i]
+                val nr = n.rect
+                nearValues[i * 4] = nr.left
+                nearValues[i * 4 + 1] = nr.top
+                nearValues[i * 4 + 2] = nr.right
+                nearValues[i * 4 + 3] = nr.bottom
+                nearRadii[i] = radius(n.rect, n.style, n.type, n.cornerDp, n.anim.value, density)
+                val gap = self.neighbourGaps[i]
+                val shoulder = min(shoulderCap, min(r.minDimension, nr.minDimension) * 0.43f)
+                blend[i] = ((2f * gap + shoulder) * press).coerceAtLeast(0.5f)
+            }
+            val g = self.style.glass
+            val baseFill = self.style.fill?.primary ?: g?.tint ?: Color.White.copy(alpha = if (dark) 0.26f else 0.72f)
+            val fill = self.style.pressedFill?.primary?.let { androidx.compose.ui.graphics.lerp(baseFill, it, 0.45f * press) } ?: baseFill
+            val tint = androidx.compose.ui.graphics.lerp(background, fill.copy(alpha = 1f), fill.alpha * 0.86f)
+            shader.setFloatUniform("key", r.left, r.top, r.right, r.bottom)
+            shader.setFloatUniform("near", nearValues)
+            shader.setFloatUniform("nearR", nearRadii)
+            shader.setFloatUniform("blend", blend)
+            shader.setFloatUniform("count", count.toFloat())
+            shader.setFloatUniform("radius", radius(self.rect, self.style, self.type, self.cornerDp, press, density))
+            shader.setFloatUniform("band", bandPx)
+            shader.setFloatUniform("night", if (dark) 1f else 0f)
+            shader.setFloatUniform("press", press)
+            shader.setFloatUniform("tint", tint.red, tint.green, tint.blue)
+            shader.setFloatUniform("opacity", g?.opacity ?: 1f)
+            val bounds = r.inflate(self.reachPx + inflateExtra)
+            drawRect(ShaderBrush(shader), bounds.topLeft, bounds.size)
+        }
     }
+
+    private fun radius(rect: Rect, style: KeyStyle, type: KeyType, cornerDp: Float, rawPress: Float, density: Float): Float {
+        val side = rect.minDimension
+        if (style.shape == SkinShape.PILL) return side / 2f
+        val outerSide = side + 2f * (style.inset ?: 0f) * density
+        val (idle, peak) = shapeFractions(type)
+        val rest = if (type == KeyType.CHARACTER) min(idle * outerSide, cornerDp * density) else idle * outerSide
+        val press = (rawPress.coerceIn(0f, 1f) * 8).roundToInt() / 8f
+        return skinKeyRadius(style, side, rest, peak * outerSide, press, density)
+    }
+
+    private fun radius(s: GlassMergeShape, density: Float): Float =
+        radius(s.rect, s.style, s.type, s.cornerDp, s.press, density)
 }
 
 @Composable
@@ -233,6 +373,6 @@ internal fun BoxScope.GlassMergeLayer(merge: GlassMerge, background: Color) {
     if (Build.VERSION.SDK_INT < 33) return
     val renderer = remember { lazy(LazyThreadSafetyMode.NONE) { GlassBridgeRenderer() } }
     Canvas(Modifier.matchParentSize()) {
-        if (merge.active.isNotEmpty()) renderer.value.draw(this, merge.shapes(density), background)
+        if (merge.activeHolders.isNotEmpty()) renderer.value.drawCached(this, merge, background)
     }
 }

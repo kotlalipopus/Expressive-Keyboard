@@ -179,8 +179,8 @@ data class SuggestionChipModel(
 }
 
 /**
- * [autoCorrection] — что заменит пробел (своё исправление, сведённое с системной проверкой),
- * [ownCorrection] — только своё: если системный ответ придёт позже, по пробелу их сводят заново.
+ * [autoCorrection] и [ownCorrection] — варианты полного прогноза с системной
+ * проверкой и без неё. Решение при обычном наборе хранится в TypedCorrection.
  */
 data class PredictionSnapshot(
     val chips: List<SuggestionChipModel>,
@@ -192,6 +192,19 @@ data class PredictionSnapshot(
     val known: Boolean = false
 )
 
+internal class VersionedGlideLexicon(
+    private val backing: List<Pair<String, Float>>,
+    val structureVersion: Long,
+    val endpoints: GlideEndpoints,
+    // Optional source for exact matches outside the main trie. Rare forms
+    // finish loading later, so don't freeze a null reference in the snapshot.
+    private val dictionary: LangDict? = null
+) : AbstractList<Pair<String, Float>>(), RandomAccess {
+    val rare get() = dictionary?.rare
+    override val size: Int get() = backing.size
+    override fun get(index: Int): Pair<String, Float> = backing[index]
+}
+
 object WordPredictorEngine {
     const val DATA_PREFS = "expressive_keyboard_v8_data"
     private const val KEY_WORDS = "user_words"
@@ -202,6 +215,13 @@ object WordPredictorEngine {
     private val userWords = ConcurrentHashMap<String, Int>()
     private val userBigrams = ConcurrentHashMap<String, Int>()
     private val userTrigrams = ConcurrentHashMap<String, Int>()
+    /** Вторичные индексы для O(1)-выборки без линейного сканирования 6000+ записей на каждое нажатие/пробел. */
+    private val userWordsByLang = ConcurrentHashMap<String, ConcurrentHashMap<String, Int>>()
+    private val userWordsByPrefix = ConcurrentHashMap<String, ConcurrentHashMap<String, Int>>()
+    private val userBigramsByPrev = ConcurrentHashMap<String, ConcurrentHashMap<String, Int>>()
+    private val userTrigramsByPrev = ConcurrentHashMap<String, ConcurrentHashMap<String, Int>>()
+    private val userWordsVersion = java.util.concurrent.atomic.AtomicLong(0L)
+    private val glideStructureVersion = java.util.concurrent.atomic.AtomicLong(1L)
     private val dicts = ConcurrentHashMap<String, LangDict>()
     private val loading = ConcurrentHashMap.newKeySet<String>()
     /** Словарь изменили, пока он грузился: после загрузки прочитать заново, иначе правка «Моего словаря» теряется. */
@@ -213,19 +233,88 @@ object WordPredictorEngine {
         set(value) {
             field = value
             dicts.clear()
+            glideCache.clear()
+            glideSnapshotCache.clear()
+            glideStructureVersion.incrementAndGet()
         }
     @Volatile private var started = false
     @Volatile private var appContext: Context? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + BackgroundErrors)
     private var saveJob: Job? = null
-    private val glideCache = ConcurrentHashMap<String, List<Pair<String, Float>>>()
+    private val glideCache = ConcurrentHashMap<String, GlideBase>()
+    private class CachedGlideSnapshot(val dictionary: LangDict, val wordsVersion: Long, val lexicon: VersionedGlideLexicon)
+    private val glideSnapshotCache = ConcurrentHashMap<String, CachedGlideSnapshot>()
     private val neuralContextLocal = ThreadLocal<String>()
     private val neuralScorerLocal = ThreadLocal<((String) -> Float)?>()
     private val useNeuralInContextLocal = ThreadLocal<Boolean>()
 
+    private fun indexUserWord(langId: String, word: String, count: Int) {
+        if (word.isEmpty()) return
+        userWordsByLang.computeIfAbsent(langId) { ConcurrentHashMap() }[word] = count
+        val pk = "$langId:${foldChar(word[0])}"
+        userWordsByPrefix.computeIfAbsent(pk) { ConcurrentHashMap() }[word] = count
+    }
+
+    private fun unindexUserWord(langId: String, word: String) {
+        if (word.isEmpty()) return
+        userWordsByLang[langId]?.remove(word)
+        userWordsByPrefix["$langId:${foldChar(word[0])}"]?.remove(word)
+    }
+
+    private fun indexUserBigram(langId: String, prev: String, word: String, count: Int) {
+        userBigramsByPrev.computeIfAbsent("$langId:$prev") { ConcurrentHashMap() }[word] = count
+    }
+
+    private fun indexUserTrigram(langId: String, p2: String, prev: String, word: String, count: Int) {
+        userTrigramsByPrev.computeIfAbsent("$langId:$p2|$prev") { ConcurrentHashMap() }[word] = count
+    }
+
+    private fun rebuildUserIndexes() {
+        val byLang = HashMap<String, ConcurrentHashMap<String, Int>>()
+        val byPrefix = HashMap<String, ConcurrentHashMap<String, Int>>()
+        for ((k, v) in userWords) {
+            val sep = k.indexOf(':')
+            if (sep <= 0 || sep + 1 >= k.length) continue
+            val langId = k.substring(0, sep)
+            val w = k.substring(sep + 1)
+            byLang.getOrPut(langId) { ConcurrentHashMap() }[w] = v
+            byPrefix.getOrPut("$langId:${foldChar(w[0])}") { ConcurrentHashMap() }[w] = v
+        }
+        userWordsByLang.clear()
+        userWordsByLang.putAll(byLang)
+        userWordsByPrefix.clear()
+        userWordsByPrefix.putAll(byPrefix)
+
+        val biPrev = HashMap<String, ConcurrentHashMap<String, Int>>()
+        for ((k, v) in userBigrams) {
+            val bar = k.lastIndexOf('|')
+            if (bar <= 0 || bar + 1 >= k.length) continue
+            biPrev.getOrPut(k.substring(0, bar)) { ConcurrentHashMap() }[k.substring(bar + 1)] = v
+        }
+        userBigramsByPrev.clear()
+        userBigramsByPrev.putAll(biPrev)
+
+        val triPrev = HashMap<String, ConcurrentHashMap<String, Int>>()
+        for ((k, v) in userTrigrams) {
+            val bar = k.lastIndexOf('|')
+            if (bar <= 0 || bar + 1 >= k.length) continue
+            triPrev.getOrPut(k.substring(0, bar)) { ConcurrentHashMap() }[k.substring(bar + 1)] = v
+        }
+        userTrigramsByPrev.clear()
+        userTrigramsByPrev.putAll(triPrev)
+
+        userWordsVersion.incrementAndGet()
+        glideStructureVersion.incrementAndGet()
+        glideSnapshotCache.clear()
+    }
+
     /** Система просит память, а клавиатура скрыта: сбрасываем то, что пересчитается само. */
     fun trimMemory() {
         glideCache.clear()
+        glideSnapshotCache.clear()
+        synchronized(nextCache) { nextCache.clear() }
+        NeuralLM.trimMemory()
+        NeuralSwipeDecoder.trimMemory()
     }
     /** Вызывается в главном потоке, когда словарь загрузился — клавиатура обновляет подсказки. */
     @Volatile var onDictionaryLoaded: (() -> Unit)? = null
@@ -458,6 +547,9 @@ object WordPredictorEngine {
     )
 
     private val enTrigrams: Map<String, List<String>> = mapOf(
+        "am|going" to listOf("to", "home", "back", "out"),
+        "i'm|going" to listOf("to", "home", "back", "out"),
+        "we're|going" to listOf("to", "home", "back", "out"),
         "how|are" to listOf("you"),
         "are|you" to listOf("doing", "free", "up", "sure", "okay"),
         "you|doing" to listOf("today", "now", "tonight"),
@@ -651,6 +743,7 @@ object WordPredictorEngine {
     )
 
     private val ruTypos = mapOf(
+        "здраствуйте" to "здравствуйте",
         "привкт" to "привет", "првиет" to "привет", "привте" to "привет", "пирвет" to "привет",
         "превет" to "привет", "кка" to "как", "аак" to "как", "длеа" to "дела",
         "спсибо" to "спасибо", "спаисбо" to "спасибо", "сапсибо" to "спасибо", "спасбо" to "спасибо",
@@ -700,7 +793,7 @@ object WordPredictorEngine {
         "tihs" to "this", "waht" to "what", "hwat" to "what", "hwo" to "how", "yuo" to "you",
         "uoy" to "you", "thnak" to "thank", "thnaks" to "thanks", "plaese" to "please",
         "plesae" to "please", "becuase" to "because", "awsome" to "awesome",
-        "tomorow" to "tomorrow", "freind" to "friend", "recieve" to "receive",
+        "tomorow" to "tomorrow", "tommorow" to "tomorrow", "freind" to "friend", "recieve" to "receive",
         "dont" to "don't", "doesnt" to "doesn't", "didnt" to "didn't", "isnt" to "isn't",
         "arent" to "aren't", "wasnt" to "wasn't", "werent" to "weren't",
         "cant" to "can't", "wont" to "won't", "couldnt" to "couldn't", "shouldnt" to "shouldn't",
@@ -754,6 +847,7 @@ object WordPredictorEngine {
                     decayInto(userTrigrams, periods, keepLearned = false)
                     scheduleSave(0L)
                 }
+                rebuildUserIndexes()
             }
             // словари только включённых языков: лишний словарь — это память и полсекунды работы процессора при каждом запуске
             val enabled = runCatching { Languages.enabled(KeyboardPrefs.current(app)) }.getOrDefault(listOf(KeyboardLanguage.RU, KeyboardLanguage.EN))
@@ -865,7 +959,8 @@ object WordPredictorEngine {
             var restart = false
             try {
                 var words = LinkedHashSet<String>()
-                Dictionaries.read(app, code)?.let { list ->
+                val pack = TypingPacks.read(app, code)
+                (pack?.words ?: Dictionaries.read(app, code))?.let { list ->
                     list.forEach { if (it.isNotBlank()) words += Dictionaries.normalizeWord(code, it.trim()) }
                 }
                 when (code) {
@@ -914,11 +1009,14 @@ object WordPredictorEngine {
                 }
                 dicts[code] = dict
                 glideCache.remove(code)
+                glideSnapshotCache.clear()
+                glideStructureVersion.incrementAndGet()
                 withContext(Dispatchers.Main) { onDictionaryLoaded?.invoke() }
                 if (previous == null || previous.typos.isEmpty()) dict.typos = Dictionaries.readTypos(app, code)
                 dict.rare = Dictionaries.loadRare(app, code, main.size)
-                if (dict.bigrams == null) dict.bigrams = Dictionaries.readBigrams(app, code)
-                if (dict.trigrams == null) dict.trigrams = Dictionaries.readTrigrams(app, code)
+                if (code == "ru" || code == "en") dict.rare?.prepareEdges(main)
+                if (dict.bigrams == null) dict.bigrams = pack?.bigrams ?: Dictionaries.readBigrams(app, code)
+                if (dict.trigrams == null) dict.trigrams = pack?.trigrams ?: Dictionaries.readTrigrams(app, code)
                 if (dict.names.isEmpty()) dict.names = Dictionaries.readNames(app, code)
             } finally {
                 loading.remove(code)
@@ -941,11 +1039,14 @@ object WordPredictorEngine {
         val code = lang.dict ?: lang.id
         val normalized = if (code == "ro") words.map { Dictionaries.normalizeWord(code, it) }.distinct() else words
         dicts[code] = LangDict(normalized, rare.takeIf { it.isNotEmpty() }?.let { RareWords(it, normalized.size) }, typos).also {
+            if (code == "ru" || code == "en") it.rare?.prepareEdges(normalized)
             it.bigrams = bigrams
             it.trigrams = trigrams
             it.names = names
         }
         glideCache.remove(code)
+        glideSnapshotCache.clear()
+        glideStructureVersion.incrementAndGet()
     }
 
     private const val KEY_MY_WORDS = "my_words"
@@ -1166,6 +1267,7 @@ object WordPredictorEngine {
             w.forEach { (k, v) -> userWords.merge(k, v, ::maxOf) }
             b.forEach { (k, v) -> userBigrams.merge(k, v, ::maxOf) }
             glideCache.clear()
+            rebuildUserIndexes()
             scheduleSave(0L)
         }
         var my = 0
@@ -1200,7 +1302,16 @@ object WordPredictorEngine {
         writeMyWords(app, all)
         // слово могли выучить под любым языком с этим словарём
         val ids = Languages.all.filter { (it.dict ?: it.id) == code }.map { it.id }.ifEmpty { listOf(lang.id) }
-        list.forEach { w -> ids.forEach { id -> userWords.remove("$id:${w.lowercase()}") } }
+        list.forEach { w ->
+            val lw = w.lowercase()
+            ids.forEach { id ->
+                userWords.remove("$id:$lw")
+                unindexUserWord(id, lw)
+            }
+        }
+        userWordsVersion.incrementAndGet()
+        glideStructureVersion.incrementAndGet()
+        glideSnapshotCache.clear()
         scheduleSave(500L)
         invalidate(code, sameFiles = true)
     }
@@ -1225,6 +1336,8 @@ object WordPredictorEngine {
     fun invalidate(code: String, sameFiles: Boolean = false) {
         if (sameFiles) reuseExtras.add(code) else reuseExtras.remove(code)
         glideCache.remove(code)
+        glideSnapshotCache.clear()
+        glideStructureVersion.incrementAndGet()
         typoLike.clear()
         val ctx = appContext
         val lang = Languages.all.firstOrNull { (it.dict ?: it.id) == code }
@@ -1248,24 +1361,40 @@ object WordPredictorEngine {
 
     /** Буква, огласовка, полупробел или апостроф/дефис внутри слова. */
     fun isWordChar(c: Char): Boolean {
-        if (c.isLetter() || c == '\'' || c == '-' || c == Languages.ZERO_WIDTH_NON_JOINER) return true
+        if (c.isLetter() || c == '\'' || c == '-' || c == '’' || c == Languages.ZERO_WIDTH_NON_JOINER || c == '\u200d') return true
         val t = Character.getType(c)
         return t == Character.NON_SPACING_MARK.toInt() || t == Character.COMBINING_SPACING_MARK.toInt()
     }
 
     fun learn(lang: KeyboardLanguage, previous: String, word: String, boost: Int = 1, previous2: String = "") {
-        val w = word.trim().lowercase()
+        val w = lookupForm(word.trim(), lang)
         if (w.length < 2 || !w.all(::isWordChar)) return
         val k = uKey(lang, w)
-        userWords[k] = (userWords[k] ?: 0) + boost
+        val prevCount = userWords[k] ?: 0
+        val newCount = prevCount + boost
+        userWords[k] = newCount
+        indexUserWord(lang.id, w, newCount)
+        userWordsVersion.incrementAndGet()
+        if (prevCount < LEARNED && newCount >= LEARNED) {
+            // Перестройка префиксного дерева свайпа нужна только когда новое OOV-слово впервые проходит порог LEARNED.
+            val d = dictFor(lang)
+            // Rare words are outside the swipe trie even if rankOf knows them.
+            if (d == null || (d.rank[glideSpelling(lang, w)] ?: Int.MAX_VALUE) >= 60_000) {
+                glideStructureVersion.incrementAndGet()
+            }
+        }
         val p = previous.trim().lowercase()
         if (p.isNotEmpty() && p.all(::isWordChar)) {
             val key = "${lang.id}:$p|$w"
-            userBigrams[key] = (userBigrams[key] ?: 0) + 1
+            val biCount = (userBigrams[key] ?: 0) + 1
+            userBigrams[key] = biCount
+            indexUserBigram(lang.id, p, w, biCount)
             val p2 = previous2.trim().lowercase()
             if (p2.isNotEmpty() && p2.all(::isWordChar)) {
                 val tKey = "${lang.id}:$p2|$p|$w"
-                userTrigrams[tKey] = (userTrigrams[tKey] ?: 0) + 1
+                val triCount = (userTrigrams[tKey] ?: 0) + 1
+                userTrigrams[tKey] = triCount
+                indexUserTrigram(lang.id, p2, p, w, triCount)
             }
         }
         scheduleSave(3000L)
@@ -1274,10 +1403,25 @@ object WordPredictorEngine {
     /** Забыть слово (долгое нажатие на подсказку). */
     fun forget(lang: KeyboardLanguage, word: String) {
         val w = word.trim().lowercase()
-        userWords.remove(uKey(lang, w))
+        val removedCount = userWords.remove(uKey(lang, w)) ?: 0
+        unindexUserWord(lang.id, w)
+        if (removedCount > 0) {
+            userWordsVersion.incrementAndGet()
+            if (removedCount >= LEARNED) glideStructureVersion.incrementAndGet()
+            glideSnapshotCache.remove(lang.id)
+        }
+        val langPrefix = "${lang.id}:"
         val suffix = "|$w"
-        userBigrams.keys.filter { it.startsWith("${lang.id}:") && it.endsWith(suffix) }.forEach { userBigrams.remove(it) }
-        userTrigrams.keys.filter { it.startsWith("${lang.id}:") && it.endsWith(suffix) }.forEach { userTrigrams.remove(it) }
+        userBigrams.keys.filter { it.startsWith(langPrefix) && it.endsWith(suffix) }.forEach { k ->
+            userBigrams.remove(k)
+            val bar = k.lastIndexOf('|')
+            if (bar > 0) userBigramsByPrev[k.substring(0, bar)]?.remove(w)
+        }
+        userTrigrams.keys.filter { it.startsWith(langPrefix) && it.endsWith(suffix) }.forEach { k ->
+            userTrigrams.remove(k)
+            val bar = k.lastIndexOf('|')
+            if (bar > 0) userTrigramsByPrev[k.substring(0, bar)]?.remove(w)
+        }
         scheduleSave(500L)
     }
 
@@ -1287,7 +1431,14 @@ object WordPredictorEngine {
         userWords.clear()
         userBigrams.clear()
         userTrigrams.clear()
-        glideCache.clear()
+        userWordsByLang.clear()
+        userWordsByPrefix.clear()
+        userBigramsByPrev.clear()
+        userTrigramsByPrev.clear()
+        typoLike.clear()
+        userWordsVersion.incrementAndGet()
+        glideStructureVersion.incrementAndGet()
+        trimMemory()
         scheduleSave(0L)
     }
 
@@ -1298,17 +1449,39 @@ object WordPredictorEngine {
             saveJob = scope.launch {
                 if (delayMs > 0) delay(delayMs)
                 runCatching {
+                    val topWords = userWords.entries.sortedByDescending { it.value }.take(6000)
+                    val topBigrams = userBigrams.entries.sortedByDescending { it.value }.take(6000)
+                    val topTrigrams = userTrigrams.entries.sortedByDescending { it.value }.take(4000)
                     val wj = JSONObject()
-                    userWords.entries.sortedByDescending { it.value }.take(6000).forEach { wj.put(it.key, it.value) }
+                    topWords.forEach { wj.put(it.key, it.value) }
                     val bj = JSONObject()
-                    userBigrams.entries.sortedByDescending { it.value }.take(6000).forEach { bj.put(it.key, it.value) }
+                    topBigrams.forEach { bj.put(it.key, it.value) }
                     val tj = JSONObject()
-                    userTrigrams.entries.sortedByDescending { it.value }.take(4000).forEach { tj.put(it.key, it.value) }
+                    topTrigrams.forEach { tj.put(it.key, it.value) }
                     app.getSharedPreferences(DATA_PREFS, Context.MODE_PRIVATE).edit()
                         .putString(KEY_WORDS, wj.toString())
                         .putString(KEY_BIGRAMS, bj.toString())
                         .putString(KEY_TRIGRAMS, tj.toString())
                         .apply()
+                    // Ограничиваем рост карт в памяти долгоживущего IME-процесса.
+                    var pruned = false
+                    if (userWords.size > 7500) {
+                        val keep = topWords.mapTo(HashSet(topWords.size * 2)) { it.key }
+                        userWords.keys.removeIf { it !in keep }
+                        pruned = true
+                    }
+                    if (userBigrams.size > 7500) {
+                        val keep = topBigrams.mapTo(HashSet(topBigrams.size * 2)) { it.key }
+                        userBigrams.keys.removeIf { it !in keep }
+                        pruned = true
+                    }
+                    if (userTrigrams.size > 5000) {
+                        val keep = topTrigrams.mapTo(HashSet(topTrigrams.size * 2)) { it.key }
+                        userTrigrams.keys.removeIf { it !in keep }
+                        pruned = true
+                    }
+                    if (typoLike.size > 10_000) typoLike.clear()
+                    if (pruned) rebuildUserIndexes()
                 }
                 // копия в папку пользователя: переживает переустановку (не чаще раза в несколько минут)
                 LearnedBackup.autoSave(app)
@@ -1334,7 +1507,11 @@ object WordPredictorEngine {
     private fun learned(lang: KeyboardLanguage, lower: String): Boolean {
         val n = userCount(lang, lower)
         if (n < LEARNED) return false
-        return n >= LEARNED_TYPO || !looksLikeTypo(lang, lower)
+        if (n >= LEARNED_TYPO) return true
+        // The edit-distance alphabet contains no hyphen. Punctuation
+        // omissions still need the same learning threshold as other typos.
+        if (lang.baseId == "ru" && lower in hyphenated) return false
+        return !looksLikeTypo(lang, lower)
     }
 
     /** В одной правке (другая буква, лишняя/пропущенная буква, перестановка) от частого слова словаря. */
@@ -1366,44 +1543,122 @@ object WordPredictorEngine {
         false
     }
 
-    /** Словарь для печати свайпом: слово → штраф за редкость (раньше в словаре и чаще набрано — меньше). */
+    /** Место в словаре может отличаться от позиции в списке: не все слова доступны для свайпа. */
+    private class GlideBase(val dictionary: LangDict) {
+        val words = ArrayList<Pair<String, Float>>(min(dictionary.size, 60_000))
+        private val positions = IntArray(min(dictionary.size, 60_000)) { -1 }
+
+        init {
+            for (i in positions.indices) {
+                val w = dictionary.words[i]
+                if (w.length < 2 || !w.all(::isWordChar) || dictionary.rank[w] != i) continue
+                positions[i] = words.size
+                words += w to kotlin.math.ln(1f + i / 20f)
+            }
+        }
+
+        val endpoints = GlideEndpoints(words)
+
+        fun indexOf(word: String): Int {
+            val rank = dictionary.rank[word] ?: return -1
+            return positions.getOrElse(rank) { -1 }
+        }
+    }
+
+    // Immutable after publication. Only allocate pages with changed weights,
+    // instead of copying up to 60,000 entries after each committed word.
+    private class PersonalizedGlideWords(
+        private val base: List<Pair<String, Float>>
+    ) : AbstractList<Pair<String, Float>>(), RandomAccess {
+        private val pages = arrayOfNulls<Array<Pair<String, Float>?>>((base.size + 63) / 64)
+        private val added = ArrayList<Pair<String, Float>>()
+
+        override val size get() = base.size + added.size
+        override fun get(index: Int): Pair<String, Float> {
+            if (index >= base.size) return added[index - base.size]
+            return pages[index ushr 6]?.get(index and 63) ?: base[index]
+        }
+
+        fun setPrior(index: Int, entry: Pair<String, Float>) {
+            val slot = index ushr 6
+            val page = pages[slot] ?: arrayOfNulls<Pair<String, Float>>(64).also { pages[slot] = it }
+            page[index and 63] = entry
+        }
+
+        fun append(entry: Pair<String, Float>) { added.add(entry) }
+    }
+
+    /** Словарь для печати свайпом: слово → штраф за редкость (кэшируется по версии словаря и пользовательских слов). */
     fun glideLexicon(lang: KeyboardLanguage): List<Pair<String, Float>> {
         val code = lang.dict ?: lang.id
-        val base = glideCache[code] ?: run {
-            val d = dictFor(lang)
-            val list = ArrayList<Pair<String, Float>>()
-            if (d != null) {
-                for (i in 0 until min(d.size, 60_000)) {
-                    val w = d.words[i]
-                    if (w.length >= 2 && w.all { it.isLetter() || it == '\'' || it == '-' }) list += w to kotlin.math.ln(1f + i / 20f)
-                }
-                glideCache[code] = list
-            } else {
-                // Пока словарь догружается в фоне, отдаём базовый набор слов, чтобы свайп сработал сразу.
-                val seed = when (code) {
-                    "ru" -> RU_SEED
-                    "en" -> EN_SEED
-                    else -> ""
-                }
-                seed.split(' ').forEachIndexed { idx, w ->
-                    if (w.length >= 2) list += w to kotlin.math.ln(1f + idx / 10f)
-                }
-            }
-            list
+        val d = dictFor(lang) ?: return initialGlideLexicon(lang, code)
+        val ver = userWordsVersion.get()
+        glideSnapshotCache[lang.id]?.let { snap ->
+            if (snap.dictionary === d && snap.wordsVersion == ver) return snap.lexicon
         }
-        val prefix = "${lang.id}:"
-        val out = LinkedHashMap<String, Float>(base.size + 64)
-        for ((w, p) in base) out[w] = p
-        for ((k, n) in userWords) {
-            if (!k.startsWith(prefix)) continue
-            val w = k.substring(prefix.length)
-            if (w.length < 2 || !w.all { it.isLetter() || it == '\'' || it == '-' } || (n < LEARNED && w !in out)) continue
-            // выученное слово — как одно из пары сотен самых частых, и тем частотнее, чем чаще набрано
+        val base = glideCache[code]?.takeIf { it.dictionary === d }
+            ?: GlideBase(d).also { glideCache[code] = it }
+        val langUser = userWordsByLang[lang.id]
+        val structVer = glideStructureVersion.get()
+        if (langUser.isNullOrEmpty()) {
+            val wrapped = VersionedGlideLexicon(base.words, structVer, base.endpoints, d)
+            glideSnapshotCache[lang.id] = CachedGlideSnapshot(d, ver, wrapped)
+            return wrapped
+        }
+        var result: PersonalizedGlideWords? = null
+        for ((raw, n) in langUser) {
+            val w = glideSpelling(lang, raw)
+            val index = base.indexOf(w)
+            if (index < 0 && (n < LEARNED || w.length < 2 || !w.all(::isWordChar))) continue
             val pen = max(0f, 3f - kotlin.math.ln(1f + n))
-            out[w] = min(out[w] ?: Float.MAX_VALUE, pen)
+            if (index >= 0 && pen >= base.words[index].second) continue
+            val out = result ?: PersonalizedGlideWords(base.words).also { result = it }
+            if (index < 0) out.append(w to pen)
+            else if (pen < out[index].second) out.setPrior(index, w to pen)
+        }
+        val wrapped = VersionedGlideLexicon(result ?: base.words, structVer, base.endpoints, d)
+        glideSnapshotCache[lang.id] = CachedGlideSnapshot(d, ver, wrapped)
+        return wrapped
+    }
+
+    /** Короткий запасной список до загрузки основного словаря. */
+    private fun initialGlideLexicon(lang: KeyboardLanguage, code: String): List<Pair<String, Float>> {
+        val seed = when (code) {
+            "ru" -> RU_SEED
+            "en" -> EN_SEED
+            else -> ""
+        }
+        val out = LinkedHashMap<String, Float>()
+        seed.split(' ').forEachIndexed { i, w ->
+            if (w.length >= 2) out[w] = kotlin.math.ln(1f + i / 10f)
+        }
+        if (lang.baseId == "ru") {
+            for (word in hyphenated.values) out[word] = kotlin.math.ln(1f + out.size / 10f)
+        }
+        appContext?.let { ctx ->
+            readMyWords(ctx)[code]?.forEachIndexed { i, word ->
+                val w = word.lowercase()
+                if (w.length >= 2 && w.all(::isWordChar)) out[w] = kotlin.math.ln(1f + i / 10f)
+            }
+        }
+        val langUser = userWordsByLang[lang.id]
+        if (!langUser.isNullOrEmpty()) {
+            for ((raw, n) in langUser) {
+                val w = glideSpelling(lang, raw)
+                if (w.length < 2 || !w.all(::isWordChar) || (n < LEARNED && w !in out)) continue
+                out[w] = min(out[w] ?: Float.MAX_VALUE, max(0f, 3f - kotlin.math.ln(1f + n)))
+            }
         }
         return out.toList()
     }
+
+    // Called on pointer up. Never start a dictionary load on the UI thread.
+    internal fun frequentPair(lang: KeyboardLanguage, pair: String): Boolean =
+        pair.length == 2 && (dicts[lang.dict ?: lang.id]?.rank?.get(pair) ?: Int.MAX_VALUE) < 500
+
+    internal fun commonWord(lang: KeyboardLanguage, word: String): Boolean =
+        word.length >= 3 && word.all { it.isLetter() } &&
+            (dictFor(lang)?.rank?.get(word.lowercase()) ?: Int.MAX_VALUE) < 15_000
 
     /** Слово знакомо: есть в словаре любого загруженного языка с тем же алфавитом или набрано вами хотя бы дважды. */
     private fun isKnown(lower: String, lang: KeyboardLanguage): Boolean {
@@ -1439,8 +1694,8 @@ object WordPredictorEngine {
         rejectedUntil.remove(key)
         return false
     }
-    /** Своё исправление уверенное (см. correctionLower). */
-    private val confident = ConcurrentHashMap<String, Boolean>()
+    // Уверенность относится к конкретному расчёту с его контекстом и касаниями.
+    internal data class Correction(val text: String?, val confident: Boolean = false)
     /**
      * Сколько раз системная проверка назвала «словом из словаря» явную опечатку. Без словаря языка она так
      * отвечает на всё подряд — после трёх таких ответов её мнение для языка не учитывается до перезапуска.
@@ -1453,10 +1708,15 @@ object WordPredictorEngine {
     private val systemFalsePositives = ConcurrentHashMap<String, MutableSet<String>>()
 
     fun rejectCorrection(lang: KeyboardLanguage, word: String) {
-        rejectedUntil[uKey(lang, word.trim().lowercase())] = System.currentTimeMillis() + REJECT_MS
+        rejectedUntil[uKey(lang, lookupForm(word.trim(), lang))] = System.currentTimeMillis() + REJECT_MS
     }
 
     private fun baseLetter(c: Char): Char = foldChar(c)
+
+    private fun collapseRepeats(s: String): String = buildString(s.length) {
+        var prev = '\u0000'
+        for (c in s) if (c != prev) { append(c); prev = c }
+    }
 
     private fun adjacent(lang: KeyboardLanguage, a: Char, b: Char): Boolean {
         val pa = lang.keyPositions[a] ?: return false
@@ -1535,16 +1795,19 @@ object WordPredictorEngine {
      * Буквы, которые путают на слух, а не пальцем: «спосибо», «сигодня», «дила».
      * Такие ошибки — самые частые в русском, поэтому стоят дешевле промаха по далёкой клавише.
      */
-    private val SOUND_ALIKE: Set<String> = buildSet {
+    private val SOUND_ALIKE = run {
         val ru = listOf("ао", "еи", "ея", "иы", "еэ", "юу", "ёо", "шщ", "ьъ", "зс", "дт", "бп", "вф", "гк", "жш", "цс", "ия")
         val latin = listOf("ae", "ei", "io", "ou", "ua", "ai", "eo", "yi", "ck", "cs", "sz", "sc")
-        for (p in ru + latin) {
-            add(p)
-            add(p.reversed())
+        val pairs = ru + latin
+        val table = arrayOfNulls<String>(pairs.maxOf { maxOf(it[0], it[1]) }.code + 1)
+        for ((a, b) in pairs.map { it[0] to it[1] }) {
+            table[a.code] = table[a.code].orEmpty() + b
+            table[b.code] = table[b.code].orEmpty() + a
         }
+        table
     }
 
-    private fun soundAlike(a: Char, b: Char) = "$a$b" in SOUND_ALIKE
+    private fun soundAlike(a: Char, b: Char) = SOUND_ALIKE.getOrNull(a.code)?.contains(b) == true
 
     /** Мягкие буквы, которые чаще всего пропускают при быстром наборе. */
     private fun softLetter(c: Char) = c == 'ь' || c == 'ъ' || c == 'й' || c == '\'' || c == '-'
@@ -1557,22 +1820,38 @@ object WordPredictorEngine {
         if (a == b) return 0f
         if (baseLetter(a) == baseLetter(b)) return Typo.subAccent
         val sound = if (soundAlike(a, b)) Typo.subSound else Typo.subFar
-        if (touch != null && lang.keyPositions.containsKey(a) && lang.keyPositions.containsKey(b)) {
-            val spatial = touchCost(lang, a, touch, b) - touchCost(lang, a, touch, a)
+        val p = lang.keyPositions[a] ?: return min(sound, Typo.subFar)
+        val q = lang.keyPositions[b] ?: return min(sound, Typo.subFar)
+        if (touch != null) {
+            val x = p.second + touch.dx
+            val y = p.first + touch.dy
+            val dx = (x - q.second) / Typo.sigmaX
+            val dy = (y - q.first) / Typo.sigmaY
+            val ox = (x - p.second) / Typo.sigmaX
+            val oy = (y - p.first) / Typo.sigmaY
+            val spatial = 0.5f * (dx * dx + dy * dy) - 0.5f * (ox * ox + oy * oy)
             return min(sound, spatial.coerceIn(Typo.subMin, Typo.subFar))
         }
-        return min(sound, if (adjacent(lang, a, b)) Typo.subNear else Typo.subFar)
+        val near = abs(p.first - q.first) <= 1f && abs(p.second - q.second) <= 1.01f
+        return min(sound, if (near) Typo.subNear else Typo.subFar)
     }
+
+    // У синхронного исправления и фоновых подсказок свои буферы. Храним только
+    // числовые цены, без ссылок на введённый текст и координаты касаний.
+    private const val MAX_EDIT_LENGTH = 30
+    private val editRows = ThreadLocal.withInitial { Array(4) { FloatArray(MAX_EDIT_LENGTH + 1) } }
 
     /** Цена превращения набранного typed в слово dict (взвешенное расстояние Дамерау–Левенштейна), выход после limit. */
     private fun editCost(lang: KeyboardLanguage, typed: String, dict: String, limit: Float, touches: List<KeyTouch?>?): Float {
         val n = typed.length
         val m = dict.length
-        if (n > 30 || m > 30) return Float.MAX_VALUE
-        var prev2 = FloatArray(m + 1)
-        var prev = FloatArray(m + 1)
+        if (n > MAX_EDIT_LENGTH || m > MAX_EDIT_LENGTH) return Float.MAX_VALUE
+        val rows = editRows.get()!!
+        var prev2 = rows[0]
+        var prev = rows[1]
+        prev[0] = 0f
         // пропущенная буква: удвоенную («класный» → «классный») и мягкий знак пропускают чаще всего
-        val insCost = FloatArray(m + 1)
+        val insCost = rows[2]
         for (j in 1..m) {
             val b = dict[j - 1]
             insCost[j] = when {
@@ -1582,7 +1861,7 @@ object WordPredictorEngine {
             }
             prev[j] = prev[j - 1] + insCost[j]
         }
-        var cur = FloatArray(m + 1)
+        var cur = rows[3]
         // перестановка смотрит на два ряда назад — выходим, только если оба ряда уже дороже лимита
         var prevMin = 0f
         for (i in 1..n) {
@@ -1616,34 +1895,60 @@ object WordPredictorEngine {
     /** Редкость слова: −ln частоты по закону Ципфа, с точностью до константы. */
     private fun freqCost(rank: Int): Float = Typo.lmScale * kotlin.math.ln(1f + rank / Typo.lmK)
 
-    /** Бонус за то, что слово часто идёт после предыдущего («доброе» → «утро») или пары слов («how are» → «you»). */
-    private fun contextBonus(lang: KeyboardLanguage, prev: String, w: String): Float {
-        if (prev.isEmpty()) return 0f
-        var bonus = 0f
-        val n = userBigrams["${lang.id}:$prev|$w"] ?: 0
-        if (n > 0) bonus += min(2.6f, 0.95f + 0.6f * kotlin.math.ln(1f + n))
-        val p2 = prev2Local.get().orEmpty()
-        if (p2.isNotEmpty()) {
-            val tn = userTrigrams["${lang.id}:$p2|$prev|$w"] ?: 0
-            if (tn > 0) bonus += min(3.4f, 1.4f + 0.8f * kotlin.math.ln(1f + tn))
-        }
-        val curatedTri = if (p2.isNotEmpty()) when (lang.baseId) {
-            "ru" -> ruTrigrams["$p2|$prev"]
-            "en" -> enTrigrams["$p2|$prev"]
+    // Включая промахи: неизвестное предыдущее слово ищем в файле один раз на
+    // запрос, а не для каждого из десятков кандидатов. В общем кэше его нет.
+    private class ContextRows(lang: KeyboardLanguage, val prev: String, p2: String) {
+        private val pair = if (p2.isEmpty()) null else "$p2|$prev"
+        private val dictionary = dicts[lang.dict ?: lang.id]
+        val bi = dictionary?.bigrams?.row(prev)
+        val tri = pair?.let { dictionary?.trigrams?.row(it) }
+        val biPrefix = "${lang.id}:$prev|"
+        val triPrefix = pair?.let { "${lang.id}:$it|" }
+        val curatedTri = if (pair != null) when (lang.baseId) {
+            "ru" -> ruTrigrams[pair]
+            "en" -> enTrigrams[pair]
             else -> null
         } else null
-        val triIdx = curatedTri?.indexOf(w) ?: -1
-        if (triIdx >= 0) bonus += (2.3f - triIdx * 0.25f).coerceAtLeast(1.1f)
-        val builtin = when (lang.baseId) {
+        val curatedBi = when (lang.baseId) {
             "ru" -> ruBigrams[prev]
             "en" -> enBigrams[prev]
             else -> null
         }
-        val biIdx = builtin?.indexOf(w) ?: -1
+    }
+
+    private val contextRowsLocal = ThreadLocal<ContextRows>()
+
+    private fun contextRows(lang: KeyboardLanguage, prev: String): ContextRows {
+        val active = contextRowsLocal.get()
+        if (active?.prev == prev) return active
+        val result = ContextRows(lang, prev, prev2Local.get().orEmpty())
+        // При проверке разбиения слова не вытесняем основной контекст.
+        if (active == null) contextRowsLocal.set(result)
+        return result
+    }
+
+    /** Бонус за то, что слово часто идёт после предыдущего («доброе» → «утро») или пары слов («how are» → «you»). */
+    private fun contextBonus(lang: KeyboardLanguage, prev: String, w: String): Float {
+        if (prev.isEmpty()) return 0f
+        return contextBonus(contextRows(lang, prev), w)
+    }
+
+    private fun contextBonus(rows: ContextRows, w: String): Float {
+        var bonus = 0f
+        if (userBigrams.isNotEmpty()) {
+            val n = userBigrams[rows.biPrefix + w] ?: 0
+            if (n > 0) bonus += min(2.6f, 0.95f + 0.6f * kotlin.math.ln(1f + n))
+        }
+        if (rows.triPrefix != null && userTrigrams.isNotEmpty()) {
+            val tn = userTrigrams[rows.triPrefix + w] ?: 0
+            if (tn > 0) bonus += min(3.4f, 1.4f + 0.8f * kotlin.math.ln(1f + tn))
+        }
+        val triIdx = rows.curatedTri?.indexOf(w) ?: -1
+        if (triIdx >= 0) bonus += (2.3f - triIdx * 0.25f).coerceAtLeast(1.1f)
+        val biIdx = rows.curatedBi?.indexOf(w) ?: -1
         if (biIdx >= 0) bonus += (1.55f - biIdx * 0.14f).coerceAtLeast(0.75f)
-        val d = dicts[lang.dict ?: lang.id]
-        val biCost = d?.bigrams?.cost(prev, w) ?: -1f
-        val triCost = if (p2.isNotEmpty()) d?.trigrams?.cost("$p2|$prev", w) ?: -1f else -1f
+        val biCost = rows.bi?.cost(w) ?: -1f
+        val triCost = rows.tri?.cost(w) ?: -1f
         val biBonus = if (biCost >= 0f) (Typo.ctxWeight * (Typo.ctxCap - biCost)).coerceAtLeast(0.2f) else 0f
         val triBonus = if (triCost >= 0f) (Typo.ctxWeight * 1.32f * (Typo.ctxCap - triCost)).coerceAtLeast(0.35f) else 0f
         bonus += when {
@@ -1697,13 +2002,15 @@ object WordPredictorEngine {
             }
             i++
         }
-        val prefixKey = "${lang.id}:$p"
-        var checked = 0
-        for ((k, n) in userWords) {
-            if (checked++ and 255 == 0) checkActive?.invoke()
-            if (n < LEARNED || k.length <= prefixKey.length || !k.startsWith(prefixKey)) continue
-            val c = k[prefixKey.length]
-            weights[c] = (weights[c] ?: 0f) + 0.01f * n
+        val bucket = if (p.isNotEmpty()) userWordsByPrefix["${lang.id}:${foldChar(p[0])}"] else userWordsByLang[lang.id]
+        if (!bucket.isNullOrEmpty()) {
+            var checked = 0
+            for ((w, n) in bucket) {
+                if (checked++ and 255 == 0) checkActive?.invoke()
+                if (n < LEARNED || w.length <= p.length || !w.startsWith(p)) continue
+                val c = w[p.length]
+                if (c.isLetter()) weights[c] = (weights[c] ?: 0f) + 0.01f * n
+            }
         }
         val total = weights.values.sum()
         val out = if (total <= 0f) emptyMap() else weights.mapValues { (_, v) -> kotlin.math.ln(v / total) }
@@ -1712,16 +2019,19 @@ object WordPredictorEngine {
         return out
     }
 
-    /** Бонус слову свайпа за предыдущее слово («доброе» → «утро»). */
-    fun glideContext(lang: KeyboardLanguage, previous: String): (String) -> Float {
+    /** Бонус слову свайпа за предыдущее слово и пару слов («доброе» → «утро», «как дела» → «сегодня»). */
+    fun glideContext(lang: KeyboardLanguage, previous: String, previous2: String = ""): (String) -> Float {
         val p = previous.trim().lowercase()
-        return { w -> if (p.isEmpty()) 0f else contextBonus(lang, p, w) }
+        if (p.isEmpty()) return { 0f }
+        val p2 = previous2.trim().lowercase()
+        val rows = ContextRows(lang, p, p2)
+        return { w -> contextBonus(rows, w) }
     }
 
     /** Свои слова: набранное много раз дешевле. */
     private fun userBonus(lang: KeyboardLanguage, w: String): Float = 0.8f * kotlin.math.ln(1f + userCount(lang, w))
 
-    private class Candidate(val word: String, val cost: Float, val score: Float, val rank: Int)
+    internal class Candidate(val word: String, val cost: Float, val score: Float, val rank: Int)
 
     /** Расчёт для устаревшего набора прерывается: пока считали, пользователь уже нажал следующую букву. */
     private class Cancelled : RuntimeException() {
@@ -1737,40 +2047,131 @@ object WordPredictorEngine {
     }
 
     /** Ближайшие слова словаря к набранному: score = цена ошибок + редкость − контекст (меньше — вероятнее). */
-    private fun nearWords(
+    internal fun nearWords(
         lower: String,
         lang: KeyboardLanguage,
         maxCost: Float,
         limit: Int = 4,
         prev: String = "",
-        touches: List<KeyTouch?>? = null
+        touches: List<KeyTouch?>? = null,
+        multiTouch: Boolean = false
     ): List<Candidate> {
+        if (lower.length > MAX_EDIT_LENGTH) return emptyList()
         val d = dictFor(lang) ?: return emptyList()
         val maxLenDiff = if (lower.length <= 4) 1 else 2
         val p = prev.trim().lowercase()
         val best = ArrayList<Candidate>()
         checkCancelled()
-        // кандидаты из индекса SymSpell; варианты с диакритикой (sa→să, fara→fără, saptamana→săptămână)
+        // кандидаты из индекса SymSpell; варианты с диакритикой и свёрнутые повторы («оформленый»→«оформленный», «Missisipi»→«Mississippi»)
         val idx = HashSet<Int>()
         d.similar(lower, idx)
+        d.lookupCollapsed(lower, idx)
         val plain = foldWord(lower)
-        if (plain != lower) d.similar(plain, idx)
+        if (plain != lower) {
+            d.similar(plain, idx)
+            d.lookupCollapsed(plain, idx)
+        }
         for (di in d.diacriticMatches(plain)) idx += di
+        // Повторная орфографическая согласная + ещё одна правка (только для длинных слов от 7 букв)
+        if (lower.length >= 7) {
+            val allowedDup = if (lang.baseId == "en") "clmnprsfbgd" else "нслмпкфрбгжз"
+            var hasSpellingDup = false
+            for (i in 1 until lower.length - 1) {
+                if (lower[i] == lower[i + 1] && lower[i] in allowedDup) { hasSpellingDup = true; break }
+            }
+            if (hasSpellingDup) {
+                val col = collapseRepeats(lower)
+                if (col.length >= 5) d.similar(col, idx)
+            }
+            // Перестановка соседних + ещё одна правка («acheivment»→«achievement», «возращаеться»→«возвращается»),
+            // но только если сама перестановка не является редким словом словаря («опечтаки»→«опечатки», а не «отпечатки»).
+            val swChars = lower.toCharArray()
+            var rareSwapHit = false
+            for (i in 0 until swChars.size - 1) {
+                if (swChars[i] == swChars[i + 1]) continue
+                val tmp = swChars[i]; swChars[i] = swChars[i + 1]; swChars[i + 1] = tmp
+                if ((d.rare?.rankOf(String(swChars)) ?: -1) >= 0) {
+                    rareSwapHit = true
+                    swChars[i + 1] = swChars[i]; swChars[i] = tmp
+                    break
+                }
+                swChars[i + 1] = swChars[i]; swChars[i] = tmp
+            }
+            if (!rareSwapHit) {
+                for (i in 0 until swChars.size - 1) {
+                    if (swChars[i] == swChars[i + 1]) continue
+                    val tmp = swChars[i]; swChars[i] = swChars[i + 1]; swChars[i + 1] = tmp
+                    d.similarNear(String(swChars), idx)
+                    swChars[i + 1] = swChars[i]; swChars[i] = tmp
+                }
+            }
+        }
         // две ошибки пальцем («скпзатб» → «сказать») индекс с одной удалённой буквой не находит:
         // ищем ещё от вариантов набранного, где одна буква заменена правдоподобной соседней
         if (lower.length >= 3) {
             val chars = lower.toCharArray()
+            val uncertain = if (multiTouch && lower.length in 4..18 && touches != null) {
+                ArrayList<Pair<Int, Char>>(9)
+            } else null
             for (i in chars.indices) {
                 val a = chars[i]
                 for (c in plausibleKeys(lang, a, touches?.getOrNull(i))) {
                     chars[i] = c
-                    d.similarNear(String(chars), idx)
+                    val variant = String(chars)
+                    d.similarNear(variant, idx)
+                    if (lower.length >= 7) d.lookupCollapsed(variant, idx)
+                    if (uncertain != null && uncertain.size < 9) {
+                        val tap = touches?.getOrNull(i)
+                        if (tap != null && max(abs(tap.dx), abs(tap.dy)) >= 0.26f && subCost(lang, a, c, tap) < 3.2f) {
+                            uncertain.add(i to c)
+                        }
+                    }
                 }
                 chars[i] = a
             }
+            // Два или три+ вероятных промаха у границ клавиш и ещё одна правка в словарном индексе.
+            if (uncertain != null && uncertain.size >= 2) {
+                for (i in 1 until uncertain.size) {
+                    val (a, x) = uncertain[i]
+                    chars[a] = x
+                    for (j in 0 until i) {
+                        val (b, y) = uncertain[j]
+                        if (a == b) continue
+                        chars[b] = y
+                        d.similarNear(String(chars), idx)
+                        chars[b] = lower[b]
+                    }
+                    chars[a] = lower[a]
+                }
+                // При быстром/небрежном наборе (3+ промаха у границ клавиш) пробуем комбинации лучших замен по разным позициям.
+                val byPos = LinkedHashMap<Int, Pair<Char, Float>>()
+                for ((pos, ch) in uncertain) {
+                    val sc = subCost(lang, lower[pos], ch, touches?.getOrNull(pos))
+                    val prevBest = byPos[pos]
+                    if (prevBest == null || sc < prevBest.second) byPos[pos] = ch to sc
+                }
+                if (byPos.size >= 3) {
+                    val topPos = byPos.entries.sortedBy { it.value.second }.take(5)
+                    val kCount = topPos.size
+                    // Все подмножества из 3..kCount замен (при kCount <= 5 это максимум 16 вариантов!)
+                    val masks = 1 shl kCount
+                    for (mask in 7 until masks) {
+                        if (Integer.bitCount(mask) < 3) continue
+                        for (bit in 0 until kCount) {
+                            if ((mask and (1 shl bit)) != 0) chars[topPos[bit].key] = topPos[bit].value.first
+                        }
+                        d.similarNear(String(chars), idx)
+                        for (bit in 0 until kCount) {
+                            if ((mask and (1 shl bit)) != 0) chars[topPos[bit].key] = lower[topPos[bit].key]
+                        }
+                    }
+                }
+            }
         }
         checkCancelled()
+        var checked = 0
         for (i in idx) {
+            if (checked++ and 63 == 0) checkCancelled()
             val w = d.words[i]
             if (abs(w.length - lower.length) > maxLenDiff || w == lower) continue
             val cost = editCost(lang, lower, w, maxCost, touches)
@@ -1782,17 +2183,40 @@ object WordPredictorEngine {
         return best.distinctBy { it.word }.take(limit)
     }
 
-    /** Клавиши, которые палец мог иметь в виду вместо нажатой a: соседние (по касанию — только близкие) и похожие на слух. */
-    private fun plausibleKeys(lang: KeyboardLanguage, a: Char, touch: KeyTouch?): List<Char> {
-        val out = ArrayList<Char>(6)
-        for (c in lang.keyPositions.keys) {
-            if (c == a || !c.isLetter()) continue
-            val ok = if (adjacent(lang, a, c)) {
-                touch == null || touchCost(lang, a, touch, c) - touchCost(lang, a, touch, a) < 5f
-            } else soundAlike(a, c)
-            if (ok) out += c
+    private class PlausibleNeighborhood(val keys: List<Char>, val adjacentKeys: Set<Char>)
+
+    private class PlausibleLayout(val language: KeyboardLanguage) {
+        val byKey = HashMap<Char, PlausibleNeighborhood>()
+    }
+
+    // Only the most recent layout is held by each typing/prediction thread. Compare
+    // by identity: stock and custom layouts can share a language ID but not geometry.
+    private val plausibleLayout = ThreadLocal<PlausibleLayout>()
+
+    /** Nearby keys and similar sounds, in the original keyboard-key order. */
+    internal fun plausibleKeys(lang: KeyboardLanguage, a: Char, touch: KeyTouch?): List<Char> {
+        val index = plausibleLayout.get()?.takeIf { it.language === lang }
+            ?: PlausibleLayout(lang).also { plausibleLayout.set(it) }
+        val neighborhood = index.byKey[a] ?: run {
+            val keys = ArrayList<Char>(6)
+            val nearby = HashSet<Char>()
+            for (c in lang.keyPositions.keys) {
+                if (c == a || !c.isLetter()) continue
+                val isAdjacent = adjacent(lang, a, c)
+                if (isAdjacent) nearby += c
+                if (isAdjacent || soundAlike(a, c)) keys += c
+            }
+            PlausibleNeighborhood(keys, nearby).also {
+                // Words under an external cursor may contain letters not on
+                // this layout; do not retain arbitrary input characters.
+                if (a in lang.keyPositions) index.byKey[a] = it
+            }
         }
-        return out
+        if (touch == null || neighborhood.adjacentKeys.isEmpty()) return neighborhood.keys
+        val ownCost = touchCost(lang, a, touch, a)
+        return neighborhood.keys.filter { c ->
+            c !in neighborhood.adjacentKeys || touchCost(lang, a, touch, c) - ownCost < 5f
+        }
     }
 
     /** Однобуквенные слова, которые можно отделить пропущенным пробелом. */
@@ -1805,7 +2229,7 @@ object WordPredictorEngine {
     private val RU_SINGLE = setOf("в", "с", "и", "к", "у", "я", "а", "о")
 
     /** Пропущенный пробел: «приветкак» → «привет как», «вкино» → «в кино». Возвращает пару и её цену. */
-    private fun splitWords(lower: String, lang: KeyboardLanguage, normal: Boolean): Pair<String, Float>? {
+    private fun splitWords(lower: String, lang: KeyboardLanguage, normal: Boolean, prev: String): Pair<String, Float>? {
         if (lower.length < (if (normal) 5 else 6)) return null
         val d = dictFor(lang) ?: return null
         // обе части — частые слова: иначе «вкусняшка» превращается в «вкус няшка»
@@ -1819,7 +2243,11 @@ object WordPredictorEngine {
             if (r.length == 1 && !singleLetterWord(lang, r)) continue
             val rl = d.rank[l]?.takeIf { it <= maxRank } ?: continue
             val rr = d.rank[r]?.takeIf { it <= maxRank } ?: continue
-            val score = Typo.split + freqCost(rl) + freqCost(rr) - contextBonus(lang, l, r)
+            // Внутри пары второе слово следует за (предыдущим, первым).
+            val pairBonus = contextBonus(ContextRows(lang, l, prev), r)
+            if (r.length == 1 && pairBonus < 2.2f) continue
+            val firstBonus = contextBonus(lang, prev, l).coerceIn(0f, 3f)
+            val score = Typo.split + freqCost(rl) + freqCost(rr) - pairBonus - 0.6f * firstBonus
             if (score < bestScore) {
                 bestScore = score
                 bestText = "$l $r"
@@ -1909,7 +2337,9 @@ object WordPredictorEngine {
         variants.remove(lower)
         val best = HashMap<String, Candidate>()
         val maxCost = Typo.fuzzyMaxEdit
+        var checked = 0
         for (v in variants) {
+            if (checked++ and 31 == 0) checkCancelled()
             var i = lowerBound(d.sorted, v)
             if (i >= d.sorted.size || !d.sorted[i].startsWith(v)) continue
             // два самых частых слова с таким началом
@@ -1952,9 +2382,10 @@ object WordPredictorEngine {
         lang: KeyboardLanguage,
         strength: String,
         prev: String,
-        touches: List<KeyTouch?>?
-    ): String? {
-        if (lower.length < 2 || lower.any { !it.isLetter() && it != '\'' && it != '-' }) return null
+        touches: List<KeyTouch?>?,
+        allowRare: Boolean
+    ): Correction? {
+        if (lower.length < 2 || !lower.all(::isWordChar)) return null
         if (!lang.autoCorrect || !hasDictionary(lang)) return null
         val normal = strength == "NORMAL"
         val hasTouch = touches?.any { it != null } == true
@@ -1969,25 +2400,292 @@ object WordPredictorEngine {
         // промахнулись мимо другого («все», «по»). Такое исправление должно быть намного убедительнее обычного
         // Исправление в другое слово должно быть не менее вероятным, чем лучшее продолжение набранного
         val unfinished = unfinishedScore(lower, lang, prev).let { if (it == Float.MAX_VALUE) it else it + Typo.prefixSlack }
-        val all = nearWords(lower, lang, keep + 1f, 4, prev, touches)
+        val displaced = normal && len >= 4 &&
+            touches != null && touches.all { it != null } && touches.any { it != null && max(abs(it.dx), abs(it.dy)) > 0.1f }
+        val neural = displaced && (lang.baseId == "ru" || lang.baseId == "en")
+        val all = nearWords(lower, lang, keep + 1f, 4, prev, touches, multiTouch = displaced)
             .filter { if (len == 2) it.word.length == 2 && it.rank < 400 else true }
-        val cands = all.filter { it.word.startsWith(lower) || it.score <= unfinished }
+        // Normal edits search the frequent lexicon. For a long Russian word
+        // without a convincing match, check the compact dictionary for exactly
+        // one internal edit, never a guessed ending.
+        if (allowRare && normal && (lang.baseId == "ru" || lang.baseId == "en") && len in 6..20 && unfinished > keep + 1f &&
+            (all.isEmpty() || all.first().score > keep + 0.5f || all.first().cost > Typo.del) &&
+            touches != null && touches.size == len && touches.all { it != null } &&
+            userCount(lang, lower) == 0 && !isPersonal(lang, lower)) {
+            val dict = dictFor(lang)
+            val index = dict?.rare?.edges
+            if (index != null) {
+                // Only an actual one-key alternative competes with the
+                // packed spelling. A remote two-edit match is not a tie.
+                val best = all.firstOrNull()?.takeIf { it.cost <= Typo.del }
+                val clear = best == null || all.size == 1 || all[1].score - best.score >= 1.5f
+                val match = index.uniqueEdit(lower, best?.word) { i, c ->
+                    clear && adjacent(lang, lower[i], c) &&
+                        subCost(lang, lower[i], c, touches[i]) <= 0.55f / (Typo.sigmaX * Typo.sigmaX)
+                }
+                if (match != null && match !in dict.names && !RareWords.looksLikeNoise(match)) {
+                    return Correction(match, len >= 8)
+                }
+            }
+            if (len >= 7 && (all.isEmpty() || all.first().cost > Typo.swap + 0.5f || all.first().score > keep + 0.5f)) {
+                val swapped = dict?.rare?.uniqueSwap(lower)
+                if (swapped != null && swapped !in dict.names) {
+                    return Correction(swapped, len >= 8)
+                }
+            }
+        }
+        // Даже выученная пара не должна превращать larer в are ценой
+        // удаления двух разных букв. Удвоения по-прежнему стоят дешевле.
+        val eligible = all.filter {
+            val dropsTwo = it.word.length <= len - 2 && it.cost >= 2 * Typo.delNeighbor
+            !dropsTwo && (it.word.startsWith(lower) || it.score <= unfinished)
+        }
+        // Только для полного ряда реальных касаний. Известные слова, имена,
+        // осторожный режим и таблица явных опечаток проходят отдельными путями.
+        val cands = if (neural) {
+            eligible.map { c ->
+                val logit = TypingWeights.tap.score(tapFeatures(lower, c, touches, lang.baseId == "en"))
+                val adjustment = when {
+                    logit > 0f -> min(logit * 1.0f, 3.6f)
+                    c.cost <= Typo.ins -> 0f
+                    c.word.length == len && c.cost < Typo.subFar -> 0f
+                    else -> max(logit * 0.35f, -2f)
+                }
+                Candidate(c.word, c.cost, c.score - adjustment, c.rank)
+            }.sortedBy { it.score }
+        } else eligible
         val best = cands.firstOrNull()
-        val split = splitWords(lower, lang, normal)
-        if (split != null && split.second <= min(keep, unfinished) && (best == null || split.second < best.score)) return split.first
-        if (best == null || best.score > keep) return null
+        val split = splitWords(lower, lang, normal, prev)
+        if (split != null && split.second <= min(keep, unfinished) && (best == null || split.second < best.score)) return Correction(split.first)
+        if (best == null) {
+            // Tier-2 deep search: для длинных неизвестных слов с невозможным триграмом ищем 2-edit
+            // (1 удаление + 1 правка / свёрнутый повтор: «neccessary»→«necessary», «dissapear»→«disappear», «будующее»→«будущее»)
+            val dict = dictFor(lang)
+            val rareEdges = dict?.rare?.edges
+            val blockedByRare = rareEdges != null && rareEdges.hasAdjacentNeighbor(lower) { a, b -> adjacent(lang, a, b) }
+            if (normal && !blockedByRare && (lang.baseId == "ru" || lang.baseId == "en") && len in 7..22 &&
+                unfinished > keep + 1.5f && (rareEdges == null || rareEdges.support(lower) <= 1)) {
+                val deep = deepTwoEdit(lower, lang, prev, touches, keep)
+                if (deep != null) return Correction(deep, false)
+            }
+            // Tier-2B: когда основной словарь ничего не нашёл, проверяем редкий словарь на удвоенные буквы
+            if (allowRare && normal && !blockedByRare && (lang.baseId == "ru" || lang.baseId == "en") && len in 7..22 &&
+                unfinished > keep + 1f && touches != null && touches.size == len && touches.all { it != null } &&
+                userCount(lang, lower) == 0 && !isPersonal(lang, lower)) {
+                val spell = rareEdges?.uniqueSpellingEdit(lower, 135_000)
+                if (spell != null && spell !in dict.names && !RareWords.looksLikeNoise(spell)) {
+                    return Correction(spell, false)
+                }
+            }
+            return null
+        }
+        val second = cands.getOrNull(1)
+        val clearWinner = second == null || second.score - best.score >= 1.5f
+        // У длинного слова без близкого конкурента не отбрасываем единственную
+        // недорогую правку лишь из-за сравнительно низкой частоты в словаре.
+        if (normal && len >= 4 && clearWinner && !best.word.startsWith(lower)) {
+            // Несколько касаний у границы чаще означают быстрый набор с промахами.
+            // Для аккуратно набранных неизвестных слов порог остаётся строгим.
+            val edges = touches?.count { it != null && (abs(it.dx) >= 0.35f || abs(it.dy) >= 0.35f) } ?: 0
+            if (edges >= 2 && best.word.length >= len - 1) keep += 2.3f
+            else if (best.cost <= Typo.ins && (edges > 0 || best.cost == Typo.swap)) keep += 1.5f
+        }
+        // The small language packs often contain only inflected forms of a
+        // less frequent stem. Accept an isolated internal edit with complete
+        // key evidence, but do not complete prefixes or infer an ending.
+        val packLanguage = lang.baseId != "ru" && lang.baseId != "en"
+        if (normal && packLanguage && allowRare && len in 6..18 && best.score > keep &&
+            best.score <= keep + 2.25f && clearWinner && unfinished > best.score + 1f &&
+            touches != null && touches.size == len && touches.all { it != null } &&
+            best.word.first() == lower.first() && best.word.last() == lower.last() &&
+            !best.word.startsWith(lower) && best.word !in dictFor(lang)?.names.orEmpty()) {
+            val oneEdit = when (best.word.length - len) {
+                1 -> singleOmission(lower, best.word)
+                0 -> {
+                    val i = lower.indices.firstOrNull { lower[it] != best.word[it] } ?: return null
+                    val swap = i + 1 < len && lower[i] == best.word[i + 1] && lower[i + 1] == best.word[i] &&
+                        lower.regionMatches(i + 2, best.word, i + 2, len - i - 2)
+                    swap || (best.cost <= 0.55f / (Typo.sigmaX * Typo.sigmaX) &&
+                        adjacent(lang, lower[i], best.word[i]) &&
+                        lower.regionMatches(i + 1, best.word, i + 1, len - i - 1))
+                }
+                else -> false
+            }
+            if (oneEdit) return Correction(best.word)
+        }
+        var internalMiss = false
+        // A single adjacent-key miss in a long word can still be clear
+        // when the user hit the centre of the wrong key. A second plausible
+        // spelling, a prefix or a known word must never use this allowance.
+        if (normal && len >= 5 && hasTouch && best.rank < 15_000 && best.score > keep &&
+            len == best.word.length && unfinished > best.score + 1f) {
+            // Allow for rounding of key bounds by a few pixels. For a horizontal
+            // neighbour the spatial cost is (0.5 ± dx) / sigmaX². Apply the same
+            // tolerance to the runner-up margin and to the keep threshold.
+            val variance = Typo.sigmaX * Typo.sigmaX
+            val rounding = max(0f, best.cost - 0.5f / variance)
+            val i = lower.indices.firstOrNull { lower[it] != best.word[it] }
+            if (i != null && i in 1 until lower.lastIndex && best.cost <= 0.55f / variance &&
+                (second == null || second.score - best.score + rounding >= 1.5f) &&
+                touches?.getOrNull(i) != null && adjacent(lang, lower[i], best.word[i]) &&
+                lower.regionMatches(i + 1, best.word, i + 1, len - i - 1)) {
+                keep += 1.25f + rounding
+                internalMiss = best.rank < 3000 && keep - best.score >= 0.35f
+            }
+        }
+        if (best.score > keep) {
+            // Tier-2: строгий орфографический и 2-edit резерв — срабатывает ТОЛЬКО если Tier-1
+            // вернул бы null, и только если слово не совпадает в 1 соседнем нажатии с редким словом.
+            val dict = dictFor(lang)
+            val rareEdges = dict?.rare?.edges
+            val blockedByRareNeighbor = rareEdges != null && rareEdges.hasAdjacentNeighbor(lower) { a, b -> adjacent(lang, a, b) }
+            val typedSupport = rareEdges?.support(lower) ?: 0
+            if (normal && !blockedByRareNeighbor && (lang.baseId == "ru" || lang.baseId == "en") && len >= 6 &&
+                !best.word.startsWith(lower) && unfinished > best.score + 1.5f &&
+                (second == null || second.score - best.score >= 2.0f)) {
+                val collapsedSame = collapseRepeats(lower) == collapseRepeats(best.word)
+                val ruParticiple = lang.baseId == "ru" && ((best.word.endsWith("нно") && lower.endsWith("но")) ||
+                    (best.word.endsWith("нна") && lower.endsWith("на")) || (best.word.endsWith("нны") && lower.endsWith("ны")))
+                val isMissingDouble = collapsedSame && best.word.length > len && best.rank < 55_000 && !ruParticiple
+                val isExtraSpellingDouble = collapsedSame && best.word.length < len && len >= 8 && best.rank < 20_000 && run {
+                    val allowed = if (lang.baseId == "en") "clmnprsfbgd" else "нслмпкфрбгжз"
+                    (1..(len - 3)).any { k -> lower[k] == lower[k + 1] && lower[k] in allowed }
+                }
+                val isDoubleOnly = isMissingDouble || isExtraSpellingDouble
+                // Только внутренняя фонетическая замена (не первая и не последняя буква!) при редком/невозможном триграме
+                val singleMismatch = if (len == best.word.length) {
+                    var pos = -1
+                    for (k in 0 until len) {
+                        if (lower[k] != best.word[k]) {
+                            if (pos >= 0) { pos = -2; break }
+                            pos = k
+                        }
+                    }
+                    pos
+                } else -1
+                val isInternalSound = singleMismatch in 1 until (len - 1) &&
+                    best.cost <= Typo.subSound + 0.05f &&
+                    soundAlike(lower[singleMismatch], best.word[singleMismatch]) &&
+                    best.rank < 25_000 && best.score <= keep + 2.5f &&
+                    (typedSupport <= 1 || (best.rank < 8_000 && (second == null || second.score - best.score >= 3.0f) &&
+                        ((lang.baseId == "ru" && ((lower[singleMismatch] == 'а' && best.word[singleMismatch] == 'о') ||
+                            (lower[singleMismatch] == 'о' && best.word[singleMismatch] == 'а') ||
+                            (lower[singleMismatch] == 'и' && best.word[singleMismatch] == 'е') ||
+                            (lower[singleMismatch] == 'е' && best.word[singleMismatch] == 'и'))) ||
+                        (lang.baseId == "en" && lower[singleMismatch] in "aeiou" && best.word[singleMismatch] in "aeiou"))))
+                // Истинный 2-edit: только при редком/невозможном триграме (защита от валидных редких слов «убавляет», «устоялась»)
+                val isTrueTwoEdit = abs(len - best.word.length) == 2 ||
+                    (len == best.word.length && singleMismatch == -2) ||
+                    best.cost > Typo.del + 0.2f
+                val isClearTwoEdit = isTrueTwoEdit && typedSupport <= 1 && len >= 7 && best.rank < 25_000 &&
+                    best.cost <= 8.5f && best.score <= keep + 3.2f && lower.first() == best.word.first() &&
+                    (second == null || second.score - best.score >= 2.5f)
+                val tier2Accept = isDoubleOnly || isInternalSound || isClearTwoEdit
+                if (tier2Accept && !(lang.baseId == "ru" && best.word.endsWith("ться") && lower.endsWith("тся"))) {
+                    return Correction(best.word, isMissingDouble && best.rank < 20_000)
+                }
+            }
+            // Tier-2 deep 2-edit fallback («neccessary»→«necessary», «dissapear»→«disappear»):
+            // только когда среди 1-edit кандидатов ничего нет (не перебиваем отклонённые Tier-1 1-edit совпадения!)
+            if (normal && !blockedByRareNeighbor && (lang.baseId == "ru" || lang.baseId == "en") && len in 7..22 &&
+                best.cost > Typo.del + 0.2f && unfinished > keep + 1.5f && typedSupport <= 1) {
+                val deep = deepTwoEdit(lower, lang, prev, touches, keep)
+                if (deep != null) return Correction(deep, false)
+            }
+            // Tier-2B: единственная удвоенная согласная в редком словаре (ru_more / en_more)
+            if (allowRare && normal && !blockedByRareNeighbor && (lang.baseId == "ru" || lang.baseId == "en") && len in 7..22 &&
+                unfinished > keep + 1f && touches != null && touches.size == len && touches.all { it != null } &&
+                userCount(lang, lower) == 0 && !isPersonal(lang, lower)) {
+                val spell = rareEdges?.uniqueSpellingEdit(lower, 135_000)
+                if (spell != null && spell !in dict.names && !RareWords.looksLikeNoise(spell)) {
+                    return Correction(spell, false)
+                }
+            }
+            return null
+        }
+        // «Делат» can be an unfinished infinitive or a missing vowel in
+        // «делает». Do not choose an ending by frequency alone.
+        if (lang.baseId == "ru" && len >= 5 && lower.endsWith('т') && best.word == lower + "ь" &&
+            ambiguousVerbEnding(lower, lang) && !strongContinuation(lang, prev, best.word)) return null
+        // Последняя буква может быть окончанием редкой формы (например,
+        // «организмам»). При точном нажатии не отбрасываем её без контекста.
+        if (lang.baseId == "ru" && len >= 5 && best.word.length == len - 1 &&
+            lower.startsWith(best.word) && lower.last() != best.word.last() &&
+            contextBonus(lang, prev, best.word) < 1f) {
+            val end = touches?.lastOrNull()
+            if (end != null && abs(end.dx) < 0.3f && abs(end.dy) < 0.3f) return null
+        }
         // дописывание наугад: «зна» может быть и «знаю», и «знал», и «знак» — не выбираем за человека
         if (best.word.startsWith(lower) && cands.any { it !== best && it.word.startsWith(lower) && it.score - best.score < Typo.extAmbiguous }) return null
-        val second = cands.getOrNull(1)
-        // в осторожном режиме два почти равных варианта — не угадываем
-        if (!normal && second != null && second.score - best.score < Typo.ambiguousSafe) return null
+        // Частотность сама по себе не разрешает ничью. У короткого обрывка
+        // без контекста не угадываем пропущенную букву.
+        val margin = when {
+            !normal -> Typo.ambiguousSafe
+            // A small frequency table alone cannot reliably select a missing letter.
+            // Retain clear swaps and use fresh context or off-centre taps when present.
+            lang.baseId != "ru" && lang.baseId != "en" && !displaced &&
+                best.cost != Typo.swap && contextBonus(lang, prev, best.word) < 1f -> 1.25f
+            hasTouch && best.cost <= 1f -> 0.15f
+            else -> 0.4f
+        }
+        if (second != null && second.score - best.score < margin &&
+            !strongContinuation(lang, prev, best.word)) return null
+        if (len <= 3 && best.word.startsWith(lower) && contextBonus(lang, prev, best.word) < 1f) return null
         // уверенное исправление — его не отменяет системная проверка (включая явные 1-буквенные
         // опечатки в частых словах вроде «дривет» → «привет», которые MIUI/HyperOS spellchecker иногда пропускает)
-        val clearWinner = second == null || second.score - best.score >= 1.5f
-        confident[uKey(lang, lower)] = clearWinner && (
+        val confident = clearWinner && (
             keep - best.score >= 3f ||
                 (len >= 4 && best.rank < 3000 && keep - best.score >= 0.35f)
             )
+        return Correction(best.word, confident || internalMiss || strongContinuation(lang, prev, best.word))
+    }
+
+    /**
+     * Глубокий поиск 2-edit орфографических ошибок («neccessary»→«necessary», «dissapear»→«disappear», «tommorrow»→«tomorrow»)
+     * через 1-delete + SymSpell/collapsed: вызывается ТОЛЬКО когда Tier-1 вернул null и у слова невозможный триграм.
+     */
+    private fun deepTwoEdit(
+        lower: String,
+        lang: KeyboardLanguage,
+        prev: String,
+        touches: List<KeyTouch?>?,
+        keep: Float
+    ): String? {
+        val d = dictFor(lang) ?: return null
+        val len = lower.length
+        val idx = HashSet<Int>(32)
+        for (i in 1 until len) {
+            val del = lower.removeRange(i, i + 1)
+            d.similar(del, idx)
+            d.lookupCollapsed(del, idx)
+        }
+        val col = collapseRepeats(lower)
+        if (col != lower && col.length >= 5) {
+            for (i in 1 until col.length) d.similarNear(col.removeRange(i, i + 1), idx)
+        }
+        if (idx.isEmpty()) return null
+        val maxCost = 8.6f
+        val p = prev.trim().lowercase()
+        var b1: Candidate? = null
+        var b2: Candidate? = null
+        for (i in idx) {
+            if (i >= 18_000) continue
+            val w = d.words[i]
+            if (w == lower || abs(w.length - len) > 2 || w.first() != lower.first() || w.last() != lower.last() || w.startsWith(lower)) continue
+            val cost = editCost(lang, lower, w, maxCost, touches)
+            if (cost > maxCost) continue
+            val score = cost + freqCost(i) - userBonus(lang, w) - contextBonus(lang, p, w)
+            if (b1 == null || score < b1.score) {
+                b2 = b1
+                b1 = Candidate(w, cost, score, i)
+            } else if (b2 == null || score < b2.score) {
+                b2 = Candidate(w, cost, score, i)
+            }
+        }
+        val best = b1 ?: return null
+        if (best.score > keep + 2.4f) return null
+        if (b2 != null && b2.score - best.score < 2.8f) return null
+        if (lang.baseId == "ru" && best.word.endsWith("ться") && lower.endsWith("тся")) return null
         return best.word
     }
 
@@ -2001,18 +2699,113 @@ object WordPredictorEngine {
         strength: String,
         prev: String,
         touches: List<KeyTouch?>?
-    ): String? {
-        if (touches == null || touches.none { it != null } || lower.length < 3) return null
+    ): Correction? {
+        if (touches == null || touches.none { it != null } || lower.length < 2) return null
         if (!lang.autoCorrect || !hasDictionary(lang) || userCount(lang, lower) > 0 || isPersonal(lang, lower)) return null
         if (lower.any { !it.isLetter() }) return null
         val d = dictFor(lang) ?: return null
         val r = d.rankOf(lower).takeIf { it >= 0 } ?: return null
         val normal = strength == "NORMAL"
+        // Короткие 2-буквенные «мусорные» слоги в редком словаре субтитров («га», «нв», «ti»):
+        // исправляем ТОЛЬКО в NORMAL при явном касании на границе супер-частой клавиши (rank < 250, subCost <= 0.9f).
+        if (lower.length == 2) {
+            if (!normal || (lang.baseId != "ru" && lang.baseId != "en") || r < 40_000 || contextBonus(lang, prev, lower) > 0f) return null
+            val c2 = nearWords(lower, lang, 1.0f, 2, prev, touches)
+            val b2 = c2.firstOrNull() ?: return null
+            if (b2.word.length == 2 && b2.rank < 250 && b2.cost <= 0.9f &&
+                (c2.size < 2 || c2[1].score - b2.score >= 1.2f)) {
+                return Correction(b2.word, false)
+            }
+            return null
+        }
         if (r < (if (normal) Typo.knownMinRank else Typo.knownMinRank * 2)) return null
         val margin = if (normal) Typo.knownMargin else Typo.knownMargin + 1.5f
         val keep = freqCost(r) - contextBonus(lang, prev, lower)
-        val best = nearWords(lower, lang, keep - margin, 2, prev, touches).firstOrNull() ?: return null
-        return if (keep - best.score >= margin) best.word else null
+        val checkOmission = normal && r >= 100_000 && lower.length >= 6 &&
+            touches.size == lower.length && touches.all { it != null }
+        // With no context or displaced taps, do not overwrite a valid
+        // spelling just because a different accent is more frequent.
+        if (lang.baseId != "ru" && lang.baseId != "en" && prev.isEmpty() &&
+            touches.all { it != null && max(abs(it.dx), abs(it.dy)) < 0.25f }) return null
+        val candidates = nearWords(lower, lang, keep - margin, 2, prev, touches)
+        val best = candidates.firstOrNull()
+        if (best != null) {
+            val shortRareBorder = normal && lower.length == 3 && r >= 45_000 && best.word.length == 3 &&
+                best.rank < 600 && best.cost <= 2.3f && contextBonus(lang, prev, lower) == 0f
+            val rejectCommon = (lang.baseId == "ru" && lower.endsWith('т') && best.word == lower + "ь" &&
+                !strongContinuation(lang, prev, best.word)) ||
+                (lower.length <= 3 && !shortRareBorder && best.cost > 1f && best.cost != Typo.swap && contextBonus(lang, prev, best.word) < 1f) ||
+                (lower.length == best.word.length && best.cost < Typo.swap &&
+                    lower.indices.count { lower[it] != best.word[it] } > 1 && !strongContinuation(lang, prev, best.word)) ||
+                (candidates.size > 1 && candidates[1].score - best.score < (if (normal) 0.4f else Typo.ambiguousSafe) &&
+                    !strongContinuation(lang, prev, best.word))
+            if (!rejectCommon) {
+                // Субтитры содержат и редкие варианты с пропущенным повтором (helo).
+                val missingDouble = normal && lower.length >= 4 && best.rank < 1000 &&
+                    best.word.length == lower.length + 1 && best.cost == Typo.insDouble
+                if (keep - best.score >= margin - (if (missingDouble) 0.5f else 0f)) {
+                    // Subtitle dictionaries can contain misspellings too. Retain the local
+                    // choice against a system "known" verdict only for a clear internal
+                    // omission with a very large frequency gap and no competing spelling.
+                    val omission = checkOmission && best.rank < 350 && best.cost <= Typo.ins &&
+                        !best.word.startsWith(lower) && !best.word.endsWith(lower) && singleOmission(lower, best.word) &&
+                        best.word !in d.names && keep - best.score >= 4f && contextBonus(lang, prev, lower) == 0f &&
+                        (candidates.size < 2 || candidates[1].score - best.score >= 2.5f)
+                    return Correction(best.word, omission)
+                }
+            }
+        }
+        // Глубокий хвост субтитров (ru_more / en_more) содержит частые опечатки («accomodate», «occured», «recieve», «коментарий»).
+        // Исправляем только однозначные внутренние опечатки с огромным перевесом частоты и без контекста в пользу опечатки.
+        val tailFloor = if (lang.baseId == "en") 45_000 else 85_000
+        if (normal && (lang.baseId == "ru" || lang.baseId == "en") && r >= tailFloor && lower.length >= 6 &&
+            contextBonus(lang, prev, lower) == 0f) {
+            val tailCands = nearWords(lower, lang, Typo.subSound + 0.1f, 2, prev, touches)
+            val tb = tailCands.firstOrNull() ?: return null
+            val rareEdges = d.rare?.edges
+            if (tb.rank < 15_000 && tb.word !in d.names && !tb.word.startsWith(lower) &&
+                (tailCands.size < 2 || tailCands[1].score - tb.score >= 2.2f)) {
+                val isMissingTailDouble = tb.word.length > lower.length &&
+                    collapseRepeats(lower) == collapseRepeats(tb.word) &&
+                    !(lang.baseId == "ru" && ((tb.word.endsWith("нно") && lower.endsWith("но")) ||
+                        (tb.word.endsWith("нна") && lower.endsWith("на")) ||
+                        (tb.word.endsWith("нны") && lower.endsWith("ны"))))
+                val isInternalSwap = tb.rank < 10_000 && tb.word.length == lower.length &&
+                    tb.cost <= Typo.swap + 0.05f && lower.first() == tb.word.first() && lower.last() == tb.word.last() &&
+                    (tailCands.size < 2 || tailCands[1].score - tb.score >= 2.5f)
+                val isZeroTrigramTypo = rareEdges != null && rareEdges.support(lower) == 0 && rareEdges.support(tb.word) >= 3 &&
+                    tb.rank < 12_000 && tb.cost <= Typo.subSound + 0.05f &&
+                    lower.first() == tb.word.first() && lower.last() == tb.word.last()
+                val deepTail = r >= (if (lang.baseId == "en") 65_000 else 115_000)
+                val isDeepInternalOmission = deepTail && lower.length >= 7 && tb.rank < 3_500 &&
+                    tb.cost <= Typo.ins + 0.05f && singleOmission(lower, tb.word) &&
+                    lower.first() == tb.word.first() && lower.last() == tb.word.last() &&
+                    (tailCands.size < 2 || tailCands[1].score - tb.score >= 3.0f)
+                val isDeepVowelSub = deepTail && lower.length >= 7 && tb.rank < 3_500 &&
+                    tb.word.length == lower.length && tb.cost <= Typo.subSound + 0.05f &&
+                    lower.first() == tb.word.first() && lower.last() == tb.word.last() &&
+                    (tailCands.size < 2 || tailCands[1].score - tb.score >= 3.0f) && run {
+                        var pos = -1
+                        for (k in 1 until lower.length - 1) {
+                            if (lower[k] != tb.word[k]) {
+                                if (pos >= 0) { pos = -2; break }
+                                pos = k
+                            }
+                        }
+                        pos > 0 && if (lang.baseId == "en") {
+                            lower[pos] in "aeiou" && tb.word[pos] in "aeiou" && soundAlike(lower[pos], tb.word[pos])
+                        } else {
+                            (lower[pos] == 'а' && tb.word[pos] == 'о') || (lower[pos] == 'о' && tb.word[pos] == 'а') ||
+                                (lower[pos] == 'е' && tb.word[pos] == 'и') || (lower[pos] == 'и' && tb.word[pos] == 'е')
+                        }
+                    }
+                if ((isMissingTailDouble || isInternalSwap || isZeroTrigramTypo || isDeepInternalOmission || isDeepVowelSub) &&
+                    !(lang.baseId == "ru" && tb.word.endsWith("ться") && lower.endsWith("тся"))) {
+                    return Correction(tb.word, isMissingTailDouble && tb.rank < 5_000)
+                }
+            }
+        }
+        return null
     }
 
     /**
@@ -2036,6 +2829,18 @@ object WordPredictorEngine {
     }
 
     /** Исправление из таблицы частых ошибок (встроенной и из словаря языка). */
+    // A hyphen is not a key on the letter layout. A repeated raw spelling
+    // must not acquire a cheaper, identical path than the standard form.
+    private val hyphenated by lazy {
+        ruTypos.filter { (raw, correct) -> '-' in correct && correct.replace("-", "") == raw }
+    }
+
+    private fun glideSpelling(lang: KeyboardLanguage, word: String): String {
+        if (lang.baseId != "ru") return word
+        val standard = hyphenated[word] ?: return word
+        return if (isPersonal(lang, word)) word else standard
+    }
+
     private fun typoFix(lang: KeyboardLanguage, lower: String): String? {
         val fix = when (lang.baseId) {
             "ru" -> ruTypos[lower]
@@ -2051,35 +2856,207 @@ object WordPredictorEngine {
         lang: KeyboardLanguage,
         strength: String = "SAFE",
         previous: String = "",
-        touches: List<KeyTouch?>? = null
+        touches: List<KeyTouch?>? = null,
+        previous2: String = ""
+    ): String? = correctionForCommit(word, lang, strength, previous, touches, previous2).text
+
+    // Один и тот же ограниченный расчёт до и во время пробела. Здесь нет
+    // чтения поля и запуска NeuralLM, даже если полный прогноз уже готов.
+    internal fun correctionForCommit(
+        word: String, lang: KeyboardLanguage, strength: String, previous: String,
+        touches: List<KeyTouch?>?, previous2: String
+    ): Correction {
+        return try {
+            prev2Local.set(lookupForm(previous2.trim(), lang))
+            autoCorrection(word, lang, strength, previous, touches) ?: Correction(null)
+        } finally {
+            contextRowsLocal.remove()
+            prev2Local.remove()
+            useNeuralInContextLocal.remove()
+        }
+    }
+
+    // Проверка отдельного слова не видит фразы, например «я очень рад».
+    private fun strongContinuation(lang: KeyboardLanguage, prev: String, word: String): Boolean {
+        if (prev.isEmpty() || prev2Local.get().isNullOrEmpty()) return false
+        val rows = contextRows(lang, prev)
+        return word in rows.curatedTri.orEmpty() || (rows.tri?.cost(word) ?: -1f) in 0f..3f
+    }
+
+    // В субтитрах склейки попали даже в основной словарь. Для известных
+    // слов рассматриваем только частые разговорные пары из ручного списка.
+    private fun joinedPhrases(bigrams: Map<String, List<String>>, starts: String) = buildMap {
+        for (first in starts.split(' ')) for (second in bigrams[first].orEmpty()) {
+            if (first.length + second.length >= 5) put(first + second, "$first $second")
+        }
+    }
+
+    private val ruJoined = joinedPhrases(ruBigrams, "как у не почему где когда что я ты вы мы")
+    private val enJoined = joinedPhrases(enBigrams, "how see are you i what when why we they can let tell do")
+
+    private fun joinedFix(lang: KeyboardLanguage, lower: String, prev: String): String? {
+        val phrase = when (lang.baseId) {
+            "ru" -> ruJoined[lower]
+            "en" -> enJoined[lower]
+            else -> null
+        } ?: return null
+        val dict = dictFor(lang) ?: return null
+        if (dict.rankOf(lower) < 15_000 || userCount(lang, lower) > 0 || isPersonal(lang, lower)) return null
+        if (prev.isNotEmpty() && contextBonus(lang, prev, lower) > 0f) return null
+        return phrase
+    }
+
+    private val ambiguousEnglish = setOf("cant", "wont", "lets", "goodnight", "incase")
+
+    // Normalize only for lookup. A known equivalent spelling stays exactly as typed.
+    internal fun lookupForm(word: String, lang: KeyboardLanguage): String {
+        val code = lang.dict ?: lang.id
+        val lower = if (code == "tr" || code == "az") {
+            word.replace('I', 'ı').replace('İ', 'i').lowercase()
+        } else word.lowercase()
+        if (lower.all { it.code < 128 }) return lower
+        val unified = lower.replace('’', '\'').replace('ʼ', '\'')
+        val normalized = if (unified.any { Character.getType(it) == Character.NON_SPACING_MARK.toInt() })
+            java.text.Normalizer.normalize(unified, java.text.Normalizer.Form.NFC) else unified
+        return Dictionaries.normalizeWord(code, normalized)
+    }
+
+    private fun protectedSpelling(clean: String, lower: String, lang: KeyboardLanguage): Boolean {
+        if (clean.drop(1).any { it.isUpperCase() }) return true
+        // Mixed scripts are often names or identifiers. Do not repair them across alphabets.
+        var script: Character.UnicodeScript? = null
+        for (c in lower) {
+            if (!c.isLetter() || c == 'ʼ') continue
+            val current = Character.UnicodeScript.of(c.code)
+            if (current == Character.UnicodeScript.COMMON || current == Character.UnicodeScript.INHERITED) continue
+            if (script != null && current != script) return true
+            script = current
+        }
+        val dict = dictFor(lang)
+        if (lower in dict?.names.orEmpty()) return true
+        return when (lang.baseId) {
+            "ru" -> lower.any { it.isLetter() && !isCyrillic(it) } ||
+                ('ё' in lower && dict != null && dict.rankOf(lower.replace('ё', 'е')) >= 0)
+            "en" -> lower.any { isCyrillic(it) } || lower in ambiguousEnglish
+            else -> false
+        }
+    }
+
+    // В таблице может оказаться удаление удвоенной буквы (hellp → help).
+    // Попадание у границы соседней клавиши даёт более точное свидетельство (hello).
+    private fun deletionAlternative(
+        lower: String, fix: String, lang: KeyboardLanguage, prev: String, touches: List<KeyTouch?>?
     ): String? {
+        if (touches == null || lower.length < 5 || lower.length != fix.length + 1) return null
+        val d = dictFor(lang) ?: return null
+        val next = if (prev.isEmpty()) null else contextRows(lang, prev).curatedTri
+        var match: String? = null
+        for (i in lower.indices) {
+            val touch = touches[i] ?: continue
+            if (next == null && max(abs(touch.dx), abs(touch.dy)) < 0.4f) continue
+            for (key in plausibleKeys(lang, lower[i], touch)) {
+                if (!adjacent(lang, lower[i], key)) continue
+                val candidate = lower.replaceRange(i, i + 1, key.toString())
+                if (subCost(lang, lower[i], key, touch) > 1f && candidate !in next.orEmpty()) continue
+                if ((d.rank[candidate] ?: continue) >= 5000) continue
+                if (match != null) return null
+                match = candidate
+            }
+        }
+        return match
+    }
+
+    private fun ambiguousVerbEnding(typed: String, lang: KeyboardLanguage): Boolean {
+        val stem = typed.dropLast(1)
+        return "еюияуа".any { isKnown(stem + it + 'т', lang) }
+    }
+
+    private fun singleOmission(typed: String, candidate: String): Boolean {
+        if (candidate.length != typed.length + 1) return false
+        var i = 0
+        while (i < typed.length && typed[i] == candidate[i]) i++
+        return candidate.regionMatches(i + 1, typed, i, typed.length - i)
+    }
+
+    // Short omissions often survive dictionary lookup as abbreviations. Use
+    // them only with two fresh words, a single continuation and real key taps.
+    private fun contextualOmission(
+        lower: String, lang: KeyboardLanguage, prev: String, touches: List<KeyTouch?>?
+    ): String? {
+        if (lower.length !in 2..6 || prev.isEmpty() || prev2Local.get().isNullOrEmpty() ||
+            touches == null || touches.size != lower.length || touches.any { it == null } ||
+            !lower.all { it.isLetter() } || !lang.autoCorrect || !hasDictionary(lang)) return null
+        val dict = dictFor(lang) ?: return null
+        val sourceRank = dict.rankOf(lower)
+        if (sourceRank in 0 until 4000 || userCount(lang, lower) > 0 || isPersonal(lang, lower)) return null
+        if (sourceRank < 0 && isKnown(lower, lang)) return null
+        val rows = contextRows(lang, prev)
+        if (contextBonus(rows, lower) > 0f) return null
+        var match: String? = null
+        fun consider(w: String): Boolean {
+            if (w == match || !singleOmission(lower, w) || !w.all { it.isLetter() }) return true
+            val tri = rows.tri?.cost(w) ?: -1f
+            val bi = rows.bi?.cost(w) ?: -1f
+            val agreed = rows.curatedTri?.singleOrNull() == w && rows.curatedBi?.firstOrNull() == w
+            // A dominant bigram or trigram can also resolve a rare abbreviation.
+            val supported = tri in 0f..1.5f || bi in 0f..0.5f ||
+                (sourceRank !in 0..50_000 && tri in 0f..2.5f && bi in 0f..5f)
+            if (!agreed && !supported) return true
+            if (dict.rankOf(w) !in 0..1200 || w in dict.names) return true
+            if (match != null) return false
+            match = w
+            return true
+        }
+        for (w in rows.curatedTri.orEmpty()) if (!consider(w)) return null
+        for (w in rows.tri?.words.orEmpty()) if (!consider(w)) return null
+        rows.bi?.words?.firstOrNull()?.let { if (!consider(it)) return null }
+        return match
+    }
+
+    private fun autoCorrection(
+        word: String, lang: KeyboardLanguage, strength: String, previous: String, touches: List<KeyTouch?>?
+    ): Correction? {
         val clean = word.trim()
-        if (clean.length == 1) return singleLetterFix(clean, lang, strength, touches?.singleOrNull())
-        if (clean.length < 2) return null
-        if (clean.any { it.isDigit() }) return null
-        // аббревиатуры и слова с заглавной внутри (iPhone, ООО) не трогаем
-        if (clean.drop(1).any { it.isUpperCase() } && !clean.all { it.isUpperCase() }) return null
-        // «кто-» или «rock'» — слово ещё не дописано, а не опечатка
-        if (clean.last() == '-' || clean.last() == '\'') return null
-        val lower = clean.lowercase()
-        if (isRejected(uKey(lang, lower))) return null
-        val t = touches?.takeIf { it.size == clean.length }
-        val prev = previous.trim().lowercase()
-        // частая ошибка написания («пожалуста», «извени») — сразу, если вы сами так не пишете
-        val fix = typoFix(lang, lower)
-            ?: if (isKnown(lower, lang)) {
+        if (clean.length == 1) return singleLetterFix(clean, lang, strength, touches?.singleOrNull())?.let { Correction(it) }
+        if (clean.length < 2 || clean.any { it.isDigit() } || clean.last() in "-'’ʼ") return null
+        val lower = lookupForm(clean, lang)
+        if (protectedSpelling(clean, lower, lang) || isRejected(uKey(lang, lower))) return null
+        if (lower != clean.lowercase() && isKnown(lower, lang)) return null
+        val t = touches?.takeIf { it.size == clean.length && it.size == lower.length }
+        val prev = lookupForm(previous.trim(), lang)
+        val typo = typoFix(lang, lower)
+        if (typo == null && strength == "NORMAL" && clean == lower) {
+            contextualOmission(lower, lang, prev, t)?.let { return Correction(it, true) }
+        }
+        val fix = when {
+            typo != null -> {
+                val alternative = if (strength == "NORMAL") deletionAlternative(lower, typo, lang, prev, t) else null
+                Correction(alternative ?: typo, true)
+            }
+            isKnown(lower, lang) -> {
+                if (clean.first().isUpperCase()) return null
                 useNeuralInContextLocal.set(false)
                 try {
-                    rareWordFix(lower, lang, strength, prev, t) ?: realWordFix(lower, lang, strength, prev, t)
+                    val joined = if (strength == "NORMAL" && lang.autoCorrect) joinedFix(lang, lower, prev) else null
+                    val knownFix = joined?.let { Correction(it, true) }
+                        ?: rareWordFix(lower, lang, strength, prev, t)
+                        ?: realWordFix(lower, lang, strength, prev, t)?.let { Correction(it) }
+                    if (knownFix?.text != null && !knownFix.confident && strongContinuation(lang, prev, knownFix.text)) {
+                        knownFix.copy(confident = true)
+                    } else knownFix
                 } finally {
                     useNeuralInContextLocal.set(true)
                 }
-            } else {
-                useNeuralInContextLocal.set(true)
-                correctionLower(lower, lang, strength, prev, t)
             }
-        fix ?: return null
-        return applyCase(properCase(lang, fix), clean.first().isUpperCase(), clean.length > 1 && clean.all { it.isUpperCase() })
+            else -> {
+                useNeuralInContextLocal.set(true)
+                correctionLower(lower, lang, strength, prev, t, allowRare = clean == lower)
+            }
+        }
+        val text = fix?.text ?: return null
+        if (lang.baseId == "ru" && lower != text && lower.replace('ё', 'е') == text.replace('ё', 'е')) return null
+        if (clean.first().isUpperCase() && !fix.confident) return null
+        return fix.copy(text = applyCase(properCase(lang, text), clean.first().isUpperCase(), false))
     }
 
     private fun properCase(lang: KeyboardLanguage, w: String): String =
@@ -2091,12 +3068,50 @@ object WordPredictorEngine {
      * книгам, отсутствие пары ещё не значит ошибку, поэтому условия строгие: только при данных о касаниях.
      */
     private fun realWordFix(lower: String, lang: KeyboardLanguage, strength: String, prev: String, touches: List<KeyTouch?>?): String? {
-        if (strength != "NORMAL" || prev.isEmpty() || lower.length < 3 || touches == null || touches.none { it != null }) return null
+        if (strength != "NORMAL" || prev.isEmpty() || lower.length < 2 || touches == null || touches.none { it != null }) return null
         if (!lang.autoCorrect || userCount(lang, lower) > 0 || isPersonal(lang, lower) || userBigrams.containsKey("${lang.id}:$prev|$lower")) return null
         val d = dictFor(lang) ?: return null
-        if (d.rankOf(lower) in 0 until Typo.realWordMinRank) return null
+        val lowerRank = d.rankOf(lower)
         val p2 = prev2Local.get().orEmpty()
         val triModel = d.trigrams
+        val model = d.bigrams
+        // Короткие и частые слова (rank < realWordMinRank, включая 2-буквенные «на/не», «in/is», «of/on»):
+        // меняем ТОЛЬКО при явном касании на границе клавиши (editCost <= 0.85f — невозможно при точном нажатии!),
+        // когда набранное слово не встречается после контекста, а соседнее — сверхвероятное продолжение.
+        if (lower.length == 2 || lowerRank in 0 until Typo.realWordMinRank) {
+            val prevBiCost = model?.cost(prev, lower) ?: -1f
+            if (prevBiCost >= 0f) return null
+            if (p2.isNotEmpty() && triModel != null) {
+                val tk = "$p2|$prev"
+                if (triModel.known(tk) && triModel.cost(tk, lower) < 0f) {
+                    for (w in triModel.next(tk)) {
+                        if (w == lower || w.length != lower.length) continue
+                        val c = triModel.cost(tk, w)
+                        if (c < 0f || c > 1.3f) break
+                        if (editCost(lang, lower, w, 0.85f, touches) <= 0.85f) return w
+                    }
+                }
+            }
+            if (model != null && model.known(prev)) {
+                for (w in model.next(prev)) {
+                    if (w == lower || w.length != lower.length) continue
+                    val c = model.cost(prev, w)
+                    if (c < 0f || c > 0.9f) break
+                    if (editCost(lang, lower, w, 0.75f, touches) <= 0.75f) return w
+                }
+            }
+            return null
+        }
+        // Даже при точном касании допускаем редкую замену одной соседней
+        // буквы, когда обе ручные таблицы согласны и исходная пара неизвестна.
+        if (p2.isNotEmpty() && lowerRank >= 10_000 && contextBonus(lang, prev, lower) == 0f) {
+            val rows = contextRows(lang, prev)
+            rows.curatedTri?.singleOrNull { w ->
+                w.length == lower.length && w in rows.curatedBi.orEmpty() &&
+                    d.rankOf(w) in 0..500 && lower.indices.count { lower[it] != w[it] } == 1 &&
+                    lower.indices.all { lower[it] == w[it] || adjacent(lang, lower[it], w[it]) }
+            }?.let { return it }
+        }
         if (p2.isNotEmpty() && triModel != null) {
             val tk = "$p2|$prev"
             if (triModel.known(tk) && triModel.cost(tk, lower) < 0f) {
@@ -2108,7 +3123,7 @@ object WordPredictorEngine {
                 }
             }
         }
-        val model = d.bigrams ?: return null
+        if (model == null) return null
         if (!model.known(prev) || model.cost(prev, lower) >= 0f) return null
         for (w in model.next(prev)) {
             if (w == lower || kotlin.math.abs(w.length - lower.length) > 1) continue
@@ -2140,22 +3155,24 @@ object WordPredictorEngine {
 
     /**
      * Сводит своё исправление с ответом системной проверки (Gboard, Samsung): слово есть в её словаре — не трогаем,
-     * уверенная рекомендация — берём её, иначе решает своё. Выученные, личные и отменённые слова — всегда за нами.
+     * рекомендацию используем, когда нет своего варианта. Учитываем личные слова и недавние отмены.
      */
-    fun mergeSystem(word: String, own: String?, sys: SystemSpell.Result?, lang: KeyboardLanguage, strength: String): String? {
+    internal fun mergeSystem(word: String, decision: Correction?, sys: SystemSpell.Result?, lang: KeyboardLanguage, strength: String): String? {
+        val own = decision?.text
         if (sys == null || !sys.hasOpinion || !lang.autoCorrect) return own
         val clean = word.trim()
-        if (clean.length < 2 || clean.last() == '-' || clean.last() == '\'') return own
-        if (clean.drop(1).any { it.isUpperCase() } && !clean.all { it.isUpperCase() }) return own
+        if (clean.length < 2 || clean.last() in "-'’ʼ") return own
         val lower = clean.lowercase()
         // слово другой письменности (английское на русской раскладке) системная проверка этого языка не поймёт
         if (!lang.keyPositions.containsKey(lower[0])) return own
         if (isRejected(uKey(lang, lower)) || learned(lang, lower) || isPersonal(lang, lower)) return own
-        if (typoFix(lang, lower) != null) return own
+        if (protectedSpelling(clean, lower, lang) || typoFix(lang, lower) != null) return own
+        if (clean.first().isUpperCase() || (own == null && lower.length <= 3)) return own
         if ((systemMisses[lang.id]?.size ?: 0) >= 3) return own
         if ((systemFalsePositives[lang.id]?.size ?: 0) >= 3) return own
         if (!sys.typo) {
-            if (own != null && confident[uKey(lang, lower)] == true) {
+            if (own != null && decision.confident) {
+                if (isKnown(lower, lang)) return own
                 systemMisses.getOrPut(lang.id) { ConcurrentHashMap.newKeySet() } += lower
                 return own
             }
@@ -2168,12 +3185,12 @@ object WordPredictorEngine {
             }
             return own
         }
-        val first = sys.suggestions.firstOrNull { sameScript(lang, it) } ?: return own
-        val cap = clean.first().isUpperCase()
-        val allCaps = clean.length > 1 && clean.all { it.isUpperCase() }
-        if (own != null && sys.suggestions.take(3).any { it.equals(own, ignoreCase = true) }) return own
-        if (sys.recommended) return applyCase(first, cap, allCaps)
+        // Не подменяем локальный выбор, сделанный с учётом касаний и контекста,
+        // другим словом только из-за того, что проверка успела ответить.
         if (own != null) return own
+        val first = sys.suggestions.firstOrNull { sameScript(lang, it) } ?: return null
+        if (lang.baseId == "ru" && lower.replace('ё', 'е') == first.lowercase().replace('ё', 'е')) return null
+        if (sys.recommended) return first
         // короткие слова без уверенной рекомендации не трогаем
         if (strength != "NORMAL" || lower.length < 3) return null
         // без рекомендации первый вариант берём, только если это действительно близкая опечатка
@@ -2182,7 +3199,7 @@ object WordPredictorEngine {
             lower.length <= 7 -> 7f
             else -> 9.5f
         }
-        return if (editCost(lang, lower, first.lowercase(), limit, null) <= limit) applyCase(first, cap, allCaps) else null
+        return if (editCost(lang, lower, first.lowercase(), limit, null) <= limit) first else null
     }
 
     // ---------------------------------------------------------------- подсказки
@@ -2191,46 +3208,41 @@ object WordPredictorEngine {
     private fun completions(lower: String, lang: KeyboardLanguage, limit: Int, prev: String = ""): List<String> {
         val scored = HashMap<String, Float>()
         val useDiacriticFolding = lang.accents.isNotEmpty()
-        val langPrefix = "${lang.id}:"
-        val prefix = "$langPrefix$lower"
-        for ((k, n) in userWords) {
-            if (!k.startsWith(langPrefix)) continue
-            val w = k.substring(langPrefix.length)
-            val matches = if (useDiacriticFolding) {
-                w != lower && matchesTypedPrefix(w, lower) && (w.length > lower.length || foldWord(w) == foldWord(lower))
-            } else {
-                k.length > prefix.length && k.startsWith(prefix)
-            }
-            if (matches) {
-                // случайно набранное один раз (часто — опечатка) в подсказки не лезет
-                if (n < LEARNED && dictFor(lang)?.rank?.containsKey(w) != true) continue
-                scored[w] = min(scored[w] ?: Float.MAX_VALUE, 3f - kotlin.math.ln(1f + n))
+        val bucket = if (lower.isNotEmpty()) userWordsByPrefix["${lang.id}:${foldChar(lower[0])}"] else userWordsByLang[lang.id]
+        if (!bucket.isNullOrEmpty()) {
+            val dCheck = dictFor(lang)
+            var checked = 0
+            for ((w, n) in bucket) {
+                if (checked++ and 255 == 0) checkCancelled()
+                if (useDiacriticFolding) {
+                    if (!matchesTypedPrefix(w, lower)) continue
+                } else {
+                    if (w.length <= lower.length || !w.startsWith(lower)) continue
+                }
+                val matches = if (useDiacriticFolding) {
+                    w != lower && (w.length > lower.length || foldWord(w) == foldWord(lower))
+                } else {
+                    w.length > lower.length
+                }
+                if (matches) {
+                    // случайно набранное один раз (часто — опечатка) в подсказки не лезет
+                    if (n < LEARNED && dCheck?.rank?.containsKey(w) != true) continue
+                    scored[w] = min(scored[w] ?: Float.MAX_VALUE, 3f - kotlin.math.ln(1f + n))
+                }
             }
         }
         val d = dictFor(lang)
         if (d != null) {
-            var lo = 0
-            var hi = d.sorted.size
-            while (lo < hi) {
-                val mid = (lo + hi) ushr 1
-                if (d.sorted[mid] < lower) lo = mid + 1 else hi = mid
-            }
-            val top = ArrayList<Pair<String, Int>>()
-            var i = lo
-            while (i < d.sorted.size && d.sorted[i].startsWith(lower)) {
-                val w = d.sorted[i]
-                if (w.length > lower.length) top += w to (d.rank[w] ?: Int.MAX_VALUE)
-                i++
-            }
-            top.sortBy { it.second }
             val pool = max(limit * 2, Typo.completionPool)
-            for ((w, r) in top.take(pool)) {
+            for (r in d.completionRanks(lower, pool)) {
+                val w = d.words[r]
                 val s = kotlin.math.ln(2f + r) - 0.7f * kotlin.math.ln(1f + userCount(lang, w))
                 scored[w] = min(scored[w] ?: Float.MAX_VALUE, s)
             }
             // Подсказки с диакритикой при наборе без неё (румынский: sa→să, stii→știi, sti→știu/știi и др.)
             if (useDiacriticFolding) {
-                for ((w, r) in d.foldedCompletions(lower, pool)) {
+                for (r in d.completionRanks(lower, pool, folded = true)) {
+                    val w = d.words[r]
                     val boost = if (w.length == lower.length) 0.55f else 0.15f
                     val s = kotlin.math.ln(2f + r) - 0.7f * kotlin.math.ln(1f + userCount(lang, w)) - boost
                     scored[w] = min(scored[w] ?: Float.MAX_VALUE, s)
@@ -2238,22 +3250,12 @@ object WordPredictorEngine {
             }
             // продолжения, обычные после предыдущего слова или пары слов, — даже если само слово не из самых частых
             if (prev.isNotEmpty()) {
-                val p2 = prev2Local.get().orEmpty()
-                val curatedTri = if (p2.isNotEmpty()) when (lang.baseId) {
-                    "ru" -> ruTrigrams["$p2|$prev"].orEmpty()
-                    "en" -> enTrigrams["$p2|$prev"].orEmpty()
-                    else -> emptyList()
-                } else emptyList()
-                val curatedBi = when (lang.baseId) {
-                    "ru" -> ruBigrams[prev].orEmpty()
-                    "en" -> enBigrams[prev].orEmpty()
-                    else -> emptyList()
-                }
+                val rows = contextRows(lang, prev)
                 val after = buildList {
-                    addAll(curatedTri)
-                    if (p2.isNotEmpty()) addAll(d.trigrams?.next("$p2|$prev").orEmpty())
-                    addAll(curatedBi)
-                    addAll(d.bigrams?.next(prev).orEmpty())
+                    addAll(rows.curatedTri.orEmpty())
+                    addAll(rows.tri?.words.orEmpty())
+                    addAll(rows.curatedBi.orEmpty())
+                    addAll(rows.bi?.words.orEmpty())
                 }
                 for (w in after) {
                     val ok = if (useDiacriticFolding) w != lower && matchesTypedPrefix(w, lower) else w.length > lower.length && w.startsWith(lower)
@@ -2284,7 +3286,7 @@ object WordPredictorEngine {
             .toList()
     }
 
-    fun predict(
+    internal fun predict(
         word: String,
         previous: String,
         undo: UndoAutoCorrectState?,
@@ -2297,20 +3299,27 @@ object WordPredictorEngine {
         wholeWord: Boolean = false,
         previous2: String = "",
         contextBefore: String = "",
+        cachedCorrection: Correction? = null,
         cancelled: (() -> Boolean)? = null
     ): PredictionSnapshot? {
+        if (cancelled?.invoke() == true) return null
         cancelCheck.set(cancelled)
-        prev2Local.set(previous2.trim().lowercase())
-        val neuralCtx = contextBefore.ifBlank { listOf(previous2, previous).filter { it.isNotBlank() }.joinToString(" ") }
-        neuralContextLocal.set(neuralCtx)
-        neuralScorerLocal.set(if (neuralCtx.isNotBlank()) NeuralLM.contextScorer(neuralCtx, lang) else null)
-        useNeuralInContextLocal.set(true)
         return try {
-            predictInner(word, previous, undo, lang, capitalizeNext, strength, autoCorrect, touches, sys, wholeWord)
+            prev2Local.set(lookupForm(previous2.trim(), lang))
+            val neuralCtx = contextBefore.ifBlank { listOf(previous2, previous).filter { it.isNotBlank() }.joinToString(" ") }
+            neuralContextLocal.set(neuralCtx)
+            // После пробела nextWords запрашивает predictNext самостоятельно.
+            if (word.isNotBlank() && neuralCtx.isNotBlank()) {
+                neuralScorerLocal.set(NeuralLM.contextScorer(neuralCtx, lang))
+                checkCancelled()
+            }
+            useNeuralInContextLocal.set(true)
+            predictInner(word, previous, undo, lang, capitalizeNext, strength, autoCorrect, touches, sys, wholeWord, cachedCorrection)
         } catch (_: Cancelled) {
             null
         } finally {
             cancelCheck.set(null)
+            contextRowsLocal.remove()
             prev2Local.set("")
             neuralContextLocal.set(null)
             neuralScorerLocal.set(null)
@@ -2328,17 +3337,20 @@ object WordPredictorEngine {
         autoCorrect: Boolean,
         touches: List<KeyTouch?>?,
         sys: SystemSpell.Result?,
-        wholeWord: Boolean = false
+        wholeWord: Boolean,
+        cachedCorrection: Correction?
     ): PredictionSnapshot {
         val clean = word.trim()
         if (clean.isEmpty()) return nextWords(previous, undo, lang, capitalizeNext)
 
+        val prevLower = previous.trim().lowercase()
+        if (prevLower.isNotEmpty()) contextRows(lang, prevLower)
         val lower = clean.lowercase()
         val allCaps = clean.length > 1 && clean.all { it.isUpperCase() }
         val cap = clean.first().isUpperCase()
         val sysOk = sys != null && sys.inDictionary && !sys.typo
         val known = isKnown(lower, lang) || sysOk
-        val own = if (autoCorrect) autoCorrectionFor(clean, lang, strength, previous, touches) else null
+        val own = if (autoCorrect) cachedCorrection ?: autoCorrection(clean, lang, strength, previous, touches) else null
         val fix = if (autoCorrect) mergeSystem(clean, own, sys, lang, strength) else null
         val sysTrusted = sys != null && (systemFalsePositives[lang.id]?.size ?: 0) < 3
         // варианты системной проверки — только для неизвестного слова, когда системный спеллчекер не ошибается на частых словах
@@ -2346,7 +3358,6 @@ object WordPredictorEngine {
             sys.suggestions.filter { sameScript(lang, it) }.map { applyCase(it, cap, allCaps) }.filter { it != clean && it != fix }
         } else emptyList()
         // слово уже набрано целиком (курсор поставили на него): дописывать нечего, нужны исправления
-        val prevLower = previous.trim().lowercase()
         val exact = if (wholeWord && !known) emptyList() else completions(lower, lang, 3, prevLower)
         // дописывание с опечаткой в набранной части встаёт впереди точного, только если оно заметно вероятнее
         // (у готового слова из словаря «похожие» только мешают: «или» → «ели»)
@@ -2405,7 +3416,7 @@ object WordPredictorEngine {
         // забыли переключить раскладку — вариант на другом языке вместо последней подсказки
         val switched = if (!known && fix == null) otherLayoutWord(lower, lang)?.let { applyCase(it, cap, allCaps) } else null
         val finalChips = if (switched != null) chips.dropLast(1) + SuggestionChipModel(switched, switched) else chips
-        return PredictionSnapshot(finalChips, fix, clean, own, sys != null, known)
+        return PredictionSnapshot(finalChips, fix, clean, own?.text, sys != null, known)
     }
 
     /** Второй по вероятности вариант исправления — для правой подсказки. */
@@ -2443,28 +3454,23 @@ object WordPredictorEngine {
                 if (w.isBlank() || w == prev) return
                 scored[w] = (scored[w] ?: 0f) + pts
             }
-            // личные тройки пользователя: самые точные персональные фразы
+            // личные тройки пользователя: O(1) выборка из индекса без сканирования всей карты
             if (p2.isNotEmpty()) {
-                val triPrefix = "${lang.id}:$p2|$prev|"
-                userTrigrams.entries.asSequence()
-                    .filter { it.key.startsWith(triPrefix) }
-                    .sortedByDescending { it.value }
-                    .take(6)
-                    .forEach { e ->
-                        val w = e.key.substringAfterLast('|')
+                userTrigramsByPrev["${lang.id}:$p2|$prev"]?.entries
+                    ?.sortedByDescending { it.value }
+                    ?.take(6)
+                    ?.forEach { e ->
                         val pts = if (e.value >= 2) 15f + 2.5f * kotlin.math.ln(1f + e.value) else 5.5f
-                        addScore(w, pts)
+                        addScore(e.key, pts)
                     }
             }
-            // личные связки пользователя: набранные >= 2 раз имеют высокий приоритет
-            userBigrams.entries.asSequence()
-                .filter { it.key.startsWith(prefix) }
-                .sortedByDescending { it.value }
-                .take(8)
-                .forEach { e ->
-                    val w = e.key.substringAfter('|')
+            // личные связки пользователя: O(1) выборка по предыдущему слову
+            userBigramsByPrev["${lang.id}:$prev"]?.entries
+                ?.sortedByDescending { it.value }
+                ?.take(8)
+                ?.forEach { e ->
                     val pts = if (e.value >= 2) 12f + 2.2f * kotlin.math.ln(1f + e.value) else 1.8f
-                    addScore(w, pts)
+                    addScore(e.key, pts)
                 }
             // разговорные тройки слов
             val curatedTri = if (p2.isNotEmpty()) when (lang.baseId) {

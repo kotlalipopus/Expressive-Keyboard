@@ -1,0 +1,6 @@
+// Include the data generator only when explicitly training on the host.
+allprojects {
+    plugins.withId('com.android.application') {
+        android.sourceSets.test.java.srcDir(rootProject.file('tools/typing/samples'))
+    }
+}

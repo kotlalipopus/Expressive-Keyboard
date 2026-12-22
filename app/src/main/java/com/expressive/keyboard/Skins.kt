@@ -1313,9 +1313,7 @@ internal class SkinKeyCache {
     var neumorphInset: Any? = null
     var bitmapShader: BitmapShader? = null
     var bitmapFor: ImageBitmap? = null
-    /** Тени клавиши в покое — отрисованы один раз в картинку (размытие тени дорогое). */
-    var shadowBmp: android.graphics.Bitmap? = null
-    var shadowKey: Any? = null
+    val shadowPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG or AndroidPaint.FILTER_BITMAP_FLAG)
     /** Куда нажал палец (в пикселях клавиши): блик жидкого стекла светится под пальцем. */
     var touch: Offset? = null
     /** Градиенты по размеру клавиши: создаются один раз, а не на каждый кадр. */
@@ -1405,41 +1403,196 @@ internal fun buildKeyPath(
     }
 }
 
-private fun DrawScope.outerShadow(c: SkinKeyCache, blur: Float, dx: Float, dy: Float, color: Color) {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
-    drawIntoCanvas { cv -> shadowOn(cv.nativeCanvas, c, blur, dx, dy, color) }
-}
+// The blur is a silhouette, not a fully colored/key-positioned image. Cache by geometry
+// so a gyro update can translate it without re-rasterizing any of the key shadows.
+private data class SkinShadowSilhouette(
+    val size: Size,
+    val shape: SkinShape,
+    val radius: Float,
+    val corners: List<Float>?,
+    val wavy: WavySpec?
+)
 
-private fun shadowOn(nc: android.graphics.Canvas, c: SkinKeyCache, blur: Float, dx: Float, dy: Float, color: Color) {
-    if (blur <= 0.5f || color.alpha <= 0.01f) return
-    val ap = c.path.asAndroidPath()
-    nc.save()
-    nc.clipOutPath(ap)
-    c.paint.style = AndroidPaint.Style.FILL
-    c.paint.shader = null
-    c.paint.color = AndroidColor.BLACK
-    c.paint.setShadowLayer(blur, dx, dy, color.toArgb())
-    nc.drawPath(ap, c.paint)
-    c.paint.clearShadowLayer()
-    nc.restore()
-}
+private sealed interface SkinShadowCacheKey
+private data class SkinShadowMaskKey(val silhouette: SkinShadowSilhouette, val blur: Float) : SkinShadowCacheKey
+private data class SkinRestShadowKey(
+    val silhouette: SkinShadowSilhouette,
+    val material: SkinMaterial,
+    val density: Float,
+    val shadowPx: Float,
+    val offsetX: Float?,
+    val offsetY: Float?,
+    val shadowColor: Color,
+    val lightColor: Color,
+    val glow: Color?
+) : SkinShadowCacheKey
+private data class SkinShadowMask(val bitmap: android.graphics.Bitmap, val pad: Int)
 
-/** Тени и свечение клавиши в покое: рисуются один раз в картинку, дальше она просто копируется. */
-private fun DrawScope.restShadows(c: SkinKeyCache, key: Any, pad: Float, draw: (android.graphics.Canvas) -> Unit) {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
-    var bmp = c.shadowBmp
-    if (c.shadowKey != key || bmp == null) {
-        val w = (size.width + 2 * pad).roundToInt().coerceAtLeast(1)
-        val h = (size.height + 2 * pad).roundToInt().coerceAtLeast(1)
-        bmp = bmp?.takeIf { it.width == w && it.height == h }?.also { it.eraseColor(AndroidColor.TRANSPARENT) }
-            ?: android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
-        val cv = android.graphics.Canvas(bmp)
-        cv.translate(pad, pad)
-        draw(cv)
-        c.shadowBmp = bmp
-        c.shadowKey = key
+private object SkinShadowMasks {
+    private const val BUDGET_BYTES = 4 * 1024 * 1024
+    private val cache = object : android.util.LruCache<SkinShadowCacheKey, SkinShadowMask>(BUDGET_BYTES) {
+        override fun sizeOf(key: SkinShadowCacheKey, value: SkinShadowMask) = value.bitmap.allocationByteCount
     }
-    drawIntoCanvas { it.nativeCanvas.drawBitmap(bmp, -pad, -pad, null) }
+
+    fun get(s: SkinShadowSilhouette, blur: Float): SkinShadowMask? {
+        if (blur <= 0.5f) return null
+        val key = SkinShadowMaskKey(s, blur)
+        cache.get(key)?.let { return it }
+        val pad = kotlin.math.ceil(blur * 2.5f + 2f).toInt()
+        val w = kotlin.math.ceil(s.size.width).toInt() + 2 * pad
+        val h = kotlin.math.ceil(s.size.height).toInt() + 2 * pad
+        val bitmap = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ALPHA_8)
+        bitmap.density = android.graphics.Bitmap.DENSITY_NONE
+        val path = Path()
+        buildKeyPath(path, s.shape, Rect(Offset.Zero, s.size), s.radius, s.corners?.toFloatArray(), s.wavy)
+        val canvas = android.graphics.Canvas(bitmap)
+        canvas.translate(pad.toFloat(), pad.toFloat())
+        canvas.drawPath(path.asAndroidPath(), AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+            color = AndroidColor.WHITE
+            maskFilter = android.graphics.BlurMaskFilter(blur, android.graphics.BlurMaskFilter.Blur.NORMAL)
+        })
+        return SkinShadowMask(bitmap, pad).also { cache.put(key, it) }
+    }
+
+    fun rest(
+        key: SkinRestShadowKey,
+        extent: Float,
+        draw: (android.graphics.Canvas, android.graphics.Path) -> Unit
+    ): SkinShadowMask {
+        cache.get(key)?.let { return it }
+        val s = key.silhouette
+        val pad = kotlin.math.ceil(extent + 2f).toInt()
+        val w = kotlin.math.ceil(s.size.width).toInt() + 2 * pad
+        val h = kotlin.math.ceil(s.size.height).toInt() + 2 * pad
+        val bitmap = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+        bitmap.density = android.graphics.Bitmap.DENSITY_NONE
+        val path = Path()
+        buildKeyPath(path, s.shape, Rect(Offset.Zero, s.size), s.radius, s.corners?.toFloatArray(), s.wavy)
+        val nativePath = path.asAndroidPath()
+        val canvas = android.graphics.Canvas(bitmap)
+        canvas.translate(pad.toFloat(), pad.toFloat())
+        canvas.clipOutPath(nativePath)
+        draw(canvas, nativePath)
+        return SkinShadowMask(bitmap, pad).also { cache.put(key, it) }
+    }
+}
+
+private enum class SkinShadowPass { PRIMARY, CONTACT, GLOW }
+
+private fun DrawScope.drawSkinKeyShadows(
+    st: KeyStyle,
+    rect: Rect,
+    restR: Float,
+    pressR: Float,
+    p: Float,
+    c: SkinKeyCache,
+    material: SkinMaterial,
+    shadow: Float,
+    shadowColor: Color,
+    lightColor: Color,
+    wavySpec: WavySpec?
+) {
+    val hasShadow = shadow > 0f && shadowColor.alpha > 0.01f
+    val hasNeumorph = material == SkinMaterial.NEUMORPH && shadow > 0f
+    val glow = st.glow
+    if (!hasShadow && !hasNeumorph && (glow == null || glow.alpha <= 0.01f)) return
+    val shadowPx = shadow.dp.toPx()
+    val glowPx = if (material == SkinMaterial.OUTLINE) 14.dp.toPx() else 12.dp.toPx()
+    val tilt = if (shadow > 0f) ModSensors.shadowOffset * density else Offset.Zero
+    val minSide = min(rect.width, rect.height)
+    val shape = st.shape ?: SkinShape.ROUNDED
+    val needsRadius = shape == SkinShape.ROUNDED || shape == SkinShape.CUT
+    fun silhouette(progress: Float): SkinShadowSilhouette {
+        val radius = if (needsRadius) skinKeyRadius(st, minSide, restR, pressR, progress, density) else 0f
+        val corners = if (needsRadius) skinCornerRadii(st, minSide, radius, progress, density)?.toList() else null
+        return SkinShadowSilhouette(rect.size, shape, radius, corners, wavySpec)
+    }
+    fun blur(pass: SkinShadowPass, progress: Float): Float = when (pass) {
+        SkinShadowPass.GLOW -> glowPx
+        SkinShadowPass.CONTACT -> shadowPx * (1f - 0.75f * progress) * 0.42f
+        SkinShadowPass.PRIMARY ->
+            shadowPx * (1f - (if (hasNeumorph) 0.75f else 0.5f) * progress)
+    }
+
+    // Interpolate five reusable blur/shape samples; offsets and opacity remain continuous.
+    val idle = tilt == Offset.Zero && p < 0.01f
+    val progress = if (idle) 0f else p.coerceIn(0f, 1f)
+    val step = (progress * 4f).toInt()
+    val low = step * 0.25f
+    val mix = progress * 4f - step
+    val high = min(1f, low + 0.25f)
+    val lowShape = silhouette(low)
+    val highShape = if (mix > 0f) silhouette(high) else lowShape
+    fun drawLayers(layer: (SkinShadowPass, Float, Float, Color) -> Unit) {
+        val release = 1f - progress
+        if (hasNeumorph && release > 0.02f) {
+            val x = (st.shadowX ?: st.shadowY ?: shadow * 0.46f).dp.toPx() * release
+            val y = (st.shadowY ?: shadow * 0.46f).dp.toPx() * release
+            layer(SkinShadowPass.PRIMARY, x + tilt.x, y + tilt.y, shadowColor.copy(alpha = shadowColor.alpha * release))
+            layer(SkinShadowPass.PRIMARY, -x - tilt.x, -y - tilt.y, lightColor.copy(alpha = lightColor.alpha * release))
+            val contactX = x * 0.45f + tilt.x * 0.5f
+            val contactY = y * 0.45f + tilt.y * 0.5f
+            layer(SkinShadowPass.CONTACT, contactX, contactY, shadowColor.copy(alpha = shadowColor.alpha * 0.50f * release))
+            layer(SkinShadowPass.CONTACT, -contactX, -contactY, lightColor.copy(alpha = lightColor.alpha * 0.60f * release))
+        } else if (hasShadow && !hasNeumorph) {
+            val x = (st.shadowX ?: 0f).dp.toPx() * (1f - 0.7f * progress) + tilt.x
+            val y = (st.shadowY ?: shadow * 0.45f).dp.toPx() * (1f - 0.7f * progress) + tilt.y
+            layer(SkinShadowPass.PRIMARY, x, y, shadowColor)
+        }
+        if (glow != null) {
+            val start = if (material == SkinMaterial.OUTLINE) 0.68f else 0.55f
+            layer(SkinShadowPass.GLOW, 0f, 0f, glow.copy(alpha = glow.alpha * (start + (1f - start) * progress)))
+        }
+    }
+
+    if (idle) {
+        // Keep the idle path at one draw call, including four-layer neumorphic themes.
+        val offset = max(abs(st.shadowX ?: 0f), abs(st.shadowY ?: shadow * 0.46f)).dp.toPx()
+        val extent = max(shadowPx * 2.5f + offset, if (glow != null) glowPx * 2.5f else 0f)
+        val key = SkinRestShadowKey(lowShape, material, density, shadowPx, st.shadowX, st.shadowY, shadowColor, lightColor, glow)
+        val rest = SkinShadowMasks.rest(key, extent) { nc, path ->
+            val maskPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply { color = AndroidColor.BLACK }
+            drawLayers { pass, dx, dy, color ->
+                val radius = blur(pass, 0f)
+                if (radius > 0.5f && color.alpha > 0.01f) {
+                    maskPaint.setShadowLayer(radius, dx, dy, color.toArgb())
+                    nc.drawPath(path, maskPaint)
+                }
+            }
+        }
+        drawIntoCanvas { it.nativeCanvas.drawBitmap(rest.bitmap, rect.left - rest.pad, rect.top - rest.pad, null) }
+        return
+    }
+
+    val paint = c.shadowPaint
+    drawIntoCanvas { canvas ->
+        val nc = canvas.nativeCanvas
+        val saved = nc.save()
+        try {
+            nc.clipOutPath(c.path.asAndroidPath())
+            fun layer(pass: SkinShadowPass, dx: Float, dy: Float, color: Color) {
+                if (color.alpha <= 0.01f) return
+                fun bitmap(s: SkinShadowSilhouette, radius: Float, alpha: Float) {
+                    if (alpha <= 0f) return
+                    val mask = SkinShadowMasks.get(s, radius) ?: return
+                    paint.color = color.copy(alpha = color.alpha * alpha).toArgb()
+                    nc.drawBitmap(mask.bitmap, rect.left + dx - mask.pad, rect.top + dy - mask.pad, paint)
+                }
+                val lowBlur = blur(pass, low)
+                val highBlur = blur(pass, high)
+                if (mix == 0f || (lowShape == highShape && lowBlur == highBlur)) {
+                    bitmap(lowShape, lowBlur, 1f)
+                } else {
+                    bitmap(lowShape, lowBlur, 1f - mix)
+                    bitmap(highShape, highBlur, mix)
+                }
+            }
+
+            drawLayers(::layer)
+        } finally {
+            nc.restoreToCount(saved)
+        }
+    }
 }
 
 /**
@@ -1547,53 +1700,12 @@ internal fun DrawScope.drawSkinKey(
     // тень: нажатая клавиша «прижимается» к фону; у неоморфизма внешние двойные тени плавно уходят в ноль,
     // уступая место внутренним (вдавливание); свечение у контура горит всегда, у остальных — при нажатии
     val shadow = st.shadow ?: if (material == SkinMaterial.NEUMORPH) 5f else 0f
-    val glowPx = if (material == SkinMaterial.OUTLINE) 14.dp.toPx() else 12.dp.toPx()
     val shadowColor = st.shadowColor ?: if (material == SkinMaterial.NEUMORPH) {
         if (dark) Color(0xD915181F) else Color(0x8FB2B9C5)
     } else Color.Black.copy(alpha = 0.3f)
     val lightColor = if (dark) Color(0x9E4A5366) else Color(0xE8FFFFFF)
-    val tilt = if ((part and SKIN_SHADOW) != 0 && shadow > 0f) ModSensors.shadowOffset else Offset.Zero
-    fun shadows(cv: android.graphics.Canvas, p: Float) {
-        if (shadow > 0f) {
-            if (material == SkinMaterial.NEUMORPH) {
-                val k = (1f - p).coerceIn(0f, 1f)
-                if (k > 0.02f) {
-                    val blur = shadow.dp.toPx() * (0.25f + 0.75f * k)
-                    val offX = (st.shadowX ?: st.shadowY ?: shadow * 0.46f).dp.toPx() * k
-                    val offY = (st.shadowY ?: shadow * 0.46f).dp.toPx() * k
-                    val tx = tilt.x.dp.toPx()
-                    val ty = tilt.y.dp.toPx()
-                    // 1) широкий мягкий рассеянный свет и тень (135° сверху-слева)
-                    shadowOn(cv, c, blur, offX + tx, offY + ty, shadowColor.copy(alpha = shadowColor.alpha * k))
-                    shadowOn(cv, c, blur, -offX - tx, -offY - ty, lightColor.copy(alpha = lightColor.alpha * k))
-                    // 2) близкая скульптурная контактная тень — даёт чёткий край без жёсткой обводки
-                    shadowOn(cv, c, blur * 0.42f, offX * 0.45f + tx * 0.5f, offY * 0.45f + ty * 0.5f, shadowColor.copy(alpha = shadowColor.alpha * 0.50f * k))
-                    shadowOn(cv, c, blur * 0.42f, -offX * 0.45f - tx * 0.5f, -offY * 0.45f - ty * 0.5f, lightColor.copy(alpha = lightColor.alpha * 0.60f * k))
-                }
-            } else {
-                val blur = shadow.dp.toPx() * (1f - 0.5f * p)
-                val dx = (st.shadowX ?: 0f).dp.toPx() * (1f - 0.7f * p) + tilt.x.dp.toPx()
-                val dy = (st.shadowY ?: shadow * 0.45f).dp.toPx() * (1f - 0.7f * p) + tilt.y.dp.toPx()
-                shadowOn(cv, c, blur, dx, dy, shadowColor)
-            }
-        }
-        st.glow?.let { g ->
-            val k = if (material == SkinMaterial.OUTLINE) 0.68f + 0.32f * p else (0.55f + 0.45f * p)
-            if (k > 0.01f) shadowOn(cv, c, glowPx, 0f, 0f, g.copy(alpha = g.alpha * k))
-        }
-    }
-    if ((part and SKIN_SHADOW) != 0 && (shadow > 0f || st.glow != null)) {
-        val draw: DrawScope.() -> Unit = {
-            if (p < 0.01f) {
-                // в покое — готовая картинка теней; живые тени — только у нажатой клавиши
-                val extraOff = max(abs(st.shadowX ?: 0f), abs(st.shadowY ?: 0f)).dp.toPx()
-                val pad = (shadow.dp.toPx() * 2.5f + glowPx * 2f + extraOff + tilt.getDistance().dp.toPx()).coerceAtLeast(1f)
-                restShadows(c, listOf(size.width, size.height, r, st, dark, tilt, wavySpec), pad) { shadows(it, 0f) }
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                drawIntoCanvas { shadows(it.nativeCanvas, p) }
-            }
-        }
-        draw()
+    if ((part and SKIN_SHADOW) != 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        drawSkinKeyShadows(st, rect, restR, pressR, p, c, material, shadow, shadowColor, lightColor, wavySpec)
     }
 
     if ((part and SKIN_BODY) == 0) return

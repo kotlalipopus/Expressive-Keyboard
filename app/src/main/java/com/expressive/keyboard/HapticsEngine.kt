@@ -388,7 +388,7 @@ object HapticsEngine {
         }.getOrNull()
     }
 
-    fun playFileSound(context: Context, file: java.io.File, volume: Float, special: Boolean = false) {
+    private fun playFileSoundOnWorker(file: java.io.File, volume: Float, special: Boolean = false) {
         if (!file.isFile) return
         val sp = ensureExtraPool() ?: return
         val path = file.absolutePath
@@ -409,8 +409,12 @@ object HapticsEngine {
         }
     }
 
-    fun playKeySoundSpec(
-        context: Context,
+    fun playFileSound(context: Context, file: java.io.File, volume: Float, special: Boolean = false) {
+        worker.post { playFileSoundOnWorker(file, volume, special) }
+    }
+
+    private fun playKeySoundSpecOnWorker(
+        appContext: Context,
         s: KeyboardSettings,
         spec: String,
         special: Boolean,
@@ -418,26 +422,37 @@ object HapticsEngine {
     ) {
         val vol = s.soundVolume.coerceIn(0.05f, 1f)
         if (customFile != null && customFile.isFile) {
-            playFileSound(context, customFile, vol, special)
+            playFileSoundOnWorker(customFile, vol, special)
             return
         }
         val clean = spec.trim()
         when {
             clean.equals("NONE", true) -> return
-            clean.equals("SYSTEM", true) -> systemClick(context, s, special)
+            clean.equals("SYSTEM", true) -> systemClickDirect(appContext, s, special)
             clean.startsWith("file:") -> {
-                val f = userKeySoundFile(context, clean.removePrefix("file:"))
-                if (f != null) playFileSound(context, f, vol, special)
-                else systemClick(context, s, special)
+                val f = userKeySoundFile(appContext, clean.removePrefix("file:"))
+                if (f != null) playFileSoundOnWorker(f, vol, special)
+                else systemClickDirect(appContext, s, special)
             }
             else -> {
                 val st = KeySoundStyle.entries.firstOrNull { it.id.equals(clean, true) }
-                val files = st?.let { KeySounds.files(context, it) }
+                val files = st?.let { KeySounds.files(appContext, it) }
                 val file = files?.getOrElse(if (special) 1 else 0) { files.firstOrNull() }
-                if (file != null) playFileSound(context, file, vol, special)
-                else playSound(context, s, special)
+                if (file != null) playFileSoundOnWorker(file, vol, special)
+                else playSoundOnWorker(appContext, s, special)
             }
         }
+    }
+
+    fun playKeySoundSpec(
+        context: Context,
+        s: KeyboardSettings,
+        spec: String,
+        special: Boolean,
+        customFile: java.io.File? = null
+    ) {
+        val appContext = context.applicationContext
+        worker.post { playKeySoundSpecOnWorker(appContext, s, spec, special, customFile) }
     }
 
     fun previewKeySound(
@@ -455,9 +470,9 @@ object HapticsEngine {
         }
     }
 
-    private fun playSound(context: Context, s: KeyboardSettings, special: Boolean) {
+    private fun playSoundOnWorker(appContext: Context, s: KeyboardSettings, special: Boolean) {
         if (!s.soundEnabled) return
-        if (ensurePool(context, s)) {
+        if (ensurePool(appContext, s)) {
             val id = poolSounds.getOrElse(if (special) 1 else 0) { 0 }
             if (id != 0 && id in loaded) {
                 // чуть разная высота у соседних нажатий — звук не «пулемётный»
@@ -467,15 +482,24 @@ object HapticsEngine {
             } else if (id != 0) {
                 pending = Triple(id, s.soundVolume, android.os.SystemClock.uptimeMillis())
             }
-        } else systemClick(context, s, special)
+        } else systemClickDirect(appContext, s, special)
+    }
+
+    private fun playSound(context: Context, s: KeyboardSettings, special: Boolean) {
+        if (!s.soundEnabled) return
+        val appContext = context.applicationContext
+        worker.post { playSoundOnWorker(appContext, s, special) }
+    }
+
+    private fun systemClickDirect(appContext: Context, s: KeyboardSettings, special: Boolean) = runCatching {
+        val audio = audio ?: (appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager).also { audio = it }
+        val fx = if (special) AudioManager.FX_KEYPRESS_SPACEBAR else AudioManager.FX_KEYPRESS_STANDARD
+        audio?.playSoundEffect(fx, s.soundVolume)
     }
 
     private fun systemClick(context: Context, s: KeyboardSettings, special: Boolean) = runCatching {
-        val audio = audio ?: (context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager).also { audio = it }
-        // системный звук — вызов в другой процесс: в свой поток, чтобы касание не ждало его
-        val fx = if (special) AudioManager.FX_KEYPRESS_SPACEBAR else AudioManager.FX_KEYPRESS_STANDARD
-        val vol = s.soundVolume
-        worker.post { runCatching { audio?.playSoundEffect(fx, vol) } }
+        val appContext = context.applicationContext
+        worker.post { systemClickDirect(appContext, s, special) }
     }
 
     fun keyPress(
@@ -484,13 +508,22 @@ object HapticsEngine {
         s: KeyboardSettings,
         special: Boolean,
         keySoundOverride: String? = null,
-        keySoundFile: java.io.File? = null
+        keySoundFile: java.io.File? = null,
+        keySoundFileProvider: (() -> java.io.File?)? = null
     ) {
         if (s.soundEnabled) {
+            val appContext = context.applicationContext
             when {
-                keySoundFile != null -> playFileSound(context, keySoundFile, s.soundVolume, special)
-                !keySoundOverride.isNullOrBlank() -> playKeySoundSpec(context, s, keySoundOverride, special)
-                else -> playSound(context, s, special)
+                keySoundFile != null -> worker.post { playFileSoundOnWorker(keySoundFile, s.soundVolume, special) }
+                keySoundFileProvider != null -> worker.post {
+                    val f = runCatching { keySoundFileProvider() }.getOrNull()
+                    if (f != null && f.isFile) playFileSoundOnWorker(f, s.soundVolume, special)
+                    else playSoundOnWorker(appContext, s, special)
+                }
+                !keySoundOverride.isNullOrBlank() -> worker.post {
+                    playKeySoundSpecOnWorker(appContext, s, keySoundOverride, special)
+                }
+                else -> worker.post { playSoundOnWorker(appContext, s, special) }
             }
         }
         if (!s.hapticsEnabled) return

@@ -12,11 +12,8 @@ class TypingTrace {
 
     private fun install(lang: KeyboardLanguage, code: String) {
         val words = lines("$code.txt").map { it.trim() }.filter { it.isNotEmpty() }
-        val tri = lines("${code}_tri.txt").mapNotNull { l -> val a = l.indexOf(' '); if (a <= 0) null else l.substring(0, a) + "|" + l.substring(a + 1) }
         WordPredictorEngine.installDictionary(
-            lang, words,
-            bigrams = lines("${code}_bi.txt").takeIf { it.isNotEmpty() }?.let { BigramModel(it) },
-            trigrams = tri.takeIf { it.isNotEmpty() }?.let { BigramModel(it) }
+            lang, words, bigrams = testModel(code), trigrams = testModel(code, triples = true)
         )
     }
 

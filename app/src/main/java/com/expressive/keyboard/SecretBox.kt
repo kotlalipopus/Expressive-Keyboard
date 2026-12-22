@@ -22,7 +22,10 @@ object SecretBox {
     private const val ALIAS = "expressive_keyboard_secrets"
     private const val PREFIX = "enc1:"
     /** Ключи настроек, которые храним зашифрованными и не выгружаем в резервную копию. */
-    val SECRET_PREFS = setOf("anthropic_key", "gemini_key", "openai_key", "groq_key", "openrouter_key", "giphy_key", "klipy_key", "ai_custom")
+    val SECRET_PREFS = setOf(
+        "anthropic_key", "gemini_key", "openai_key", "groq_key", "openrouter_key",
+        "giphy_key", "klipy_key", "ai_custom", "supporter_key", "cloud_device_id"
+    )
 
     private val plainCache = ConcurrentHashMap<String, String>()
 

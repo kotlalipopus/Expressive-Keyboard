@@ -35,6 +35,7 @@ import java.util.concurrent.TimeUnit
 
 enum class AiProvider(val id: String, val title: String) {
     AUTO("AUTO", "Авто"),
+    CLOUD("CLOUD", "Expressive Cloud"),
     NANO("NANO", "На телефоне"),
     GEMINI("GEMINI", "Gemini"),
     CLAUDE("CLAUDE", "Claude"),
@@ -113,6 +114,12 @@ data class CustomAi(
  */
 enum class AiTask(val id: String, val title: String, val icon: String, val prompt: String) {
     PROOFREAD("proofread", "Исправить", "✓", ""),
+    SMART_REPLY("smart_reply", "3 ответа", "💬",
+        "Write 3 natural, ready-to-send reply options in the same language separated strictly by ' ||| ': (1) very short, (2) polite, (3) friendly. Output ONLY the 3 replies separated by ' ||| '."),
+    TRANSLATE("translate", "Перевести", "🌐",
+        "If the text is mostly in Russian/Cyrillic, translate it naturally into English; otherwise translate it naturally into Russian. Preserve tone, slang and formatting."),
+    STRUCTURE("voice_struct", "В список", "📋",
+        "Organize this messy text or voice transcript into a clean, concise message or bulleted checklist (using • bullets). Remove filler words, fix punctuation, keep the original language."),
     PROFESSIONAL("professional", "Деловой", "💼",
         "Rewrite the text in a professional, polite and clear business tone. Keep every fact and the meaning."),
     CASUAL("casual", "Дружелюбный", "😊",
@@ -134,7 +141,7 @@ enum class AiTask(val id: String, val title: String, val icon: String, val promp
     companion object {
         fun from(id: String) = entries.firstOrNull { it.id == id } ?: PROOFREAD
         /** Кнопки панели «ИИ» по порядку. */
-        val TOOLS = listOf(PROOFREAD, PROFESSIONAL, CASUAL, CONCISE, EMOTIVE, EMOJIFY, ELABORATE, CONTINUE)
+        val TOOLS = listOf(PROOFREAD, SMART_REPLY, TRANSLATE, STRUCTURE, PROFESSIONAL, CASUAL, CONCISE, EMOTIVE, EMOJIFY, ELABORATE, CONTINUE)
     }
 }
 
@@ -204,13 +211,17 @@ object AiFix {
         Reply with the cleaned text only.
     """.trimIndent()
 
-    /** Есть ли ключ хоть одного ИИ-сервиса (без него доступно только исправление). */
-    fun hasLlm(keys: AiKeys): Boolean =
+    /** Есть ли пользовательский ключ (BYOK) хоть одного ИИ-сервиса. */
+    fun hasByok(keys: AiKeys): Boolean =
         keys.custom.isNotEmpty() || listOf(keys.gemini, keys.claude, keys.openai, keys.groq, keys.openrouter).any { it.isNotBlank() }
 
-    private val CLOUD = listOf(AiProvider.GEMINI, AiProvider.CLAUDE, AiProvider.OPENAI, AiProvider.GROQ, AiProvider.OPENROUTER)
+    /** Доступен ли облачный ИИ: Expressive Cloud работает из коробки, плюс поддерживаются свои ключи (BYOK). */
+    fun hasLlm(keys: AiKeys): Boolean =
+        keys.provider != AiProvider.LANGUAGETOOL && keys.provider != AiProvider.NANO || hasByok(keys)
 
-    /** ИИ-сервисы по порядку: выбранный в настройках, потом встроенные с ключом, потом свои. */
+    private val CLOUD = listOf(AiProvider.CLOUD, AiProvider.GEMINI, AiProvider.CLAUDE, AiProvider.OPENAI, AiProvider.GROQ, AiProvider.OPENROUTER)
+
+    /** ИИ-сервисы по порядку: выбранный в настройках, потом свои ключи (BYOK), потом Expressive Cloud. */
     fun llmOrder(keys: AiKeys): List<AiTarget> = buildList {
         when (keys.provider) {
             AiProvider.CUSTOM -> keys.selectedCustom?.let { add(AiTarget(AiProvider.CUSTOM, it)) }
@@ -223,6 +234,9 @@ object AiFix {
         if (keys.groq.isNotBlank()) add(AiTarget(AiProvider.GROQ))
         if (keys.openrouter.isNotBlank()) add(AiTarget(AiProvider.OPENROUTER))
         keys.custom.forEach { add(AiTarget(AiProvider.CUSTOM, it)) }
+        if (keys.provider == AiProvider.AUTO || keys.provider == AiProvider.CLOUD) {
+            add(AiTarget(AiProvider.CLOUD))
+        }
     }.distinct()
 
     /**
@@ -237,7 +251,7 @@ object AiFix {
         if (text.length > MAX_CHARS) return@withContext Result.failure(IllegalArgumentException(tr("Слишком длинный текст")))
         val order = llmOrder(keys)
         if (order.isEmpty()) {
-            return@withContext Result.failure(IllegalStateException(tr("Нужен ключ ИИ: Настройки → Набор текста → ключ Gemini (бесплатно)")))
+            return@withContext Result.failure(IllegalStateException(tr("Выберите «Expressive Cloud» (бесплатно) или вставьте свой ключ ИИ в Настройки → Подсказки и исправления")))
         }
         val (system, user) = when (task) {
             AiTask.CUSTOM -> CUSTOM to (if (text.isBlank()) "Instruction: $instruction" else "Instruction: $instruction\n\nText:\n$text")
@@ -247,7 +261,12 @@ object AiFix {
         var last: Throwable? = null
         for (p in order) {
             try {
-                val out = ask(p, system, user, keys)
+                val out = if (p.provider == AiProvider.CLOUD) {
+                    val workerTask = if (task == AiTask.DICTATION) "voice_clean" else "text_edit"
+                    ExpressiveCloud.requestTextOrVoice(context, workerTask, text, task.id, instruction, lang).text
+                } else {
+                    ask(p, system, user, keys)
+                }
                 return@withContext Result.success((if (task == AiTask.CONTINUE) out.trimEnd() else out.trim()) to p)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -319,7 +338,7 @@ object AiFix {
             if (text.isBlank()) return@withContext Result.failure(IllegalArgumentException(tr("Нет текста")))
             if (text.length > MAX_CHARS) return@withContext Result.failure(IllegalArgumentException(tr("Слишком длинный текст")))
             val order = when (keys.provider) {
-                AiProvider.AUTO -> listOf(AiTarget(AiProvider.NANO)) + llmOrder(keys) + AiTarget(AiProvider.LANGUAGETOOL)
+                AiProvider.AUTO -> llmOrder(keys) + listOf(AiTarget(AiProvider.NANO), AiTarget(AiProvider.LANGUAGETOOL))
                 AiProvider.CUSTOM -> listOf(AiTarget(AiProvider.CUSTOM, keys.selectedCustom))
                 else -> listOf(AiTarget(keys.provider))
             }
@@ -340,6 +359,7 @@ object AiFix {
         }
 
     private fun run(t: AiTarget, context: Context, text: String, keys: AiKeys, lang: String): String = when (val p = t.provider) {
+        AiProvider.CLOUD -> ExpressiveCloud.requestTextOrVoice(context, "text_edit", text, "proofread", "", lang).text
         AiProvider.CUSTOM -> custom(t.custom ?: throw Skip(tr("Свой сервис не найден")), text, SYSTEM)
         AiProvider.NANO -> nano(context, text, lang)
         AiProvider.GEMINI -> gemini(text, keys.gemini.trim().ifBlank { throw Skip(tr("Не задан ключ {0}", "Gemini")) }, SYSTEM, keys.models.gemini.ifBlank { GEMINI_MODEL })
@@ -404,15 +424,13 @@ object AiFix {
             nanoUnavailable += l
             throw Skip(tr("Исправление на телефоне недоступно"))
         }
-        val status = runCatching { pr.checkFeatureStatus().get(5, TimeUnit.SECONDS) }.getOrNull()
-        if (status == null || status == FeatureStatus.UNAVAILABLE) {
-            nanoUnavailable += l
+        val status = runCatching { pr.checkFeatureStatus().get(1500, TimeUnit.MILLISECONDS) }.getOrNull()
+        if (status != FeatureStatus.AVAILABLE) {
+            if (status == null || status == FeatureStatus.UNAVAILABLE) nanoUnavailable += l
             throw Skip(tr("Исправление на телефоне недоступно"))
         }
-        // модель ещё не скачана — первый запрос скачает её сам; ждём дольше
-        val wait = if (status == FeatureStatus.AVAILABLE) 30L else 180L
         val result = try {
-            pr.runInference(ProofreadingRequest.builder(text).build()).get(wait, TimeUnit.SECONDS)
+            pr.runInference(ProofreadingRequest.builder(text).build()).get(8, TimeUnit.SECONDS)
         } catch (e: Throwable) {
             throw Skip(tr("Исправление на телефоне не сработало"))
         }

@@ -1,0 +1,11 @@
+// Opt-in desktop JNI test. Never part of an Android build.
+allprojects {
+    tasks.withType(Test).configureEach {
+        def directory = rootProject.file("build/swipeCheck")
+        systemProperty 'java.library.path', directory.absolutePath
+        systemProperty 'swipe.native', 'true'
+        inputs.file(new File(directory, System.mapLibraryName("materialboard_swipe")))
+        inputs.file(rootProject.file("app/src/main/assets/ml/swipe-model.bin"))
+        inputs.file(rootProject.file("app/src/main/assets/ml/swipe-latin.bin"))
+    }
+}

@@ -3,6 +3,7 @@ package com.expressive.keyboard
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
+import android.app.ActivityManager
 import android.content.Context
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
@@ -11,6 +12,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import java.io.File
 import java.nio.LongBuffer
+import java.nio.channels.FileChannel
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.exp
 import kotlin.math.ln
@@ -53,56 +55,96 @@ object NeuralLM {
 
     // LRU-кэш логитов по нормализованному контексту: пока пользователь печатает текущее слово,
     // контекст слева не меняется → 0 повторных прогонов нейросети!
-    private data class CachedMask(val logits: FloatArray, val maxLogit: Float, val logZ: Float)
+    private data class CachedMask(val logits: FloatArray, val logZ: Float)
     private val logitCache = object : LinkedHashMap<String, CachedMask>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedMask>?): Boolean = size > 16
     }
 
     fun isReady(): Boolean = ready
 
+    /**
+     * Сбрасывает кэш логитов; при [aggressive] (нехватка памяти / фон) полностью выгружает
+     * ONNX-сессию и словарь (~150–250 МБ RAM), чтобы Android LMK не убивал процесс клавиатуры.
+     */
+    fun trimMemory(aggressive: Boolean = false) {
+        synchronized(logitCache) { logitCache.clear() }
+        if (!aggressive) return
+        if (!ready && !loading.get()) return
+        scope.launch {
+            synchronized(inferLock) {
+                ready = false
+                runCatching { session?.close() }
+                session = null
+                vocabToId = HashMap()
+                lowerWordToId = HashMap()
+                idToToken = emptyArray()
+                ruWordIds = IntArray(0)
+                enWordIds = IntArray(0)
+                synchronized(logitCache) { logitCache.clear() }
+                loading.set(false)
+            }
+            Log.i(TAG, "NeuralLM unloaded on memory trim")
+        }
+    }
+
+    /** На устройствах с ≤4 ГБ ОЗУ или при дефиците памяти не грузим тяжёлую ONNX-модель (~150 МБ). */
+    private fun hasMemoryBudget(context: Context): Boolean = runCatching {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return@runCatching true
+        if (am.isLowRamDevice) return@runCatching false
+        val mi = ActivityManager.MemoryInfo()
+        am.getMemoryInfo(mi)
+        if (mi.lowMemory) return@runCatching false
+        mi.totalMem >= 4_500_000_000L && mi.availMem >= 450_000_000L
+    }.getOrDefault(true)
+
     fun supports(lang: KeyboardLanguage): Boolean = lang.baseId == "ru" || lang.baseId == "en"
 
     /** Фоновая инициализация при старте клавиатуры (без блокировки UI). */
     fun ensureLoaded(context: Context) {
-        if (ready || !loading.compareAndSet(false, true)) return
+        if (ready) return
         val app = context.applicationContext
+        if (!hasMemoryBudget(app)) return
+        if (!loading.compareAndSet(false, true)) return
         scope.launch {
-            // Даём первому кадру клавиатуры открыться мгновенно, а затем быстро поднимаем 53 МБ ONNX в фоне
+            // Даём первому кадру клавиатуры открыться мгновенно, а затем быстро загружаем ONNX в фоне
             kotlinx.coroutines.delay(900L)
+            if (!hasMemoryBudget(app)) {
+                loading.set(false)
+                return@launch
+            }
             runCatching {
                 loadVocab(app)
-                val modelFile = extractModelFile(app)
                 val ortEnv = OrtEnvironment.getEnvironment()
                 val opts = OrtSession.SessionOptions().apply {
-                    setIntraOpNumThreads(2)
+                    setIntraOpNumThreads(1)
                     setInterOpNumThreads(1)
                     setOptimizationLevel(OrtSession.SessionOptions.OptLevel.BASIC_OPT)
+                    // Отключаем жадную арену памяти ONNX: она раздувала Native Heap до 200+ МБ
+                    // и приводила к убийству клавиатуры системным LMK на телефонах с 4–8 ГБ ОЗУ.
+                    setCPUArenaAllocator(false)
+                    setMemoryPatternOptimization(false)
                 }
-                val ortSession = ortEnv.createSession(modelFile.absolutePath, opts)
+                // ONNX хранится без сжатия. Маппинг учитывает смещение файла внутри APK
+                // и не требует дополнительной копии модели в filesDir.
+                val ortSession = opts.use {
+                    app.assets.openFd(MODEL_ASSET).use { fd ->
+                        fd.createInputStream().use { input ->
+                            val model = input.channel.map(FileChannel.MapMode.READ_ONLY, fd.startOffset, fd.length)
+                            ortEnv.createSession(model, opts)
+                        }
+                    }
+                }
                 env = ortEnv
                 session = ortSession
                 ready = true
+                // Убираем только прежнюю распакованную копию после успешного обновления.
+                runCatching { File(app.filesDir, MODEL_ASSET).delete() }
                 Log.i(TAG, "NeuralLM loaded: vocab=${idToToken.size}, ruWords=${ruWordIds.size}, enWords=${enWordIds.size}")
             }.onFailure { e ->
                 Log.w(TAG, "NeuralLM unavailable: ${e.message}")
                 loading.set(false)
             }
         }
-    }
-
-    private fun extractModelFile(app: Context): File {
-        val dir = File(app.filesDir, "ml").apply { mkdirs() }
-        val target = File(dir, "rubert_tiny2_mlm_int8.onnx")
-        val assetLen = runCatching { app.assets.openFd(MODEL_ASSET).use { it.length } }.getOrDefault(-1L)
-        if (!target.exists() || (assetLen > 0 && target.length() != assetLen)) {
-            val tmp = File(dir, "rubert_tiny2_mlm_int8.onnx.tmp")
-            app.assets.open(MODEL_ASSET).use { input ->
-                tmp.outputStream().use { output -> input.copyTo(output, 65536) }
-            }
-            if (target.exists()) target.delete()
-            tmp.renameTo(target)
-        }
-        return target
     }
 
     private fun loadVocab(app: Context) {
@@ -214,6 +256,16 @@ object NeuralLM {
         if (norm.isEmpty()) return null
         synchronized(logitCache) { logitCache[norm] }?.let { return it }
 
+        // Запрос после пробела и запрос первой буквы часто перекрываются.
+        // Повторно проверяем кэш под тем же замком, что и публикация результата.
+        return synchronized(inferLock) {
+            synchronized(logitCache) { logitCache[norm] } ?: infer(norm)?.also { result ->
+                synchronized(logitCache) { logitCache[norm] = result }
+            }
+        }
+    }
+
+    private fun infer(norm: String): CachedMask? {
         val s = session ?: return null
         val e = env ?: return null
         val ctxIds = tokenize(norm)
@@ -228,22 +280,20 @@ object NeuralLM {
         ids[maskPos + 1] = dotId.toLong()
         ids[seqLen - 1] = sepId.toLong()
 
-        val logits: FloatArray = synchronized(inferLock) {
-            runCatching {
-                OnnxTensor.createTensor(e, LongBuffer.wrap(ids), longArrayOf(1L, seqLen.toLong())).use { tIds ->
-                    OnnxTensor.createTensor(e, LongBuffer.wrap(longArrayOf(maskPos.toLong())), longArrayOf(1L)).use { tMask ->
-                        s.run(mapOf("input_ids" to tIds, "mask_index" to tMask)).use { result ->
-                            val out = result[0].value
-                            when (out) {
-                                is Array<*> -> (out[0] as? FloatArray)?.copyOf()
-                                is FloatArray -> out.copyOf()
-                                else -> null
-                            }
+        val logits = runCatching {
+            OnnxTensor.createTensor(e, LongBuffer.wrap(ids), longArrayOf(1L, seqLen.toLong())).use { tIds ->
+                OnnxTensor.createTensor(e, LongBuffer.wrap(longArrayOf(maskPos.toLong())), longArrayOf(1L)).use { tMask ->
+                    s.run(mapOf("input_ids" to tIds, "mask_index" to tMask)).use { result ->
+                        // value уже возвращает массив JVM. Он живёт независимо от нативного тензора.
+                        when (val out = result[0].value) {
+                            is Array<*> -> out.firstOrNull() as? FloatArray
+                            is FloatArray -> out
+                            else -> null
                         }
                     }
                 }
-            }.getOrNull()
-        } ?: return null
+            }
+        }.getOrNull() ?: return null
 
         // Считаем log-partition только по максимуму и топ-полосе для быстрой оценки log-вероятности
         var maxL = Float.NEGATIVE_INFINITY
@@ -254,9 +304,7 @@ object NeuralLM {
             if (d > -14f) sumExp += exp(d.toDouble())
         }
         val logZ = maxL + ln(sumExp.coerceAtLeast(1e-9)).toFloat()
-        val cached = CachedMask(logits, maxL, logZ)
-        synchronized(logitCache) { logitCache[norm] = cached }
-        return cached
+        return CachedMask(logits, logZ)
     }
 
     /**
@@ -323,9 +371,12 @@ object NeuralLM {
     }
 
     /** Быстрая оценка одного слова по кэшированному контексту (для контекст-коллбека свайпа/Т9). */
-    fun contextScorer(contextText: String, lang: KeyboardLanguage): ((String) -> Float)? {
+    fun contextScorer(contextText: String, lang: KeyboardLanguage, cachedOnly: Boolean = false): ((String) -> Float)? {
         if (!ready || !supports(lang) || contextText.isBlank()) return null
-        val cached = maskLogits(contextText) ?: return null
+        // При отрыве пальца не ждём предыдущий запуск ONNX под inferLock.
+        val cached = if (cachedOnly) {
+            synchronized(logitCache) { logitCache[contextText.trim()] } ?: return null
+        } else maskLogits(contextText) ?: return null
         val logits = cached.logits
         val logZ = cached.logZ
         return { word ->

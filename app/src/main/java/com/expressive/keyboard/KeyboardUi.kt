@@ -565,9 +565,9 @@ fun KeyboardRoot(
                 onBackground(palette.background, transparentNavigation)
             }
         }
-        val hasToolbarItems = Toolbar.hasVisibleItems(settings)
-        val showHeaderBar by remember(state, settings, hasToolbarItems) {
-            derivedStateOf { shouldShowHeaderBar(state, settings, hasToolbarItems) }
+        val hasToolbarItems = rememberHasToolbarItems(settings)
+        val showHeaderBar by remember(state, settings, hasToolbarItems, voice) {
+            derivedStateOf { shouldShowHeaderBar(state, settings, hasToolbarItems, voice) }
         }
         val hasTopBar = showHeaderBar ||
             (settings.editBar && !settings.landscape) ||
@@ -612,16 +612,29 @@ fun KeyboardRoot(
         val openSpatial = remember { Animatable(if (!openAnimOn || !state.windowVisible) 1f else 0f) }
         val openAlpha = remember { Animatable(if (!openAnimOn || !state.windowVisible) 1f else 0f) }
         val openReveal = remember { Animatable(if (!openAnimOn || !state.windowVisible) 1f else 0f) }
+        var openAnimActive by remember(openAnimOn) { mutableStateOf(openAnimOn) }
+        var lastPlayedOpenGen by remember { mutableIntStateOf(-1) }
         LaunchedEffect(state.windowVisible, state.openGeneration, openMode, settings.panelAnimSpeed) {
             if (!openAnimOn) {
+                openAnimActive = false
                 openSpatial.snapTo(1f)
                 openAlpha.snapTo(1f)
                 openReveal.snapTo(1f)
             } else if (!state.windowVisible) {
+                openAnimActive = true
                 openSpatial.snapTo(0f)
                 openAlpha.snapTo(0f)
                 openReveal.snapTo(0f)
+            } else if (state.openGeneration == lastPlayedOpenGen) {
+                // Повторный показ без инкремента openGeneration (перескок OTP-ячейки / повторный тап по полю):
+                // НЕ перезапускаем анимацию появления — оставляем клавиатуру полностью видимой!
+                openAnimActive = false
+                openSpatial.snapTo(1f)
+                openAlpha.snapTo(1f)
+                openReveal.snapTo(1f)
             } else {
+                lastPlayedOpenGen = state.openGeneration
+                openAnimActive = true
                 val spd = settings.panelAnimSpeed.coerceIn(0.5f, 2f)
                 openSpatial.snapTo(0f)
                 openAlpha.snapTo(0f)
@@ -634,36 +647,39 @@ fun KeyboardRoot(
                     "ORIGAMI", "SPRING" -> (160f / spd).roundToInt().coerceAtLeast(70)
                     else -> (130f / spd).roundToInt().coerceAtLeast(60)
                 }
-                launch {
-                    openAlpha.animateTo(1f, tween(alphaMs, easing = LinearOutSlowInEasing))
-                }
-                if (openAnimUsesPerKey(openMode)) {
-                    val revealMs = when (openMode) {
-                        "SPRING" -> (520f / spd).roundToInt().coerceIn(220, 950)
-                        "DOMINO", "RIPPLE" -> (580f / spd).roundToInt().coerceIn(240, 1050)
-                        "CASCADE", "CURTAIN", "MATRIX" -> (540f / spd).roundToInt().coerceIn(220, 1000)
-                        else -> (520f / spd).roundToInt().coerceIn(220, 950)
-                    }
+                kotlinx.coroutines.coroutineScope {
                     launch {
-                        openReveal.animateTo(1f, tween(revealMs, easing = LinearEasing))
+                        openAlpha.animateTo(1f, tween(alphaMs, easing = LinearOutSlowInEasing))
                     }
-                    val spatialSpec: AnimationSpec<Float> = if (openMode == "SPRING") {
-                        spring(dampingRatio = 0.48f, stiffness = 260f * spd * spd)
+                    if (openAnimUsesPerKey(openMode)) {
+                        val revealMs = when (openMode) {
+                            "SPRING" -> (520f / spd).roundToInt().coerceIn(220, 950)
+                            "DOMINO", "RIPPLE" -> (580f / spd).roundToInt().coerceIn(240, 1050)
+                            "CASCADE", "CURTAIN", "MATRIX" -> (540f / spd).roundToInt().coerceIn(220, 1000)
+                            else -> (520f / spd).roundToInt().coerceIn(220, 950)
+                        }
+                        launch {
+                            openReveal.animateTo(1f, tween(revealMs, easing = LinearEasing))
+                        }
+                        val spatialSpec: AnimationSpec<Float> = if (openMode == "SPRING") {
+                            spring(dampingRatio = 0.48f, stiffness = 260f * spd * spd)
+                        } else {
+                            spring(dampingRatio = 0.80f, stiffness = 340f * spd * spd)
+                        }
+                        openSpatial.animateTo(1f, spatialSpec)
                     } else {
-                        spring(dampingRatio = 0.80f, stiffness = 340f * spd * spd)
+                        openReveal.snapTo(1f)
+                        val spatialSpec: AnimationSpec<Float> = when (openMode) {
+                            "ORIGAMI" -> spring(dampingRatio = 0.56f, stiffness = 230f * spd * spd)
+                            else -> spring(dampingRatio = 0.52f, stiffness = 260f * spd * spd)
+                        }
+                        openSpatial.animateTo(1f, spatialSpec)
                     }
-                    openSpatial.animateTo(1f, spatialSpec)
-                } else {
-                    openReveal.snapTo(1f)
-                    val spatialSpec: AnimationSpec<Float> = when (openMode) {
-                        "ORIGAMI" -> spring(dampingRatio = 0.56f, stiffness = 230f * spd * spd)
-                        else -> spring(dampingRatio = 0.52f, stiffness = 260f * spd * spd)
-                    }
-                    openSpatial.animateTo(1f, spatialSpec)
                 }
+                openAnimActive = false
             }
         }
-        val openTransform: Modifier = if (!openAnimOn) Modifier else Modifier.graphicsLayer {
+        val openTransform: Modifier = if (!openAnimOn || !openAnimActive) Modifier else Modifier.graphicsLayer {
             applyOpenSurfaceLayer(
                 mode = openMode,
                 spatial = openSpatial.value,
@@ -672,10 +688,10 @@ fun KeyboardRoot(
                 densityScale = density.density
             )
         }
-        val animateOnSurface = openAnimOn && !floating && blurDp == null
-        val animateOnContent = openAnimOn && (floating || blurDp != null)
-        val openRevealPair = remember(openMode, openReveal) {
-            if (openAnimUsesPerKey(openMode)) openMode to openReveal.asState() else null
+        val animateOnSurface = openAnimOn && openAnimActive && !floating && blurDp == null
+        val animateOnContent = openAnimOn && openAnimActive && (floating || blurDp != null)
+        val openRevealPair = remember(openMode, openReveal, openAnimActive) {
+            if (openAnimActive && openAnimUsesPerKey(openMode)) openMode to openReveal.asState() else null
         }
         CompositionLocalProvider(
             LocalKeyFont provides font,
@@ -772,8 +788,40 @@ fun KeyboardRoot(
                     skin?.edge?.let { edge ->
                         Canvas(Modifier.matchParentSize()) { drawTopEdge(edge, corner.dp.toPx()) }
                     }
-                    // улучшение текста: плашка с индикатором поверх клавиатуры
-                    if (!embedded) AiGlowOverlay(state.aiBusy, state.aiDone, palette, font)
+                    // улучшение текста и голосовой ввод: аура Kumo включается только в ИИ-режиме (без ИИ — без эффектов)
+                    if (!embedded) {
+                        val aiVoiceEnabled = settings.whisperVoice || settings.aiVoiceCleanup
+                        val voiceRec = voice.listening && state.panel == ActivePanel.KEYBOARD
+                        val voiceRecog = (voice.recognizing || voice.processing) && state.panel == ActivePanel.KEYBOARD
+                        val voiceInline = voice.isInlineActive && state.panel == ActivePanel.KEYBOARD
+                        val aiRecording = voiceRec && aiVoiceEnabled
+                        val lightVoiceActive = voiceInline && !aiVoiceEnabled && !state.aiBusy && !state.voiceCleaning
+                        AiGlowOverlay(
+                            recording = aiRecording,
+                            lightVoiceActive = lightVoiceActive,
+                            lightVoiceRecording = voiceRec && !aiVoiceEnabled,
+                            lightVoiceRecognizing = voiceRecog && !aiVoiceEnabled,
+                            partialText = if (voiceRec && !voice.whisperMode) voice.partial else "",
+                            permissionPrompt = voice.permissionPrompt && state.panel == ActivePanel.KEYBOARD,
+                            needsFallback = voice.needsFallback && state.panel == ActivePanel.KEYBOARD,
+                            rms = if (voiceRec) voice.rms else 0f,
+                            busy = state.aiBusy,
+                            voiceCleaning = state.voiceCleaning || (aiVoiceEnabled && voiceRecog),
+                            done = state.aiDone,
+                            voiceDone = state.voiceCleanDone,
+                            errorMessage = voice.inlineError,
+                            statusLabel = if (voiceRecog && !state.voiceCleaning && !voice.whisperMode) tr("Распознаю…") else state.aiStatusLabel,
+                            kumoStyle = KumoStyle.resolve(settings.kumoStyle, ExpressiveCloud.isCachedSupporter(context)),
+                            palette = palette,
+                            font = font,
+                            cornerDp = corner.dp,
+                            headerShown = settings.showHeader,
+                            onStopRecording = { actions.toggleVoice() },
+                            onCancelRecording = { actions.cancelVoice() },
+                            onRequestMic = { actions.requestMicPermission() },
+                            onOpenFallback = { actions.openVoiceFallback() }
+                        )
+                    }
                     overlayContent?.invoke(this, backdrop.coords, rootSize)
                 }
             }
@@ -932,7 +980,7 @@ internal fun FloatingFrame(
                                 liveWidth.value = (startW - dxSum / maxW).coerceIn(0.5f, 1f)
                                 // ~4 ряда клавиш: палец вверх на N dp — клавиатура выше примерно на столько же
                                 val h = ((startH - dySum / density.density / 4f) * 2f).roundToInt() / 2f
-                                liveHeight.value = h.coerceIn(28f, 68f)
+                                liveHeight.value = h.coerceIn(28f, 88f)
                             }
                         },
                     contentAlignment = Alignment.Center
@@ -1020,9 +1068,9 @@ internal fun KeyboardScreen(
     }
     val gap = if (settings.landscape) 4.dp else 8.dp
     val effectiveBottomGap = bottomGap ?: gap
-    val hasToolbarItems = Toolbar.hasVisibleItems(settings)
-    val showHeaderBar by remember(state, settings, hasToolbarItems) {
-        derivedStateOf { shouldShowHeaderBar(state, settings, hasToolbarItems) }
+    val hasToolbarItems = rememberHasToolbarItems(settings)
+    val showHeaderBar by remember(state, settings, hasToolbarItems, voice) {
+        derivedStateOf { shouldShowHeaderBar(state, settings, hasToolbarItems, voice) }
     }
     val hasTopBar = showHeaderBar ||
         (settings.editBar && !settings.landscape) ||
@@ -1044,7 +1092,7 @@ internal fun KeyboardScreen(
     ) {
         Box(
             (if (modScreen == null) Modifier.fillMaxWidth() else Modifier.fillMaxSize()).drawWithContent {
-                if (glassPopup && popup.state?.expanded == true) {
+                if (glassPopup && popup.isExpanded) {
                     popupBackdrop.record { this@drawWithContent.drawContent() }
                     drawLayer(popupBackdrop)
                 } else {
@@ -1076,7 +1124,7 @@ internal fun KeyboardScreen(
             }
             // верхнюю панель можно убрать совсем; если скрыты все кнопки панели инструментов и нет подсказок, строка сворачивается
             if (showHeaderBar) {
-                HeaderBar(state, actions, settings, palette, font, spec)
+                HeaderBar(state, actions, settings, palette, font, spec, voice)
             }
             // Вспомогательные панели (Переводчик, ИИ, поиск эмодзи/GIF) никогда не анимируют высоту окна
             // через expandVertically — иначе WRAP_CONTENT IME-окно и приложение под ним переразмечаются каждый кадр и дёргаются.
@@ -1102,7 +1150,7 @@ internal fun KeyboardScreen(
                         auxProgress.snapTo(0f)
                         auxProgress.animateTo(
                             1f,
-                            spring(dampingRatio = 0.86f, stiffness = 580f * barSpeed * barSpeed)
+                            spring(dampingRatio = 0.72f, stiffness = 460f * barSpeed * barSpeed)
                         )
                     }
                 }
@@ -1110,11 +1158,12 @@ internal fun KeyboardScreen(
                     Modifier
                         .fillMaxWidth()
                         .graphicsLayer {
-                            val p = auxProgress.value.coerceIn(0f, 1.05f)
+                            val p = auxProgress.value.coerceIn(0f, 1.08f)
                             alpha = p.coerceIn(0f, 1f)
                             transformOrigin = TransformOrigin(0.5f, 1f)
-                            translationY = (1f - p) * 10.dp.toPx()
-                            scaleY = 0.95f + 0.05f * p
+                            translationY = (1f - p) * 14.dp.toPx()
+                            scaleX = 0.94f + 0.06f * p
+                            scaleY = 0.88f + 0.12f * p
                         }
                 ) {
                     when (activeAuxBar) {
@@ -1424,7 +1473,6 @@ private fun KeyGrid(
     keyMotion: KeyboardBodyMotion?,
     animationScope: AnimatedVisibilityScope?
 ) {
-    val shift = state.shift
     val enter = state.enterAction
     val pluginLayouts = PluginRepository.layouts
     val scriptLayouts = ScriptHost.layoutOverrides
@@ -1447,7 +1495,9 @@ private fun KeyGrid(
         if (state.numberPad || settings.holdMode != "SYMBOLS" || page != 0) emptyMap()
         else KeyboardLayouts.holdSymbols(baseRows, KeyboardLayouts.rows(lang, 1, false, user = settings.userLayoutMap))
     }
-    val upper = shift != ShiftState.OFF && page == 0
+    // Переключение Shift не должно перекомпоновывать KeyGrid и все 33 KeyView — читается только внутри KeyFace и клавиши Shift.
+    val upperState = remember(state, page) { derivedStateOf { state.shift != ShiftState.OFF && page == 0 } }
+    val liveUpperLambda = remember(state) { { state.shift != ShiftState.OFF && state.symbolsPage == 0 } }
     val glideEnabled = settings.glideTyping && state.glideAllowed && page == 0 && lang.composer == Composer.NONE
     val dense = remember(page, rows) { page == 0 && rows.any { r -> r.keys.count { it.type == KeyType.CHARACTER } >= 11 } }
     val hSpace = (if (dense) min(settings.keySpacingDp, 4f) else settings.keySpacingDp).dp
@@ -1482,44 +1532,122 @@ private fun KeyGrid(
                         )
                     }
                     val isChar = key.type == KeyType.CHARACTER
-                    KeyView(
-                        key = key,
-                        label = when {
-                            key.type == KeyType.SPACE && settings.incognito -> "🕶 ${key.label}"
-                            key.type == KeyType.GLOBE -> lang.label
-                            isChar -> key.shownLabel(upper)
-                            else -> key.label
-                        },
-                        upper = upper && isChar,
-                        shift = if (key.type == KeyType.SHIFT) shift else ShiftState.OFF,
-                        enterAction = if (key.type == KeyType.ENTER) enter else 0,
-                        settings = settings,
-                        palette = palette,
-                        font = font,
-                        popup = popup,
-                        layer = layer,
-                        glide = glide,
-                        actions = actions,
-                        glideEnabled = glideEnabled,
-                        interactive = active,
-                        numberRow = isNumberRow,
-                        modifier = Modifier.weight(if (key.type == KeyType.ENTER && !state.numberPad) key.weight * settings.enterWidth else key.weight)
-                            .fillMaxHeight()
-                            .then(openKeyMod)
-                            .then(wave?.modifier(rowNorm, colNorm) ?: Modifier),
-                        holdSymbol = if (isChar) holdSymbols[key] else null,
-                        translatorSpace = state.panel == ActivePanel.TRANSLATE,
-                        editorEnter = state.panel == ActivePanel.KEYBOARD,
-                        liveUpper = { state.shift != ShiftState.OFF && state.symbolsPage == 0 },
-                        gapX = hSpace,
-                        gapY = settings.rowSpacingDp.dp,
-                        rowIndex = index,
-                        enterActionName = if (key.type == KeyType.ENTER) enterActionSelector(enter) else null
-                    )
+                    val keyMod = Modifier.weight(if (key.type == KeyType.ENTER && !state.numberPad) key.weight * settings.enterWidth else key.weight)
+                        .fillMaxHeight()
+                        .then(openKeyMod)
+                        .then(wave?.modifier(rowNorm, colNorm) ?: Modifier)
+                    val baseLabel = when {
+                        key.type == KeyType.SPACE && settings.incognito -> "🕶 ${key.label}"
+                        key.type == KeyType.GLOBE -> lang.label
+                        else -> key.label
+                    }
+                    if (key.type == KeyType.SHIFT) {
+                        ShiftKeySlot(
+                            state = state,
+                            key = key,
+                            label = baseLabel,
+                            settings = settings,
+                            palette = palette,
+                            font = font,
+                            popup = popup,
+                            layer = layer,
+                            glide = glide,
+                            actions = actions,
+                            glideEnabled = glideEnabled,
+                            interactive = active,
+                            numberRow = isNumberRow,
+                            modifier = keyMod,
+                            translatorSpace = state.panel == ActivePanel.TRANSLATE,
+                            editorEnter = state.panel == ActivePanel.KEYBOARD,
+                            liveUpper = liveUpperLambda,
+                            gapX = hSpace,
+                            gapY = settings.rowSpacingDp.dp,
+                            rowIndex = index
+                        )
+                    } else {
+                        KeyView(
+                            key = key,
+                            label = baseLabel,
+                            upperState = if (isChar) upperState else null,
+                            shift = ShiftState.OFF,
+                            enterAction = if (key.type == KeyType.ENTER) enter else 0,
+                            settings = settings,
+                            palette = palette,
+                            font = font,
+                            popup = popup,
+                            layer = layer,
+                            glide = glide,
+                            actions = actions,
+                            glideEnabled = glideEnabled,
+                            interactive = active,
+                            numberRow = isNumberRow,
+                            modifier = keyMod,
+                            holdSymbol = if (isChar) holdSymbols[key] else null,
+                            translatorSpace = state.panel == ActivePanel.TRANSLATE,
+                            editorEnter = state.panel == ActivePanel.KEYBOARD,
+                            liveUpper = liveUpperLambda,
+                            gapX = hSpace,
+                            gapY = settings.rowSpacingDp.dp,
+                            rowIndex = index,
+                            enterActionName = if (key.type == KeyType.ENTER) enterActionSelector(enter) else null
+                        )
+                    }
                 }
             }
         }
     }
+}
+
+/** Читает state.shift изолированно только для клавиши Shift, чтобы авто-капитализация не перекомпоновывала всю сетку. */
+@Composable
+private fun ShiftKeySlot(
+    state: KeyboardState,
+    key: KeyModel,
+    label: String,
+    settings: KeyboardSettings,
+    palette: KeyPalette,
+    font: FontFamily,
+    popup: PopupController,
+    layer: CoordsHolder,
+    glide: GlideController,
+    actions: KeyboardActions,
+    glideEnabled: Boolean,
+    interactive: Boolean,
+    numberRow: Boolean,
+    modifier: Modifier,
+    translatorSpace: Boolean,
+    editorEnter: Boolean,
+    liveUpper: () -> Boolean,
+    gapX: Dp,
+    gapY: Dp,
+    rowIndex: Int
+) {
+    KeyView(
+        key = key,
+        label = label,
+        upperState = null,
+        shift = state.shift,
+        enterAction = 0,
+        settings = settings,
+        palette = palette,
+        font = font,
+        popup = popup,
+        layer = layer,
+        glide = glide,
+        actions = actions,
+        glideEnabled = glideEnabled,
+        interactive = interactive,
+        numberRow = numberRow,
+        modifier = modifier,
+        holdSymbol = null,
+        translatorSpace = translatorSpace,
+        editorEnter = editorEnter,
+        liveUpper = liveUpper,
+        gapX = gapX,
+        gapY = gapY,
+        rowIndex = rowIndex,
+        enterActionName = null
+    )
 }
 
 internal fun blurThemeImage(image: ImageBitmap, strength: Float): ImageBitmap {
