@@ -221,6 +221,20 @@ abstract class RotationSignApk : DefaultTask() {
     }
 }
 
+// Проверка наличия старого ключа ротации. Раньше она бросала исключение прямо на этапе конфигурации,
+// и без local.properties падали assembleDebug, testDebugUnitTest и синхронизация Gradle. Теперь это
+// отдельная задача, которая запускается только при сборке релиза (и ничего не захватывает из скрипта,
+// поэтому дружит с configuration cache).
+abstract class VerifyRotationSigningKey : DefaultTask() {
+    @TaskAction
+    fun verify() {
+        throw GradleException(
+            "Нет старого ключа для ротации подписи: укажите ROTATION_OLD_STORE_FILE в local.properties. " +
+                "Без него обновление не встанет у тех, кто поставил 11.2.0."
+        )
+    }
+}
+
 run {
     val lp = Properties().apply {
         val f = rootProject.file("local.properties")
@@ -231,10 +245,9 @@ run {
     val relStore = lp.getProperty("RELEASE_STORE_FILE")?.let { rootProject.file(it) }?.takeIf { it.exists() }
     val isCi = System.getenv("CI") == "true"
     if (lineageFile.exists() && oldStore == null && !isCi) {
-        throw GradleException(
-            "Нет старого ключа для ротации подписи: укажите ROTATION_OLD_STORE_FILE в local.properties. " +
-                "Без него обновление не встанет у тех, кто поставил 11.2.0."
-        )
+        // релиз без старого ключа по-прежнему запрещён, но узнаём об этом при сборке релиза, а не при конфигурации
+        val verifyKey = tasks.register<VerifyRotationSigningKey>("verifyRotationSigningKey")
+        tasks.matching { it.name == "assembleRelease" }.configureEach { dependsOn(verifyKey) }
     }
     if (lineageFile.exists() && oldStore != null) {
         val rotate = tasks.register<RotationSignApk>("rotationSignRelease") {
