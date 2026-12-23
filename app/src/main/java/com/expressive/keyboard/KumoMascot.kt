@@ -4,6 +4,7 @@ package com.expressive.keyboard
 
 import android.graphics.RuntimeShader
 import android.os.Build
+import androidx.annotation.RequiresApi
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -1290,14 +1291,133 @@ half4 main(float2 fragCoord) {
 }
 """
 
-internal fun setKumoShaderColor4(shader: RuntimeShader, name: String, argb: Int) {
-    shader.setFloatUniform(
-        name,
-        android.graphics.Color.red(argb) / 255f,
-        android.graphics.Color.green(argb) / 255f,
-        android.graphics.Color.blue(argb) / 255f,
-        1f
-    )
+@RequiresApi(33)
+internal object KumoAgslApi33 {
+    fun createShader(src: String): Any? = runCatching { RuntimeShader(src) }.getOrNull()
+
+    fun setColor4(shader: RuntimeShader, name: String, argb: Int) {
+        shader.setFloatUniform(
+            name,
+            android.graphics.Color.red(argb) / 255f,
+            android.graphics.Color.green(argb) / 255f,
+            android.graphics.Color.blue(argb) / 255f,
+            1f
+        )
+    }
+
+    fun drawEdgeGlow(
+        nativeCanvas: android.graphics.Canvas,
+        paint: android.graphics.Paint,
+        shaderAny: Any,
+        width: Float,
+        height: Float,
+        cornerPx: Float,
+        spreadPx: Float,
+        rimPx: Float,
+        angleRad: Float,
+        alpha: Float,
+        palette: IntArray,
+        stripOnly: Boolean
+    ): Boolean = runCatching {
+        val rs = shaderAny as? RuntimeShader ?: return false
+        rs.setFloatUniform("uSize", width, height)
+        rs.setFloatUniform("uCorner", cornerPx)
+        rs.setFloatUniform("uSpread", spreadPx)
+        rs.setFloatUniform("uRim", rimPx)
+        rs.setFloatUniform("uAngle", angleRad)
+        rs.setFloatUniform("uAlpha", alpha)
+        setColor4(rs, "uC0", palette[0])
+        setColor4(rs, "uC1", palette[1])
+        setColor4(rs, "uC2", palette[2])
+        setColor4(rs, "uC3", palette[3])
+        paint.shader = rs
+        if (stripOnly) {
+            val strip = (spreadPx * 4.6f).coerceAtLeast(rimPx * 2.2f).coerceAtMost(minOf(width, height) * 0.5f)
+            nativeCanvas.drawRect(0f, 0f, width, strip, paint)
+            nativeCanvas.drawRect(0f, height - strip, width, height, paint)
+            if (height > strip * 2f) {
+                nativeCanvas.drawRect(0f, strip, strip, height - strip, paint)
+                nativeCanvas.drawRect(width - strip, strip, width, height - strip, paint)
+            }
+        } else {
+            nativeCanvas.drawRect(0f, 0f, width, height, paint)
+        }
+        true
+    }.getOrDefault(false)
+
+    fun drawSupportBanner(
+        scope: DrawScope,
+        shaderAny: Any,
+        width: Float,
+        height: Float,
+        radiusPx: Float,
+        gradStart: Color,
+        gradEnd: Color,
+        glowColor: Color,
+        touchX: Float,
+        touchY: Float,
+        waveProgress: Float,
+        maxR: Float,
+        innerOffsetY: Float,
+        innerBlur: Float,
+        density: Float
+    ): Boolean = runCatching {
+        val rs = shaderAny as? RuntimeShader ?: return false
+        rs.setFloatUniform("uSize", width, height)
+        rs.setFloatUniform("uRadius", radiusPx)
+        rs.setFloatUniform("uColStart", gradStart.red, gradStart.green, gradStart.blue, 1f)
+        rs.setFloatUniform("uColEnd", gradEnd.red, gradEnd.green, gradEnd.blue, 1f)
+        rs.setFloatUniform("uGlowCol", glowColor.red, glowColor.green, glowColor.blue, 1f)
+        rs.setFloatUniform("uTouch", touchX, touchY)
+        rs.setFloatUniform("uWaveProgress", waveProgress)
+        rs.setFloatUniform("uMaxRadius", maxR)
+        rs.setFloatUniform("uInnerOffsetY", innerOffsetY)
+        rs.setFloatUniform("uInnerBlur", innerBlur)
+        rs.setFloatUniform("uDensity", density)
+        scope.drawRect(brush = ShaderBrush(rs))
+        true
+    }.getOrDefault(false)
+
+    fun drawProgressiveBubble(
+        nativeCanvas: android.graphics.Canvas,
+        paint: android.graphics.Paint,
+        shaderAny: Any,
+        width: Float,
+        height: Float,
+        padPx: Float,
+        tl: Float,
+        tr: Float,
+        br: Float,
+        bl: Float,
+        blurStartX: Float,
+        blurStartY: Float,
+        blurEndX: Float,
+        blurEndY: Float,
+        startPx: Float,
+        endPx: Float,
+        tailSide: Float,
+        topColor: Color,
+        bottomColor: Color
+    ): Boolean = runCatching {
+        val rs = shaderAny as? RuntimeShader ?: return false
+        rs.setFloatUniform("uSize", width, height)
+        rs.setFloatUniform("uPad", padPx, padPx)
+        rs.setFloatUniform("uRadii", tl, tr, br, bl)
+        rs.setFloatUniform("uBlurStart", blurStartX, blurStartY)
+        rs.setFloatUniform("uBlurEnd", blurEndX, blurEndY)
+        rs.setFloatUniform("uStartSigma", startPx)
+        rs.setFloatUniform("uEndSigma", endPx)
+        rs.setFloatUniform("uTailSide", tailSide)
+        rs.setFloatUniform("uTopCol", topColor.red, topColor.green, topColor.blue, 1f)
+        rs.setFloatUniform("uBotCol", bottomColor.red, bottomColor.green, bottomColor.blue, 1f)
+        paint.shader = rs
+        paint.maskFilter = null
+        nativeCanvas.save()
+        nativeCanvas.translate(-padPx, -padPx)
+        nativeCanvas.drawRect(0f, 0f, width + 2f * padPx, height + 2f * padPx, paint)
+        nativeCanvas.restore()
+        true
+    }.getOrDefault(false)
 }
 
 @Composable
@@ -1346,7 +1466,7 @@ fun KumoEdgeAuraOverlay(
         label = "swirlRad"
     )
     val themePalette = rememberKumoThemeGlowPalette(primaryColor, isDarkUi)
-    val agslShader = remember { if (Build.VERSION.SDK_INT >= 33) runCatching { RuntimeShader(EDGE_GLOW_AGSL) }.getOrNull() else null }
+    val agslShader: Any? = remember { if (Build.VERSION.SDK_INT >= 33) KumoAgslApi33.createShader(EDGE_GLOW_AGSL) else null }
     val agslPaint = remember { android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG) }
 
     Canvas(modifier = modifier) {
@@ -1358,29 +1478,21 @@ fun KumoEdgeAuraOverlay(
         val idleBase = if (isDarkUi) 0.58f else 0.48f
         val baseAlpha = (idleBase + listenP * 0.26f + voiceLvl * 0.22f).coerceIn(0f, 1f) * (1f - 0.58f * ep) * progress
 
-        if (Build.VERSION.SDK_INT >= 33 && agslShader != null) {
-            val spreadPx = (spreadDp.value + listenP * 9f + voiceLvl * voiceSpreadDp.value).dp.toPx()
-            val rimPx = (rimDp.value + listenP * 0.8f + voiceLvl * voiceRimDp.value).dp.toPx()
-            agslShader.setFloatUniform("uSize", size.width, size.height)
-            agslShader.setFloatUniform("uCorner", cornerDp.toPx())
-            agslShader.setFloatUniform("uSpread", spreadPx)
-            agslShader.setFloatUniform("uRim", rimPx)
-            agslShader.setFloatUniform("uAngle", swirlRad.value)
-            agslShader.setFloatUniform("uAlpha", baseAlpha)
-            setKumoShaderColor4(agslShader, "uC0", themePalette[0])
-            setKumoShaderColor4(agslShader, "uC1", themePalette[1])
-            setKumoShaderColor4(agslShader, "uC2", themePalette[2])
-            setKumoShaderColor4(agslShader, "uC3", themePalette[3])
-            agslPaint.shader = agslShader
-            val strip = (spreadPx * 4.6f).coerceAtLeast(rimPx * 2.2f).coerceAtMost(minOf(size.width, size.height) * 0.5f)
-            val nc = drawContext.canvas.nativeCanvas
-            nc.drawRect(0f, 0f, size.width, strip, agslPaint)
-            nc.drawRect(0f, size.height - strip, size.width, size.height, agslPaint)
-            if (size.height > strip * 2f) {
-                nc.drawRect(0f, strip, strip, size.height - strip, agslPaint)
-                nc.drawRect(size.width - strip, strip, size.width, size.height - strip, agslPaint)
-            }
-        } else {
+        val drawnAgsl = Build.VERSION.SDK_INT >= 33 && agslShader != null && KumoAgslApi33.drawEdgeGlow(
+            nativeCanvas = drawContext.canvas.nativeCanvas,
+            paint = agslPaint,
+            shaderAny = agslShader,
+            width = size.width,
+            height = size.height,
+            cornerPx = cornerDp.toPx(),
+            spreadPx = (spreadDp.value + listenP * 9f + voiceLvl * voiceSpreadDp.value).dp.toPx(),
+            rimPx = (rimDp.value + listenP * 0.8f + voiceLvl * voiceRimDp.value).dp.toPx(),
+            angleRad = swirlRad.value,
+            alpha = baseAlpha,
+            palette = themePalette,
+            stripOnly = true
+        )
+        if (!drawnAgsl) {
             val edge = (44f + listenP * 16f + voiceLvl * 24f).dp.toPx()
             val cEdge = Color(themePalette[0]).copy(alpha = baseAlpha * 0.72f)
             val cMid = Color(themePalette[1]).copy(alpha = baseAlpha * 0.26f)

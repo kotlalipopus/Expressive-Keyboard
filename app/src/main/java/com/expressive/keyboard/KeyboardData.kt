@@ -696,6 +696,56 @@ object EmojiRecents {
 @Immutable
 data class TenorGifResult(val id: String, val title: String, val previewUrl: String, val fullGifUrl: String, val category: String)
 
+/**
+ * Недавно отправленные GIF (до 20 штук, хранятся в KeyboardPrefs).
+ * В режиме инкогнито не записываются.
+ */
+object GifRecents {
+    private const val PREF_KEY = "recent_gifs_v1"
+    private const val MAX_ITEMS = 20
+
+    var version by mutableIntStateOf(0)
+        private set
+
+    fun list(context: Context): List<TenorGifResult> {
+        val raw = KeyboardPrefs.prefs(context).getString(PREF_KEY, null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList<TenorGifResult>(arr.length()) {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optString("id")
+                    val full = o.optString("full")
+                    val prev = o.optString("prev").ifBlank { full }
+                    if (id.isNotBlank() && full.isNotBlank()) {
+                        add(TenorGifResult(id, o.optString("title"), prev, full, o.optString("cat")))
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun record(context: Context, gif: TenorGifResult) {
+        if (gif.id.isBlank() || gif.fullGifUrl.isBlank()) return
+        val next = buildList(MAX_ITEMS) {
+            add(gif)
+            list(context).forEach { if (it.id != gif.id && size < MAX_ITEMS) add(it) }
+        }
+        val arr = JSONArray()
+        next.forEach { g ->
+            arr.put(JSONObject().apply {
+                put("id", g.id)
+                put("title", g.title)
+                put("prev", g.previewUrl)
+                put("full", g.fullGifUrl)
+                put("cat", g.category)
+            })
+        }
+        KeyboardPrefs.edit(context) { putString(PREF_KEY, arr.toString()) }
+        version++
+    }
+}
+
 object GifImageLoader {
     @Volatile private var loader: ImageLoader? = null
 

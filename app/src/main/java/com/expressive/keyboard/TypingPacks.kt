@@ -1,9 +1,6 @@
 package com.expressive.keyboard
 
-import android.app.usage.StorageStatsManager
 import android.content.Context
-import android.os.Process
-import android.os.storage.StorageManager
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
@@ -21,8 +18,8 @@ import java.util.zip.GZIPInputStream
 internal object TypingPacks {
     private const val HOST = ExpressiveCloud.DEFAULT_WORKER_URL + "/typing/v1/"
     private const val KEY = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAytfDjBylniZkfYoZrhXghyPohKPnMgnKomi9BLYSBZ7W9lGFTz6LzsrAWJhh16H5/qBVbl1TcMm+R2usqWMlE2NZJT/HCbzJ503IekUECVAh3KpdteUBHOZ5GfvL1ie7z63sZd0QyFWMWiN4jsg5kFPe2B8UbSWfZAuAhCOlFymgv66+fOGjTl627y8+ERRhxQnF+UfcsFVBCCyMbDHVl2vw5guXpQaU5JMPulb1NT9qvC32mbACwmrouNpUF1jUFLP5VQ+uawEBhfreOMVdD/DZC0OmMxlMOMzWkFC7WU+0SVKR8XcX92xHXeXB3fAhSPXDcC6nICib1PixoYuEDQIDAQAB"
-    private const val LIMIT = 170_000_000L
-    private const val CACHE_LIMIT = 12_500_000L
+    private const val MIN_FREE_SPACE = 16_000_000L
+    private const val CACHE_LIMIT = 25_000_000L
     private const val WEEK = 7L * 24 * 60 * 60 * 1000
     private val codePattern = Regex("[a-z]{2,3}")
     private val hashPattern = Regex("[0-9a-f]{64}")
@@ -124,15 +121,9 @@ internal object TypingPacks {
     private var lastCatalog: Map<String, Entry>? = null
     private var catalogTime = 0L
 
-    internal fun fits(used: Long, cache: Long, incoming: Long) =
-        used in 0..LIMIT && cache in 0..CACHE_LIMIT && incoming in 1..1_000_000 &&
-            used + incoming + 1_000_000 <= LIMIT && cache + incoming <= CACHE_LIMIT
-
-    private fun usage(app: Context): Long {
-        val stats = app.getSystemService(StorageStatsManager::class.java)
-            .queryStatsForUid(app.getSystemService(StorageManager::class.java).getUuidForPath(app.filesDir), Process.myUid())
-        return stats.appBytes + stats.dataBytes
-    }
+    internal fun fits(freeSpace: Long, cache: Long, incoming: Long) =
+        freeSpace >= MIN_FREE_SPACE + incoming && cache in 0..CACHE_LIMIT &&
+            incoming in 1..1_000_000 && cache + incoming <= CACHE_LIMIT
 
     suspend fun install(app: Context, code: String): Int {
         require(code in available)
@@ -155,18 +146,19 @@ internal object TypingPacks {
             val directory = dir(app).apply { mkdirs() }
             val cache = directory.listFiles().orEmpty().filter { it.extension == "pack" }
             val old = cache.filterNot { it == dest }.sortedBy { it.lastModified() }.iterator()
-            var used = usage(app)
+            var free = directory.usableSpace
             var total = cache.sumOf { it.length() }
-            // Only our re-downloadable cache may be evicted, never user dictionaries.
-            if (!fits(used - total + dest.length(), dest.length(), e.size.toLong())) error("Лимит 170 МБ")
+            val existingSize = if (dest.isFile) dest.length() else 0L
+            // Only our re-downloadable pack cache may be evicted, never user dictionaries.
+            if (!fits(free + total, 0L, e.size.toLong())) error(tr("Недостаточно места"))
             val tmp = File(directory, "update.tmp")
             try {
-                while (!fits(used, total, e.size.toLong())) {
-                    check(old.hasNext()) { "Лимит 170 МБ" }
+                while (!fits(free + existingSize, total - existingSize, e.size.toLong())) {
+                    check(old.hasNext()) { tr("Недостаточно места") }
                     val victim = old.next()
                     val size = victim.length()
                     check(victim.delete())
-                    used -= size
+                    free += size
                     total -= size
                 }
                 tmp.writeBytes(data)

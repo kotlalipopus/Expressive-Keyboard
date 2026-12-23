@@ -869,7 +869,7 @@ object KeyboardPrefs {
             "key_height_dp", "header_height_dp", "landscape_scale", "corner_radius_dp", "corner_space_dp", "corner_backspace_dp", "corner_shift_dp", "corner_enter_dp", "key_spacing_dp", "row_spacing_dp", "bottom_offset_dp", "emoji_size_dp", "emoji_spacing_dp", "clipboard_scale",
             "wave_amplitude_percent", "vibration_ms", "vibration_amplitude", "long_press_ms", "enter_hold_ms", "key_opacity", "bg_transparency", "bg_dim",
             "photo_zoom", "photo_width", "photo_height", "photo_x", "photo_y", "space_cursor_speed", "space_vertical_speed",
-            "bg_blur_dp", "window_blur_dp", "key_label_scale", "side_padding_dp", "one_handed_w", "float_width", "float_key_height_dp", "flick_sensitivity", "enter_width", "number_row_scale", "press_animation", "sound_volume", "anim_speed", "press_anim_speed", "panel_anim_speed"
+            "bg_blur_dp", "window_blur_dp", "key_label_scale", "side_padding_dp", "one_handed_w", "float_width", "float_key_height_dp", "float_x", "float_y", "keyboard_width", "flick_sensitivity", "enter_width", "number_row_scale", "press_animation", "sound_volume", "anim_speed", "press_anim_speed", "panel_anim_speed"
         ).forEach { put(it, 'f') }
         listOf(
             "wave_count", "seed_color", "color_background", "color_key", "color_key_text", "color_func",
@@ -881,12 +881,12 @@ object KeyboardPrefs {
             "show_hints", "show_header", "round_top_without_header", "number_pad", "floating_keyboard", "liquid_glass", "glass_merge", "myanmar_visual", "sinhala_visual", "show_suggestions", "emoji_suggestions", "inline_calculator", "enter_hold_send", "show_mic_button", "suggestions_full_width", "show_emoji_key", "show_globe_key", "panel_animations", "open_animation",
             "backspace_swipe", "fast_backspace_repeat", "swipe_down_hide", "clipboard_history", "clipboard_space_after_paste", "clipboard_pinned_top", "clipboard_hide_on_type", "clipboard_quick_paste", "classic_settings_ui", "show_keyboard_preview", "instant_input", "glide_typing", "glide_trail", "swipe_up_hint",
             "space_long_press", "auto_pair", "incognito", "dict_auto_download", "punctuation_keys", "smart_punctuation", "static_photo_blur", "dynamic_shadows",
-            "system_spellcheck", "edit_bar", "auto_space_punct", "eco_mode", "eco_press", "eco_panels", "eco_blur", "eco_trail", "eco_preview", "eco_haptics", "eco_sound", "eco_suggestions", "dash_merge", "clip_screenshots", "correct_everywhere", "dynamic_zones", "ai_voice_cleanup", "tools_button", "pinned_tools", "landscape_split", "font_style_user", "apply_font_to_app", "corner_radius_user"
+            "system_spellcheck", "edit_bar", "auto_space_punct", "eco_mode", "eco_press", "eco_panels", "eco_blur", "eco_trail", "eco_preview", "eco_haptics", "eco_sound", "eco_suggestions", "dash_merge", "clip_screenshots", "clip_screenshots_banner_dismissed", "correct_everywhere", "dynamic_zones", "ai_voice_cleanup", "whisper_voice", "kumo_visible", "tools_button", "pinned_tools", "landscape_split", "font_style_user", "apply_font_to_app", "corner_radius_user"
         ).forEach { put(it, 'b') }
         listOf(
             "theme_mode", "accent_shape_preset", "haptic_mode", "font_style", "color_source", "one_handed", "space_swipe", "space_swipe_vertical", "clipboard_offer_position", "clipboard_compact_offer", "photo_fit",
-            "eco_when", "globe_long_press", "tools_long_press", "window_blur", "hold_mode", "ai_provider", "voice_language", "space_long_action", "languages", "auto_correct_strength", "translate_target", "gemini_model", "anthropic_model", "openai_model", "groq_model", "openrouter_model", "toolbar_order", "toolbar_hidden", "user_layouts",
-            "space_left_key", "space_right_key", "mic_action", "popup_style", "key_variants", "sound_style", "key_sounds", "emoji_style", "clipboard_keep", "app_language", "design_style", "shape_amount", "skin_options", "anim_press", "anim_popup", "anim_panel", "anim_open", "custom_anims", "lang_layouts"
+            "eco_when", "globe_long_press", "tools_long_press", "window_blur", "hold_mode", "ai_provider", "voice_language", "kumo_style", "pro_ai_model", "cloud_worker_url", "space_long_action", "languages", "auto_correct_strength", "translate_target", "gemini_model", "anthropic_model", "openai_model", "groq_model", "openrouter_model", "toolbar_order", "toolbar_hidden", "user_layouts",
+            "space_left_key", "space_right_key", "mic_action", "popup_style", "key_variants", "sound_style", "key_sounds", "emoji_style", "clipboard_keep", "app_language", "design_style", "shape_amount", "skin_plugin", "skin_options", "anim_press", "anim_popup", "anim_panel", "anim_open", "custom_anims", "lang_layouts"
         ).forEach { put(it, 's') }
     }
 
@@ -943,7 +943,21 @@ object KeyboardPrefs {
         ExpressiveCloud.PREF_IS_SUPPORTER,
         ExpressiveCloud.PREF_SUPPORTER_NUM,
         ExpressiveCloud.PREF_SUPPORTER_NAME,
-        ExpressiveCloud.PREF_SUPPORTER_TG
+        ExpressiveCloud.PREF_SUPPORTER_TG,
+        "cloud_support_offer_json",
+        "onboarding_done",
+        "recent_gifs_v1",
+        "auto_update_check"
+    )
+
+    /** Метаданные локальных файлов (фон, свой шрифт, эмодзи-шрифт, звук) — сохраняются на устройстве и не перетираются при импорте. */
+    private val BACKUP_LOCAL_FILE_PREFS = setOf(
+        "bg_image_version",
+        "bg_is_video",
+        "custom_font_version",
+        "custom_font_name",
+        "emoji_font_version",
+        "custom_sound_version"
     )
 
     /** Резервная копия: все настройки с типами, без словаря и файлов. */
@@ -953,8 +967,8 @@ object KeyboardPrefs {
         root.put("version", 1)
         val values = JSONObject()
         for ((k, v) in prefs(context).all) {
-            // ключи API и локальный статус Expressive+ в файл настроек не попадают
-            if (k in SecretBox.SECRET_PREFS || k in BACKUP_SKIP_PREFS) continue
+            // ключи API, статус Expressive+ и служебные ключи устройства в файл настроек не попадают
+            if (k in SecretBox.SECRET_PREFS || k in BACKUP_SKIP_PREFS || k in BACKUP_LOCAL_FILE_PREFS) continue
             val item = JSONObject()
             when (v) {
                 is Boolean -> item.put("t", "b").put("v", v)
@@ -970,18 +984,29 @@ object KeyboardPrefs {
         return root.toString(2)
     }
 
-    /** Возвращает число применённых значений; файлы шрифта/фона из копии не переносятся. */
+    /** Возвращает число применённых значений; настройки, отсутствующие в файле, возвращаются к значениям по умолчанию. */
     fun importJson(context: Context, raw: String): Int {
         val root = JSONObject(raw)
         require(root.optString("format") == "expressive-keyboard-settings") { "Это не файл настроек клавиатуры" }
         val values = root.getJSONObject("values")
+        val sp = prefs(context)
+        val existingKeys = sp.all.keys.toList()
+        val hasCustomFont = runCatching { File(context.filesDir, CUSTOM_FONT_FILENAME).isFile }.getOrDefault(false)
+        val hasEmojiFont = runCatching { File(context.filesDir, EMOJI_FONT_FILENAME).isFile }.getOrDefault(false)
+        val hasCustomSound = sp.getLong("custom_sound_version", 0L) != 0L &&
+            runCatching { File(context.filesDir, HapticsEngine.SOUND_FILE).isFile }.getOrDefault(false)
         var n = 0
         edit(context) {
+            // Сначала убираем настройки клавиатуры, которых нет в копии (иначе изменённые позже параметры не откатятся к дефолту),
+            // строго сохраняя секреты, статус Supporter, онбординг, недавние GIF и локальные файлы устройства.
+            for (existingKey in existingKeys) {
+                if (existingKey in SecretBox.SECRET_PREFS || existingKey in BACKUP_SKIP_PREFS || existingKey in BACKUP_LOCAL_FILE_PREFS) continue
+                if (!values.has(existingKey)) remove(existingKey)
+            }
             val keys = values.keys()
             while (keys.hasNext()) {
                 val k = keys.next()
-                if (k == "bg_image_version" || k == "bg_is_video" || k == "custom_font_version" || k == "custom_font_name" || k == "emoji_font_version") continue
-                if (k in SecretBox.SECRET_PREFS || k in BACKUP_SKIP_PREFS) continue
+                if (k in BACKUP_LOCAL_FILE_PREFS || k in SecretBox.SECRET_PREFS || k in BACKUP_SKIP_PREFS) continue
                 val item = values.optJSONObject(k) ?: continue
                 // тип берём из приложения, а не из файла: копия от другой версии могла хранить число иначе
                 val type = KEY_TYPES[k]?.toString() ?: item.optString("t")
@@ -995,9 +1020,16 @@ object KeyboardPrefs {
                 }
                 n++
             }
-            if (values.optJSONObject("font_style")?.optString("v") == "CUSTOM") putString("font_style", "ROUNDED")
-            // файлы шрифта эмодзи и фона из копии не переносятся — свой стиль эмодзи без файла не включаем
-            if (values.optJSONObject("emoji_style")?.optString("v") == "CUSTOM") putString("emoji_style", "SYSTEM")
+            if (values.optJSONObject("font_style")?.optString("v") == "CUSTOM" && !hasCustomFont) {
+                putString("font_style", "ROUNDED")
+            }
+            // файлы шрифта эмодзи и звука из копии не переносятся — без локального файла не оставляем сломанный CUSTOM
+            if (values.optJSONObject("emoji_style")?.optString("v") == "CUSTOM" && !hasEmojiFont) {
+                putString("emoji_style", "SYSTEM")
+            }
+            if (values.optJSONObject("sound_style")?.optString("v") == "CUSTOM" && !hasCustomSound) {
+                putString("sound_style", "SYSTEM")
+            }
         }
         return n
     }

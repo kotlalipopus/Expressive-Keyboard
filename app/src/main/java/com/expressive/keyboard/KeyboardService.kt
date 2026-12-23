@@ -2290,6 +2290,28 @@ class ComposeKeyboardService : InputMethodService(),
         schedulePredictions()
     }
 
+    /**
+     * Есть ли что стирать автоповтором ⌫. Без этого пустое поле продолжало вибрировать каждые
+     * 28–95 мс, пока палец на клавише. Учитываем панель, переводчик и само поле ввода.
+     */
+    override fun canDeleteBackward(): Boolean {
+        panelInput?.let {
+            if (kb.panel != ActivePanel.TRANSLATE) return it.isNotEmpty() || panelUndo != null
+            if (translatorCursor() > 0 || panelUndo != null) return true
+            // поле переводчика пустое (например, после отправки) — deleteBackward() стирает текст приложения,
+            // поэтому решаем по самому полю ввода ниже
+        }
+        val ic = currentInputConnection ?: return false
+        // TYPE_NULL (терминалы, игры) не сообщает ни текст, ни курсор: стираем только через KEYCODE_DEL,
+        // и запрещать повтор нельзя — иначе в Termux ⌫ перестал бы работать
+        val nullType = (currentInputEditorInfo?.inputType ?: 0) and InputType.TYPE_MASK_CLASS == InputType.TYPE_NULL
+        return canDeleteInEditor(composing.isNotEmpty(), undo != null, flags.directTyping || nullType, expSelStart, expSelEnd) {
+            // поле может не ответить или бросить исключение — тогда ведём себя как раньше
+            runCatching { !ic.getTextBeforeCursor(1, 0).isNullOrEmpty() || !ic.getSelectedText(0).isNullOrEmpty() }
+                .getOrDefault(true)
+        }
+    }
+
     override fun deleteBackward() {
         deletedText = null
         clearAiUndo()
@@ -3461,7 +3483,7 @@ class ComposeKeyboardService : InputMethodService(),
                     if (kb.panel != ActivePanel.KEYBOARD) kb.panel = ActivePanel.KEYBOARD
                     kb.toolbarOpen = false
                     toolsAfterPanel = false
-                    if (settings.whisperVoice) startWhisperRecording()
+                    if (shouldUseWhisper()) startWhisperRecording()
                     else voice.start(resolvedVoiceLanguage())
                 }
             }
@@ -3515,7 +3537,7 @@ class ComposeKeyboardService : InputMethodService(),
             kb.toolbarOpen = false
         }
         if (next == ActivePanel.VOICE) {
-            if (settings.whisperVoice) {
+            if (shouldUseWhisper()) {
                 startWhisperRecording()
             } else {
                 voice.start(resolvedVoiceLanguage())
@@ -3535,6 +3557,10 @@ class ComposeKeyboardService : InputMethodService(),
     private var whisperMeterJob: Job? = null
     private var whisperTranscribeJob: Job? = null
     private var whisperErrorJob: Job? = null
+    private var whisperFallbackUntilMs: Long = 0L
+
+    private fun shouldUseWhisper(): Boolean =
+        settings.whisperVoice && SystemClock.uptimeMillis() >= whisperFallbackUntilMs
 
     private fun stopAllVoice() {
         whisperMeterJob?.cancel()
@@ -3674,20 +3700,50 @@ class ComposeKeyboardService : InputMethodService(),
                     }
                 },
                 onFailure = { err ->
-                    val msg = err.message?.takeIf { it.isNotBlank() } ?: tr("Ошибка Whisper")
-                    androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
-                        kb.voiceCleaning = false
-                        if (kb.panel == ActivePanel.VOICE) {
-                            voice.setExternalState(false, msg, whisper = true, isProcessing = false)
-                        } else {
-                            voice.showInlineError(msg)
+                    val rawMsg = err.message?.takeIf { it.isNotBlank() } ?: tr("Ошибка Whisper")
+                    val tooShort = rawMsg == tr("Запись слишком короткая") || rawMsg.contains("too short", ignoreCase = true)
+                    if (tooShort) {
+                        androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
+                            kb.voiceCleaning = false
+                            if (kb.panel == ActivePanel.VOICE) {
+                                voice.setExternalState(false, rawMsg, whisper = true, isProcessing = false)
+                            } else {
+                                voice.showInlineError(rawMsg)
+                            }
                         }
-                    }
-                    if (kb.panel != ActivePanel.VOICE) {
+                        if (kb.panel != ActivePanel.VOICE) {
+                            whisperErrorJob?.cancel()
+                            whisperErrorJob = serviceScope.launch {
+                                delay(2000L)
+                                voice.clearInlineError()
+                            }
+                        }
+                    } else {
+                        // Whisper недоступен или исчерпан лимит — на 10 мин переключаемся на обычный голосовой ввод и сообщаем пользователю
+                        whisperFallbackUntilMs = SystemClock.uptimeMillis() + 10 * 60_000L
+                        val notice = tr("Whisper недоступен — обычный голос")
+                        androidx.compose.runtime.snapshots.Snapshot.withMutableSnapshot {
+                            kb.voiceCleaning = false
+                            if (kb.panel == ActivePanel.VOICE) {
+                                voice.setExternalState(false, notice, whisper = false, isProcessing = false)
+                            } else {
+                                voice.showInlineError(notice)
+                            }
+                        }
+                        runCatching {
+                            android.widget.Toast.makeText(
+                                this@ComposeKeyboardService,
+                                tr("Whisper недоступен — переключено на обычный голос"),
+                                android.widget.Toast.LENGTH_LONG
+                            ).show()
+                        }
                         whisperErrorJob?.cancel()
                         whisperErrorJob = serviceScope.launch {
-                            delay(2400L)
+                            delay(1400L)
                             voice.clearInlineError()
+                            if (kb.windowVisible && !voice.listening && !voice.processing) {
+                                voice.start(resolvedVoiceLanguage())
+                            }
                         }
                     }
                 }
@@ -3697,7 +3753,7 @@ class ComposeKeyboardService : InputMethodService(),
 
     override fun toggleVoice() {
         HapticsEngine.keyPress(this, inputView, settings, true)
-        if (settings.whisperVoice) {
+        if (shouldUseWhisper()) {
             if (voice.processing) return
             if (whisperRecorder.isRecording) finishWhisperRecording() else startWhisperRecording()
             return
@@ -5351,6 +5407,7 @@ class ComposeKeyboardService : InputMethodService(),
 
     override fun commitGif(gif: TenorGifResult) {
         HapticsEngine.keyPress(this, inputView, settings, false)
+        if (!settings.incognito) GifRecents.record(this, gif)
         val info = currentInputEditorInfo ?: return
         val ic = currentInputConnection ?: return
         val supports = EditorInfoCompat.getContentMimeTypes(info).any {

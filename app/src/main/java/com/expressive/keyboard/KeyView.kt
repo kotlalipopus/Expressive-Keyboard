@@ -561,15 +561,18 @@ internal fun KeyView(
                                         if (ev == null) {
                                             if (rolled) continue
                                             if (!wordMode) {
-                                                if (deleted) act.keyTick()
-                                                repeatCount++
-                                                if (cSettings.fastBackspaceRepeat && repeatCount >= 22) {
-                                                    act.backspaceSelect(1)
-                                                    act.backspaceSelectDone(true)
-                                                } else {
-                                                    act.commitKey(k, "")
+                                                // вибрация и удаление только когда есть что стирать: в пустом поле повтор молчит
+                                                if (act.canDeleteBackward()) {
+                                                    if (deleted) act.keyTick()
+                                                    repeatCount++
+                                                    if (cSettings.fastBackspaceRepeat && repeatCount >= 22) {
+                                                        act.backspaceSelect(1)
+                                                        act.backspaceSelectDone(true)
+                                                    } else {
+                                                        act.commitKey(k, "")
+                                                    }
+                                                    deleted = true
                                                 }
-                                                deleted = true
                                             }
                                             val delayMs = when {
                                                 !cSettings.fastBackspaceRepeat -> 55L
@@ -1227,22 +1230,29 @@ internal fun KeyView(
                         else -> rawText
                     }
                 } else rawText
+                val labelSize = when {
+                    key.type == KeyType.MODE_SYMBOLS || key.type == KeyType.SYMBOLS_PAGE -> (15f * scale).sp
+                    // цифры верхнего ряда — того же размера, что буквы: раньше были заметно мельче,
+                    // а «Размер букв» масштабировал их от другого основания
+                    else -> ((settings.keyHeightDp * 0.4f).coerceIn(14f, 25f) * settings.keyLabelScale * scale).sp
+                }
+                val cjkPunct = isCjkPunct(displayText)
+                val cjkShiftX = if (cjkPunct) {
+                    val px = with(LocalDensity.current) { labelSize.toPx() }
+                    remember(displayText, px, w) { cjkPunctCenterOffsetPx(displayText, px, w >= FontWeight.SemiBold) }
+                } else 0f
+                val labelStyle = if (cjkPunct) remember(textStyle) { textStyle.copy(fontFeatureSettings = "palt") } else textStyle
                 Text(
                     text = displayText,
                     color = fg,
                     fontFamily = keyFont,
                     fontWeight = w,
-                    fontSize = when {
-                        key.type == KeyType.MODE_SYMBOLS || key.type == KeyType.SYMBOLS_PAGE -> (15f * scale).sp
-                        // цифры верхнего ряда — того же размера, что буквы: раньше были заметно мельче,
-                        // а «Размер букв» масштабировал их от другого основания
-                        else -> ((settings.keyHeightDp * 0.4f).coerceIn(14f, 25f) * settings.keyLabelScale * scale).sp
-                    },
+                    fontSize = labelSize,
                     maxLines = 1,
                     softWrap = false,
                     textAlign = TextAlign.Center,
-                    style = textStyle,
-                    modifier = labelFx
+                    style = labelStyle,
+                    modifier = if (cjkShiftX != 0f) labelFx.graphicsLayer { translationX = cjkShiftX } else labelFx
                 )
             }
         }
@@ -1254,20 +1264,65 @@ internal fun KeyView(
             val hintPad = 2.dp + (settings.cornerRadiusDp * 0.25f).dp
             val hintColor = st?.hintColor ?: fg.copy(alpha = if (st?.material == SkinMaterial.GLASS) 0.78f else 0.55f)
             val hintSize = (9f * (st?.hintScale ?: 1f)).sp
+            val hintCjkPunct = isCjkPunct(hint)
+            val hintShiftX = if (hintCjkPunct) {
+                val px = with(LocalDensity.current) { hintSize.toPx() }
+                remember(hint, px) { cjkPunctEndOffsetPx(hint, px, true) }
+            } else 0f
             Text(
                 hint,
                 // в самом углу клавиши, как в Gboard: подальше от буквы, чтобы не сливался с ней
-                modifier = Modifier.align(Alignment.TopEnd).padding(top = hintPad, end = hintPad),
+                modifier = Modifier.align(Alignment.TopEnd).padding(top = hintPad, end = hintPad)
+                    .then(if (hintShiftX != 0f) Modifier.graphicsLayer { translationX = hintShiftX } else Modifier),
                 color = hintColor,
                 fontFamily = keyFont,
                 fontWeight = FontWeight.Bold,
                 fontSize = hintSize,
                 lineHeight = hintSize,
+                style = if (hintCjkPunct) TextStyle(fontFeatureSettings = "palt") else TextStyle.Default,
                 maxLines = 1
             )
         }
     }
     }
+}
+
+private const val CJK_FULLWIDTH_PUNCT = "，。、；：！？"
+
+private fun isCjkPunct(s: String): Boolean = s.length == 1 && s[0] in CJK_FULLWIDTH_PUNCT
+
+/**
+ * Полноширинная CJK-пунктуация («，», «。», «；», «：» и т.д.) в китайских шрифтах часто прижата
+ * к левому краю квадрата 1em. Измеряем реальные границы глифа (с учётом OpenType palt)
+ * и сдвигаем видимую часть точно в центр клавиши.
+ */
+private fun cjkPunctCenterOffsetPx(text: String, fontSizePx: Float, bold: Boolean): Float {
+    if (!isCjkPunct(text) || fontSizePx <= 0f) return 0f
+    val paint = android.graphics.Paint().apply {
+        textSize = fontSizePx
+        isFakeBoldText = bold
+        fontFeatureSettings = "palt"
+    }
+    val adv = paint.measureText(text)
+    val bounds = android.graphics.Rect()
+    paint.getTextBounds(text, 0, text.length, bounds)
+    if (bounds.isEmpty || adv <= 0f) return 0f
+    return adv * 0.5f - (bounds.left + bounds.right) * 0.5f
+}
+
+/** Компенсация пустого правого поля у CJK-пунктуации для угловой подсказки в правом верхнем углу. */
+private fun cjkPunctEndOffsetPx(text: String, fontSizePx: Float, bold: Boolean): Float {
+    if (!isCjkPunct(text) || fontSizePx <= 0f) return 0f
+    val paint = android.graphics.Paint().apply {
+        textSize = fontSizePx
+        isFakeBoldText = bold
+        fontFeatureSettings = "palt"
+    }
+    val adv = paint.measureText(text)
+    val bounds = android.graphics.Rect()
+    paint.getTextBounds(text, 0, text.length, bounds)
+    if (bounds.isEmpty || adv <= 0f) return 0f
+    return (adv - bounds.right).coerceAtLeast(0f)
 }
 
 // Состояние нажатия и регистра читается только в этой части композиции. Смена цвета подписи

@@ -40,10 +40,11 @@ class TypingPacksTest {
         for (invalid in listOf(entry.copy(size = 1), entry.copy(count = 501), entry.copy(hash = "0".repeat(64)))) {
             assertTrue(runCatching { TypingPacks.parse(data, invalid) }.isFailure)
         }
-        assertTrue(TypingPacks.fits(160_000_000, 2_500_000, 300_000))
-        assertFalse(TypingPacks.fits(169_000_000, 0, 1))
-        assertFalse(TypingPacks.fits(160_000_000, 12_500_000, 1))
+        assertTrue(TypingPacks.fits(100_000_000, 2_500_000, 300_000))
+        assertFalse(TypingPacks.fits(15_999_999, 0, 1))
+        assertFalse(TypingPacks.fits(100_000_000, 25_000_000, 1))
         assertFalse(TypingPacks.fits(-1, 0, 1))
+        assertFalse(TypingPacks.fits(100_000_000, 0, 1_000_001))
     }
 
     @Test fun dictionaryLookupUsesLanguageAndCanonicalSpelling() {

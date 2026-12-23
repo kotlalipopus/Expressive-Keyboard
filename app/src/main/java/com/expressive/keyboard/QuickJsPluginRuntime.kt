@@ -9,7 +9,10 @@ import java.lang.ref.ReferenceQueue
 import java.lang.ref.WeakReference
 
 internal class QuickJsPluginRuntime(private val assets: AssetManager) : PluginScriptRuntime {
-    private var handle = nativeCreate().also { check(it != 0L) { "Could not create QuickJS runtime" } }
+    private var handle = run {
+        check(nativeLoaded) { "QuickJS native library is unavailable on this device" }
+        nativeCreate().also { check(it != 0L) { "Could not create QuickJS runtime" } }
+    }
     private var deadline = Long.MAX_VALUE
     private var closePending = false
     private val bindings = ArrayList<ScriptBinding>()
@@ -147,8 +150,9 @@ internal class QuickJsPluginRuntime(private val assets: AssetManager) : PluginSc
         const val EVAL = 1
         const val DISPATCH = 2
 
-        init {
+        val nativeLoaded: Boolean = runCatching {
             System.loadLibrary("materialboard_quickjs")
-        }
+            true
+        }.getOrDefault(false)
     }
 }

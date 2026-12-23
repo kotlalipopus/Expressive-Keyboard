@@ -47,6 +47,23 @@ data class CloudProModel(
     val icon: String = "auto"
 )
 
+/** Серверная конфигурация тарифа и лимитов — обновляется с Cloudflare без пересборки APK. */
+data class CloudSupportOffer(
+    val priceRub: Int = 150,
+    val starsRatePrice: Int = 100,
+    val minStars: Int = 100,
+    val packCredits: Int = 2000,
+    val whisperMinutes: Int = 60,
+    val freeDailyText: Int = 30,
+    val freeDailyAssistant: Int = 10,
+    val freeDailyLauncher: Int = 10,
+    val freeDailyWhisperMin: Int = 3,
+    val maxFreeChars: Int = 2500,
+    val maxProChars: Int = 8000
+) {
+    val freeDailyKeyboardTotal: Int get() = freeDailyText + freeDailyAssistant
+}
+
 data class CloudSupporterStatus(
     val active: Boolean = false,
     val isSupporter: Boolean = false,
@@ -67,7 +84,8 @@ data class CloudSupporterStatus(
     val kbAssistant: CloudQuotaBucket = CloudQuotaBucket(0, 10),
     val launcherAi: CloudQuotaBucket = CloudQuotaBucket(0, 10),
     val whisperSec: CloudQuotaBucket = CloudQuotaBucket(0, 180),
-    val proModels: List<CloudProModel> = emptyList()
+    val proModels: List<CloudProModel> = emptyList(),
+    val supportOffer: CloudSupportOffer = CloudSupportOffer()
 )
 
 data class HallOfFameEntry(
@@ -120,6 +138,7 @@ object ExpressiveCloud {
     const val PREF_SUPPORTER_NUM = "cloud_supporter_num"
     const val PREF_SUPPORTER_NAME = "cloud_supporter_name"
     const val PREF_SUPPORTER_TG = "cloud_supporter_tg"
+    private const val PREF_OFFER_CACHE = "cloud_support_offer_json"
 
     private val _status = MutableStateFlow(CloudSupporterStatus())
     val status: StateFlow<CloudSupporterStatus> = _status.asStateFlow()
@@ -160,25 +179,43 @@ object ExpressiveCloud {
         val num = runCatching { p.getInt(PREF_SUPPORTER_NUM, 0) }.getOrDefault(0)
         val name = runCatching { p.getString(PREF_SUPPORTER_NAME, "").orEmpty() }.getOrDefault("")
         val tg = runCatching { p.getBoolean(PREF_SUPPORTER_TG, false) }.getOrDefault(false)
-        if (isSup || tg) {
+        val cachedOffer = runCatching {
+            p.getString(PREF_OFFER_CACHE, null)?.takeIf { it.isNotBlank() }?.let { parseOffer(JSONObject(it)) }
+        }.getOrNull()
+        if (isSup || tg || cachedOffer != null) {
             _status.value = _status.value.copy(
-                active = true,
+                active = isSup || tg,
                 isSupporter = isSup,
                 tgLinked = tg,
                 supporterNumber = num,
                 displayName = name,
-                isOg = isSup && num in 1..500
+                isOg = isSup && num in 1..500,
+                supportOffer = cachedOffer ?: _status.value.supportOffer
             )
         }
     }
 
     private fun persistBadgeCache(context: Context, st: CloudSupporterStatus) {
         cachedSupporterFlag = st.isSupporter
+        val offerJson = JSONObject()
+            .put("priceRub", st.supportOffer.priceRub)
+            .put("starsRatePrice", st.supportOffer.starsRatePrice)
+            .put("minStars", st.supportOffer.minStars)
+            .put("packCredits", st.supportOffer.packCredits)
+            .put("whisperMinutes", st.supportOffer.whisperMinutes)
+            .put("freeDailyText", st.supportOffer.freeDailyText)
+            .put("freeDailyAssistant", st.supportOffer.freeDailyAssistant)
+            .put("freeDailyLauncher", st.supportOffer.freeDailyLauncher)
+            .put("freeDailyWhisperMin", st.supportOffer.freeDailyWhisperMin)
+            .put("maxFreeChars", st.supportOffer.maxFreeChars)
+            .put("maxProChars", st.supportOffer.maxProChars)
+            .toString()
         context.getSharedPreferences(KeyboardPrefs.PREFS_NAME, Context.MODE_PRIVATE).edit()
             .putBoolean(PREF_IS_SUPPORTER, st.isSupporter)
             .putInt(PREF_SUPPORTER_NUM, st.supporterNumber)
             .putString(PREF_SUPPORTER_NAME, st.displayName)
             .putBoolean(PREF_SUPPORTER_TG, st.tgLinked)
+            .putString(PREF_OFFER_CACHE, offerJson)
             .apply()
     }
 
@@ -767,6 +804,23 @@ object ExpressiveCloud {
         _status.value = next
     }
 
+    private fun parseOffer(o: JSONObject?): CloudSupportOffer {
+        if (o == null) return CloudSupportOffer()
+        return CloudSupportOffer(
+            priceRub = o.optInt("priceRub", 150).coerceAtLeast(1),
+            starsRatePrice = o.optInt("starsRatePrice", 100).coerceAtLeast(1),
+            minStars = o.optInt("minStars", 100).coerceAtLeast(1),
+            packCredits = o.optInt("packCredits", 2000).coerceAtLeast(1),
+            whisperMinutes = o.optInt("whisperMinutes", 60).coerceAtLeast(1),
+            freeDailyText = o.optInt("freeDailyText", 30).coerceAtLeast(1),
+            freeDailyAssistant = o.optInt("freeDailyAssistant", 10).coerceAtLeast(1),
+            freeDailyLauncher = o.optInt("freeDailyLauncher", 10).coerceAtLeast(1),
+            freeDailyWhisperMin = o.optInt("freeDailyWhisperMin", 3).coerceAtLeast(1),
+            maxFreeChars = o.optInt("maxFreeChars", 2500).coerceAtLeast(500),
+            maxProChars = o.optInt("maxProChars", 8000).coerceAtLeast(1000)
+        )
+    }
+
     private fun parseStatus(o: JSONObject): CloudSupporterStatus {
         val daily = o.optJSONObject("daily")
         fun parseBucket(name: String, defLimit: Int): CloudQuotaBucket {
@@ -832,7 +886,8 @@ object ExpressiveCloud {
             kbAssistant = parseBucket("kbAssistant", 10),
             launcherAi = parseBucket("launcherAi", 10),
             whisperSec = parseBucket("whisperSec", 180),
-            proModels = proModels
+            proModels = proModels,
+            supportOffer = parseOffer(o.optJSONObject("supportOffer"))
         )
     }
 }

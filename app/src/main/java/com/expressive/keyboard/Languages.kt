@@ -57,17 +57,18 @@ class KeyboardLanguage(
     override fun hashCode(): Int = id.hashCode()
     override fun toString(): String = id
 
-    /** Название для настроек на языке интерфейса: по-русски из описания, по-английски — из системы. */
+    /** Название для настроек на языке интерфейса: по-русски из описания, иначе — из системы (EN/ES). */
     fun displayTitle(): String {
         if (!I18n.isEnglish) return title
-        val name = runCatching { java.util.Locale.forLanguageTag(locale).getDisplayName(java.util.Locale.ENGLISH) }.getOrNull()
+        val uiLocale = if (I18n.lang == "es") java.util.Locale.forLanguageTag("es") else java.util.Locale.ENGLISH
+        val name = runCatching { java.util.Locale.forLanguageTag(locale).getDisplayName(uiLocale) }.getOrNull()
         return when (composer) {
             Composer.PINYIN -> "Chinese ${if (id == "zh-tw") "Traditional " else ""}(Pinyin)"
             Composer.KANA -> "Japanese (Romaji → Kana)"
             Composer.TELEX -> "Vietnamese (Telex)"
             Composer.ETHIOPIC -> if (id == "ti") "Tigrinya" else "Amharic"
             Composer.BANGLA_PHONETIC -> "Bangla (Phonetic)"
-            else -> name?.takeIf { it.isNotBlank() && it != locale } ?: title
+            else -> name?.takeIf { it.isNotBlank() && it != locale }?.replaceFirstChar { it.titlecase(uiLocale) } ?: title
         }
     }
 
@@ -180,6 +181,8 @@ object Languages {
         L("de", "DE", "Deutsch", "Немецкий", "de-DE", listOf("qwertzuiopü", "asdfghjklöä", "yxcvbnm"), "sß eéè aàâ oô", dict = "de"),
         L("fr", "FR", "Français", "Французский", "fr-FR", listOf("azertyuiop", "qsdfghjklm", "wxcvbn'"), "aàâæä eéèêë iîï oôœö uùûü cç yÿ", dict = "fr"),
         L("es", "ES", "Español", "Испанский", "es-ES", SPANISH_ROWS, SPANISH_ACCENTS, dict = "es"),
+        L("es-mx", "MX", "Español (México)", "Испанский (Мексика)", "es-MX", SPANISH_ROWS, SPANISH_ACCENTS, dict = "es"),
+        L("es-419", "LAT", "Español (Latinoamérica)", "Испанский (Латинская Америка)", "es-419", SPANISH_ROWS, SPANISH_ACCENTS, dict = "es"),
         L("it", "IT", "Italiano", "Итальянский", "it-IT", QWERTY, "aà eèé iì oò uù", dict = "it"),
         L("pt", "PT", "Português", "Португальский", "pt-BR", listOf("qwertyuiop", "asdfghjklç", "zxcvbnm"), "aãáàâ eéê ií oõóô uúü", dict = "pt"),
         L("nl", "NL", "Nederlands", "Нидерландский", "nl-NL", QWERTY, "eéëè iïí oóö uúü aá", dict = "nl"),
@@ -192,8 +195,8 @@ object Languages {
         L("sq", "SQ", "Shqip", "Албанский", "sq-AL", listOf("qwertzuiopç", "asdfghjklë", "yxcvbnm"), dict = "sq"),
         L("hu", "HU", "Magyar", "Венгерский", "hu-HU", listOf("qwertzuiopőú", "asdfghjkléáű", "yxcvbnmöüó"), "aá eé ií oóöő uúüű", dict = "hu"),
         L("ro", "RO", "Română", "Румынский", "ro-RO", QWERTY, "aăâ iî sș tț", dict = "ro"),
-        L("tr", "TR", "Türkçe", "Турецкий", "tr-TR", listOf("qwertyuıopğü", "asdfghjklşi", "zxcvbnmöç"), "aâ iî uû", dict = "tr"),
-        L("az", "AZ", "Azərbaycan", "Азербайджанский", "az-AZ", listOf("qwertyuiopöğ", "asdfghjklıə", "zxcvbnmçş"), "uü", dict = null),
+        L("tr", "TR", "Türkçe", "Турецкий", "tr-TR", listOf("qwertyuıopğü", "asdfghjklşi", "zxcvbnmöç"), "aâ cç gğ iîı oöô sş uüû", shift = "iİ ıI", dict = "tr"),
+        L("az", "AZ", "Azərbaycan", "Азербайджанский", "az-AZ", listOf("qüertyuiopöğ", "asdfghjklıə", "zxcvbnmçş"), "üw uü iİ ıI", shift = "iİ ıI", dict = null),
         L("uz", "UZ", "Oʻzbek", "Узбекский", "uz-UZ", listOf("qwertyuiopʻ", "asdfghjkl", "zxcvbnm"), "oʻ gʻ", dict = null),
         L("sv", "SV", "Svenska", "Шведский", "sv-SE", listOf("qwertyuiopå", "asdfghjklöä", "zxcvbnm"), "eé aá", dict = "sv"),
         L("fi", "FI", "Suomi", "Финский", "fi-FI", listOf("qwertyuiopå", "asdfghjklöä", "zxcvbnm"), "sš zž", dict = "fi"),
@@ -671,8 +674,10 @@ object Languages {
                 )
             }
             if (ri == last) {
-                val side = max(1.2f, (widest - row.size) / 2f)
                 val noShiftArabic = (lang.id == "ar" || lang.id == "ar-eg") && lang.shiftMap.isEmpty()
+                // совпадает с englishLetters (0.45 / 1.35 / 1.55), чтобы при смене EN ↔ ZH/JA и др. QWERTY клавиши не «прыгали»
+                val qwerty7 = widest == 10 && row.size == 7 && !noShiftArabic
+                val side = if (qwerty7) 1.35f else max(1.2f, (widest - row.size) / 2f)
                 if (!noShiftArabic) {
                     keys += if (lang.id == "fa") {
                         KeyModel(PERSIAN_HALF_SPACE_LABEL, weight = side, output = ZERO_WIDTH_NON_JOINER.toString(),
@@ -680,10 +685,14 @@ object Languages {
                     } else KeyModel("⇧", KeyType.SHIFT, side)
                 }
                 keys += models
-                val backW = if (noShiftArabic) max(1.3f, (widest - row.size).toFloat() + 0.3f) else side + 0.1f
+                val backW = when {
+                    noShiftArabic -> max(1.3f, (widest - row.size).toFloat() + 0.3f)
+                    qwerty7 -> 1.55f
+                    else -> side + 0.1f
+                }
                 keys += KeyModel("⌫", KeyType.BACKSPACE, backW)
             } else {
-                val pad = (widest - row.size) / 2f
+                val pad = if (widest == 10 && row.size == 9) 0.45f else (widest - row.size) / 2f
                 if (pad > 0f) keys += KeyModel("", KeyType.SPACER, pad)
                 keys += models
                 if (pad > 0f) keys += KeyModel("", KeyType.SPACER, pad)

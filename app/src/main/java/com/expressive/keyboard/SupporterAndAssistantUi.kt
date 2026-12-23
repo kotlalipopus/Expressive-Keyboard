@@ -11,7 +11,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.RuntimeShader
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -343,8 +342,8 @@ internal fun SupportEntryBanner(
     val waveProgress = remember { Animatable(0f) }
     var waveJob by remember { mutableStateOf<Job?>(null) }
 
-    val agslShader = remember {
-        if (Build.VERSION.SDK_INT >= 33) runCatching { RuntimeShader(SUPPORT_BANNER_NOISE_WAVE_AGSL) }.getOrNull()
+    val agslShader: Any? = remember {
+        if (Build.VERSION.SDK_INT >= 33) KumoAgslApi33.createShader(SUPPORT_BANNER_NOISE_WAVE_AGSL)
         else null
     }
 
@@ -409,20 +408,24 @@ internal fun SupportEntryBanner(
                     maxOf(ty, h - ty).toDouble()
                 ).toFloat().coerceAtLeast(1f) * 1.12f
 
-                if (Build.VERSION.SDK_INT >= 33 && agslShader != null) {
-                    agslShader.setFloatUniform("uSize", w, h)
-                    agslShader.setFloatUniform("uRadius", cornerRadius.toPx().coerceAtMost(h * 0.5f))
-                    agslShader.setFloatUniform("uColStart", gradStart.red, gradStart.green, gradStart.blue, 1f)
-                    agslShader.setFloatUniform("uColEnd", gradEnd.red, gradEnd.green, gradEnd.blue, 1f)
-                    agslShader.setFloatUniform("uGlowCol", glowColor.red, glowColor.green, glowColor.blue, 1f)
-                    agslShader.setFloatUniform("uTouch", tx, ty)
-                    agslShader.setFloatUniform("uWaveProgress", wp)
-                    agslShader.setFloatUniform("uMaxRadius", maxR)
-                    agslShader.setFloatUniform("uInnerOffsetY", 1.5.dp.toPx())
-                    agslShader.setFloatUniform("uInnerBlur", 5.5.dp.toPx())
-                    agslShader.setFloatUniform("uDensity", density)
-                    drawRect(brush = ShaderBrush(agslShader))
-                } else {
+                val drawnAgsl = Build.VERSION.SDK_INT >= 33 && agslShader != null && KumoAgslApi33.drawSupportBanner(
+                    scope = this,
+                    shaderAny = agslShader,
+                    width = w,
+                    height = h,
+                    radiusPx = cornerRadius.toPx().coerceAtMost(h * 0.5f),
+                    gradStart = gradStart,
+                    gradEnd = gradEnd,
+                    glowColor = glowColor,
+                    touchX = tx,
+                    touchY = ty,
+                    waveProgress = wp,
+                    maxR = maxR,
+                    innerOffsetY = 1.5.dp.toPx(),
+                    innerBlur = 5.5.dp.toPx(),
+                    density = density
+                )
+                if (!drawnAgsl) {
                     drawRect(
                         brush = Brush.linearGradient(
                             0.0f to gradStart,
@@ -663,8 +666,8 @@ private fun KumoGlowBubble(
         animationSpec = spring(dampingRatio = 0.72f, stiffness = 460f),
         label = "kumoBubbleScale"
     )
-    val agslShader = remember {
-        if (Build.VERSION.SDK_INT >= 33) runCatching { RuntimeShader(KUMO_PROGRESSIVE_BUBBLE_AGSL) }.getOrNull() else null
+    val agslShader: Any? = remember {
+        if (Build.VERSION.SDK_INT >= 33) KumoAgslApi33.createShader(KUMO_PROGRESSIVE_BUBBLE_AGSL) else null
     }
     val paint = remember { android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG) }
 
@@ -690,24 +693,28 @@ private fun KumoGlowBubble(
 
                 drawIntoCanvas { canvas ->
                     val native = canvas.nativeCanvas
-                    if (Build.VERSION.SDK_INT >= 33 && agslShader != null) {
-                        agslShader.setFloatUniform("uSize", w, h)
-                        agslShader.setFloatUniform("uPad", padPx, padPx)
-                        agslShader.setFloatUniform("uRadii", tl, tr, br, bl)
-                        agslShader.setFloatUniform("uBlurStart", blurStartX, blurStartY)
-                        agslShader.setFloatUniform("uBlurEnd", blurEndX, blurEndY)
-                        agslShader.setFloatUniform("uStartSigma", startPx)
-                        agslShader.setFloatUniform("uEndSigma", endPx)
-                        agslShader.setFloatUniform("uTailSide", tailSide)
-                        agslShader.setFloatUniform("uTopCol", topColor.red, topColor.green, topColor.blue, 1f)
-                        agslShader.setFloatUniform("uBotCol", bottomColor.red, bottomColor.green, bottomColor.blue, 1f)
-                        paint.shader = agslShader
-                        paint.maskFilter = null
-                        native.save()
-                        native.translate(-padPx, -padPx)
-                        native.drawRect(0f, 0f, w + 2f * padPx, h + 2f * padPx, paint)
-                        native.restore()
-                    } else {
+                    val drawnAgsl = Build.VERSION.SDK_INT >= 33 && agslShader != null && KumoAgslApi33.drawProgressiveBubble(
+                        nativeCanvas = native,
+                        paint = paint,
+                        shaderAny = agslShader,
+                        width = w,
+                        height = h,
+                        padPx = padPx,
+                        tl = tl,
+                        tr = tr,
+                        br = br,
+                        bl = bl,
+                        blurStartX = blurStartX,
+                        blurStartY = blurStartY,
+                        blurEndX = blurEndX,
+                        blurEndY = blurEndY,
+                        startPx = startPx,
+                        endPx = endPx,
+                        tailSide = tailSide,
+                        topColor = topColor,
+                        bottomColor = bottomColor
+                    )
+                    if (!drawnAgsl) {
                         val path = android.graphics.Path().apply {
                             if (kotlin.math.abs(tailSide) > 0.5f) {
                                 val bw = w * 0.9626f
@@ -788,7 +795,7 @@ private fun KumoGlowBubble(
     )
 }
 
-/** Официальные векторные логотипы провайдеров моделей (@lobehub/icons-static-svg): Qwen, Google Gemini, OpenAI (GPT-OSS). */
+/** Официальные векторные логотипы провайдеров моделей (@lobehub/icons-static-svg): DeepSeek, Qwen, Google Gemini, OpenAI, Claude. */
 @Composable
 internal fun ProModelBrandIcon(
     modelId: String,
@@ -800,6 +807,7 @@ internal fun ProModelBrandIcon(
         modelId.contains("qwen", ignoreCase = true) -> R.drawable.ic_brand_qwen
         modelId.contains("gemma", ignoreCase = true) || modelId.contains("gemini", ignoreCase = true) -> R.drawable.ic_brand_gemini
         modelId.contains("gpt", ignoreCase = true) || modelId.contains("openai", ignoreCase = true) -> R.drawable.ic_brand_openai
+        modelId.contains("claude", ignoreCase = true) || modelId.contains("anthropic", ignoreCase = true) -> R.drawable.ic_brand_claude
         else -> null
     }
     if (resId != null) {
@@ -1022,6 +1030,8 @@ internal fun SupporterPage(settings: KeyboardSettings) {
 
     val activeModelName = proModelOptions.firstOrNull { it.first == activeModelId }?.second ?: proModelOptions.first().second
     val supporter = status.isSupporter
+    val offer = status.supportOffer
+    val offerCreditsFormatted = formatCountSpaces(offer.packCredits).replace(' ', '\u202F')
     val isPending = busy || authPolling
     Column(
         Modifier.fillMaxWidth(),
@@ -1077,7 +1087,7 @@ internal fun SupporterPage(settings: KeyboardSettings) {
                         authPolling -> tr("Ждём подтверждение…")
                         busy && !refreshing -> tr("Открываю Telegram…")
                         supporter -> tr("Пополнить баланс")
-                        else -> tr("Поддержать от 150 ₽")
+                        else -> tr("Поддержать от {0} ₽", offer.priceRub)
                     },
                     style = MaterialTheme.typography.titleMedium,
                     textAlign = TextAlign.Center,
@@ -1095,7 +1105,7 @@ internal fun SupporterPage(settings: KeyboardSettings) {
             }
         }
         Text(
-            text = if (supporter) tr("За 150 ₽ — 5 000 запросов и 60 минут") else tr("Оплата в Telegram без подписки"),
+            text = if (supporter) tr("За {0} ₽ — {1} запросов и {2} минут", offer.priceRub, offerCreditsFormatted, offer.whisperMinutes) else tr("Оплата в Telegram без подписки"),
             modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
             color = cs.onSurfaceVariant,
             style = MaterialTheme.typography.bodyMedium,
@@ -1122,10 +1132,10 @@ internal fun SupporterPage(settings: KeyboardSettings) {
         }
     }
 
-    SettingsSection(if (supporter) "Ваш баланс" else "За каждые 150 ₽") {
+    SettingsSection(if (supporter) tr("Ваш баланс") else tr("За каждые {0} ₽", offer.priceRub)) {
         SupportPerkRow(
             icon = Icons.Rounded.AutoAwesome,
-            title = if (supporter) "Pro-запросы" else "5 000 Pro-запросов",
+            title = if (supporter) tr("Pro-запросы") else tr("{0} Pro-запросов", offerCreditsFormatted),
             subtitle = if (supporter) tr(activeModelName) else proModelOptions
                 .filter { it.first != "auto" }
                 .joinToString(", ") { it.second },
@@ -1149,7 +1159,7 @@ internal fun SupporterPage(settings: KeyboardSettings) {
 
         SupportPerkRow(
             icon = Icons.Rounded.Mic,
-            title = if (supporter) "Диктовка Whisper" else "60 минут диктовки",
+            title = if (supporter) tr("Диктовка Whisper") else tr("{0} минут диктовки", offer.whisperMinutes),
             subtitle = if (supporter) "Без срока действия" else "Whisper",
             amount = if (supporter) {
                 if (balanceKnown) formatQuotaDuration(status.whisperSeconds) else "—"
@@ -2020,6 +2030,9 @@ internal fun KumoFloatingHost(
                         }
                         meta = reply.model
                             .substringAfterLast('/')
+                            .replace("gpt-6-luna-pro", "GPT-6 Luna Pro")
+                            .replace("gpt-6-luna", "GPT-6 Luna")
+                            .replace("claude-haiku-5.5", "Claude Haiku 5.5")
                             .replace("qwen4-35b-a3b", "Qwen 4 35B")
                             .replace("deepseek-v4.1-flash-1214", "DeepSeek V4.1 Flash")
                             .replace("gemma-4-26b-a4b-it", "Gemma 4 26B")
@@ -2352,7 +2365,7 @@ internal fun KumoFloatingHost(
                                 pokeKumo()
                             } else {
                                 buddyMenuOpen = false
-                                Toast.makeText(context, tr("Выбор модели доступен с Pro-балансом от 150 ₽"), Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, tr("Выбор модели доступен с Pro-балансом от {0} ₽", cloudStatus.supportOffer.priceRub), Toast.LENGTH_SHORT).show()
                                 onNavigate(SettingsPage.SUPPORTER)
                             }
                         },
@@ -2810,8 +2823,8 @@ private fun LauncherAskAiInputBar(
         label = "barSwirlRad"
     )
     val barThemePalette = rememberKumoThemeGlowPalette(cs.primary, isDarkUi)
-    val barAgslShader = remember {
-        if (Build.VERSION.SDK_INT >= 33) runCatching { RuntimeShader(EDGE_GLOW_AGSL) }.getOrNull() else null
+    val barAgslShader: Any? = remember {
+        if (Build.VERSION.SDK_INT >= 33) KumoAgslApi33.createShader(EDGE_GLOW_AGSL) else null
     }
     val barAgslPaint = remember { android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG) }
 
@@ -2820,22 +2833,21 @@ private fun LauncherAskAiInputBar(
         val lp = smoothListenState.value.coerceIn(0f, 1f)
         if (lp <= 0.005f || size.width <= 1f || size.height <= 1f) return@drawWithContent
         val vl = voiceLevelProvider().coerceIn(0f, 1f)
-        if (Build.VERSION.SDK_INT >= 33 && barAgslShader != null) {
-            val spreadPx = (6.5f + vl * 11f).dp.toPx() * lp
-            val rimPx = (2.0f + vl * 1.5f).dp.toPx() * lp
-            barAgslShader.setFloatUniform("uSize", size.width, size.height)
-            barAgslShader.setFloatUniform("uCorner", size.height * 0.5f)
-            barAgslShader.setFloatUniform("uSpread", spreadPx.coerceAtLeast(1f))
-            barAgslShader.setFloatUniform("uRim", rimPx.coerceAtLeast(0.5f))
-            barAgslShader.setFloatUniform("uAngle", barSwirlRad.value)
-            barAgslShader.setFloatUniform("uAlpha", ((0.76f + vl * 0.24f) * lp).coerceIn(0f, 1f))
-            setKumoShaderColor4(barAgslShader, "uC0", barThemePalette[0])
-            setKumoShaderColor4(barAgslShader, "uC1", barThemePalette[1])
-            setKumoShaderColor4(barAgslShader, "uC2", barThemePalette[2])
-            setKumoShaderColor4(barAgslShader, "uC3", barThemePalette[3])
-            barAgslPaint.shader = barAgslShader
-            drawContext.canvas.nativeCanvas.drawRect(0f, 0f, size.width, size.height, barAgslPaint)
-        } else {
+        val drawnAgsl = Build.VERSION.SDK_INT >= 33 && barAgslShader != null && KumoAgslApi33.drawEdgeGlow(
+            nativeCanvas = drawContext.canvas.nativeCanvas,
+            paint = barAgslPaint,
+            shaderAny = barAgslShader,
+            width = size.width,
+            height = size.height,
+            cornerPx = size.height * 0.5f,
+            spreadPx = ((6.5f + vl * 11f).dp.toPx() * lp).coerceAtLeast(1f),
+            rimPx = ((2.0f + vl * 1.5f).dp.toPx() * lp).coerceAtLeast(0.5f),
+            angleRad = barSwirlRad.value,
+            alpha = ((0.76f + vl * 0.24f) * lp).coerceIn(0f, 1f),
+            palette = barThemePalette,
+            stripOnly = false
+        )
+        if (!drawnAgsl) {
             val sw = (1.6f + vl * 1.4f).dp.toPx() * lp
             drawRoundRect(
                 color = Color(barThemePalette[1]).copy(alpha = (0.72f * lp).coerceIn(0f, 1f)),
@@ -3301,7 +3313,14 @@ private fun LauncherExpandedChatSheet(
                     onPoke = onPoke
                 )
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Kumo", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = sheetFg)
+                    Text(
+                        "Kumo",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = sheetFg,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                     Text(
                         text = when (activity) {
                             MascotActivity.LISTENING -> tr("Слушаю…")
@@ -3310,7 +3329,9 @@ private fun LauncherExpandedChatSheet(
                             else -> tr("Готов помочь с клавиатурой")
                         },
                         style = MaterialTheme.typography.labelSmall,
-                        color = sheetFg.copy(alpha = 0.72f)
+                        color = sheetFg.copy(alpha = 0.72f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 IconButton(onClick = onClear) { Icon(Icons.Rounded.DeleteOutline, tr("Очистить"), tint = sheetFg) }
@@ -3486,12 +3507,10 @@ private fun KumoBuddyContextMenu(
     var modelsExpanded by remember { mutableStateOf(false) }
     var quotaLoadFailed by remember { mutableStateOf(false) }
     var quotaLoaded by remember { mutableStateOf(false) }
-    LaunchedEffect(isSupporter) {
-        if (!isSupporter) {
-            val result = ExpressiveCloud.refreshStatus(context)
-            quotaLoaded = result.isSuccess
-            quotaLoadFailed = result.isFailure
-        }
+    LaunchedEffect(Unit) {
+        val result = ExpressiveCloud.refreshStatus(context)
+        quotaLoaded = result.isSuccess
+        quotaLoadFailed = result.isFailure
     }
     val isAccent = kumoStyle == KumoStyle.THEME_ADAPTIVE
     val proModels = supportModelOptions()
@@ -3749,9 +3768,11 @@ private fun supportModelOptions(): List<Triple<String, String, String>> {
             }
         } else {
             listOf(
-                Triple("auto", "Авто", "DeepSeek V4.1 Flash → Qwen 4 35B → GPT-OSS 120B"),
-                Triple("deepseek/deepseek-v4.1-flash-1214", "DeepSeek V4.1 Flash", "Быстрая и точная · для правки текста, диктовки и команд"),
+                Triple("auto", "Авто", "GPT-6 Luna → Qwen 4 35B → Claude Haiku 5.5"),
+                Triple("openai/gpt-6-luna", "GPT-6 Luna", "Точный поиск багов, команды Кумо и чистая правка"),
                 Triple("qwen/qwen4-35b-a3b", "Qwen 4 35B", "Отлично знает русский, живой стиль и команды Кумо"),
+                Triple("anthropic/claude-haiku-5.5", "Claude Haiku 5.5", "Естественный русский слог, переписывание и точные ответы"),
+                Triple("deepseek/deepseek-v4.1-flash-1214", "DeepSeek V4.1 Flash", "Быстрая и точная · для правки текста, диктовки и команд"),
                 Triple("openai/gpt-oss-120b", "GPT-OSS 120B", "Для сложных запросов")
             )
         }

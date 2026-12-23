@@ -162,11 +162,14 @@ internal fun RepeatingBackspace(
     palette: KeyPalette,
     onDown: () -> Unit = {},
     onTick: () -> Unit = {},
+    /** Есть ли что стирать: в пустом поле повтор не вибрирует и не шлёт пустые удаления. */
+    canDelete: () -> Boolean = { true },
     onDelete: () -> Unit
 ) {
     val cb by rememberUpdatedState(onDelete)
     val cDown by rememberUpdatedState(onDown)
     val cTick by rememberUpdatedState(onTick)
+    val cCanDelete by rememberUpdatedState(canDelete)
     Box(
         modifier = Modifier
             .size(width = 64.dp, height = 44.dp)
@@ -181,8 +184,10 @@ internal fun RepeatingBackspace(
                     while (true) {
                         val ended = withTimeoutOrNull(interval) { awaitPressEnd(down.id) }
                         if (ended != null) break
-                        cTick()
-                        cb()
+                        if (cCanDelete()) {
+                            cTick()
+                            cb()
+                        }
                         interval = 55L
                     }
                 }
@@ -571,7 +576,8 @@ internal fun EmojiPanel(recents: List<String>, actions: KeyboardActions, setting
             RepeatingBackspace(
                 palette,
                 onDown = { actions.keyDown(KeyModel("", KeyType.BACKSPACE)) },
-                onTick = { actions.keyTick() }
+                onTick = { actions.keyTick() },
+                canDelete = { actions.canDeleteBackward() }
             ) { actions.deleteBackward() }
         }
     }
@@ -672,21 +678,25 @@ internal fun GifSearchBar(state: KeyboardState, actions: KeyboardActions, palett
 internal fun GifPanel(state: KeyboardState, actions: KeyboardActions, settings: KeyboardSettings, palette: KeyPalette, font: FontFamily) {
     val context = LocalContext.current
     val loader = remember { GifImageLoader.get(context) }
-    // запрос из строки поиска важнее категории; пустой запрос — выбранная категория
+    // запрос из строки поиска важнее категории; cat == -1 — «Недавние»
     val search = state.gifQuery.trim()
-    var cat by remember { mutableIntStateOf(0) }
+    val recentsVersion = GifRecents.version
+    val recentGifs = remember(recentsVersion) { GifRecents.list(context) }
+    var cat by remember { mutableIntStateOf(if (recentGifs.isNotEmpty()) -1 else 0) }
+    val showRecents = cat == -1 && search.isEmpty()
     val online = GifCatalog.online(settings.klipyKey, settings.giphyKey)
     val gifs = remember { mutableStateListOf<TenorGifResult>() }
     var next by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    val (title, catQuery) = GifCatalog.categories[cat]
+    val safeCat = cat.coerceIn(0, GifCatalog.categories.lastIndex)
+    val (title, catQuery) = GifCatalog.categories[safeCat]
     val query = search.ifEmpty { catQuery }
     val grid = rememberLazyGridState()
     val scope = rememberCoroutineScope()
 
     suspend fun load(reset: Boolean) {
-        if (loading) return
+        if (loading || showRecents) return
         loading = true
         val page = GifCatalog.fetch(title, query, if (reset) null else next, settings.klipyKey, settings.giphyKey)
         if (reset) gifs.clear()
@@ -695,16 +705,24 @@ internal fun GifPanel(state: KeyboardState, actions: KeyboardActions, settings: 
         error = page.error
         loading = false
     }
-    LaunchedEffect(query, settings.klipyKey, settings.giphyKey) {
+    LaunchedEffect(showRecents, query, settings.klipyKey, settings.giphyKey) {
+        if (showRecents) {
+            loading = false
+            error = null
+            next = null
+            grid.scrollToItem(0)
+            return@LaunchedEffect
+        }
         next = null
         loading = false
         load(true)
         grid.scrollToItem(0)
     }
+    val displayedGifs = if (showRecents) recentGifs else gifs
     // докручено почти до конца — следующая страница
-    val nearEnd by remember { derivedStateOf { grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index?.let { it >= gifs.size - 8 } == true } }
-    LaunchedEffect(nearEnd, next) {
-        if (nearEnd && next != null && !loading) load(false)
+    val nearEnd by remember { derivedStateOf { !showRecents && grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index?.let { it >= gifs.size - 8 } == true } }
+    LaunchedEffect(nearEnd, next, showRecents) {
+        if (!showRecents && nearEnd && next != null && !loading) load(false)
     }
 
     Column(
@@ -730,6 +748,19 @@ internal fun GifPanel(state: KeyboardState, actions: KeyboardActions, settings: 
                     }
                 }
             }
+            if (recentGifs.isNotEmpty()) {
+                val sel = showRecents
+                Box(
+                    Modifier.clip(CircleShape).background(if (sel) palette.accent else palette.func)
+                        .clickable {
+                            cat = -1
+                            if (state.gifQuery.isNotEmpty()) state.gifQuery = ""
+                        }
+                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                ) {
+                    Text("🕒 " + tr("Недавние"), color = if (sel) palette.onAccent else palette.onFunc, fontFamily = font, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                }
+            }
             GifCatalog.categories.forEachIndexed { i, (label, _) ->
                 val sel = i == cat && search.isEmpty()
                 Box(
@@ -745,7 +776,7 @@ internal fun GifPanel(state: KeyboardState, actions: KeyboardActions, settings: 
                 }
             }
         }
-        if (!online) {
+        if (!online && !showRecents) {
             Text(
                 tr("Сейчас — встроенная подборка. Чтобы искать любые GIF, добавьте бесплатный ключ KLIPY в настройках → «Буфер обмена и GIF»."),
                 color = palette.muted, fontFamily = font, fontSize = 12.sp, lineHeight = 15.sp,
@@ -760,7 +791,7 @@ internal fun GifPanel(state: KeyboardState, actions: KeyboardActions, settings: 
                 verticalArrangement = Arrangement.spacedBy(6.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                gridItems(gifs, key = { it.id }) { gif ->
+                gridItems(displayedGifs, key = { it.id }) { gif ->
                     Box(
                         Modifier.fillMaxWidth().height(96.dp).clip(RoundedCornerShape(14.dp)).background(palette.func)
                             .clickable { actions.commitGif(gif) }
@@ -780,7 +811,7 @@ internal fun GifPanel(state: KeyboardState, actions: KeyboardActions, settings: 
                     }
                 }
             }
-            if (!loading && gifs.isEmpty()) {
+            if (!loading && displayedGifs.isEmpty()) {
                 Column(Modifier.align(Alignment.Center).padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
                         if (error != null) tr("Не удалось загрузить GIF: {0}", error.orEmpty()) else tr("Ничего не найдено"),
@@ -1222,7 +1253,8 @@ internal fun PluginsPanel(state: KeyboardState, actions: KeyboardActions, palett
             RepeatingBackspace(
                 palette,
                 onDown = { actions.keyDown(KeyModel("", KeyType.BACKSPACE)) },
-                onTick = { actions.keyTick() }
+                onTick = { actions.keyTick() },
+                canDelete = { actions.canDeleteBackward() }
             ) { actions.deleteBackward() }
         }
     }

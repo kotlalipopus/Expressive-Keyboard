@@ -247,6 +247,29 @@ internal fun StepRow(n: Int, title: String, done: Boolean, action: String, isNex
     }
 }
 
+private fun contrastRatio(fg: Color, bg: Color): Float {
+    val opaqueBg = bg.copy(alpha = 1f)
+    val composedFg = if (fg.alpha < 1f) fg.compositeOver(opaqueBg) else fg
+    val l1 = max(composedFg.luminance(), opaqueBg.luminance())
+    val l2 = min(composedFg.luminance(), opaqueBg.luminance())
+    return (l1 + 0.05f) / (l2 + 0.05f)
+}
+
+private fun ensureReadableOn(preferred: Color, bg: Color, minRatio: Float = 4.5f): Color {
+    if (contrastRatio(preferred, bg) >= minRatio) return preferred
+    val darkText = Color(0xFF111111)
+    val lightText = Color.White
+    return if (contrastRatio(darkText, bg) >= contrastRatio(lightText, bg)) darkText else lightText
+}
+
+private fun ensurePlaceholderOn(baseFg: Color, bg: Color): Color {
+    val soft = baseFg.copy(alpha = 0.78f)
+    if (contrastRatio(soft, bg) >= 4.5f) return soft
+    val strong = baseFg.copy(alpha = 0.90f)
+    if (contrastRatio(strong, bg) >= 4.5f) return strong
+    return baseFg
+}
+
 /** Поле-«таблетка» M3 Expressive: залитое, без рамки; при фокусе меняет оттенок и подсвечивает иконку. */
 @Composable
 internal fun PillField(
@@ -263,11 +286,21 @@ internal fun PillField(
     val cs = MaterialTheme.colorScheme
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
-    val rest = if (tonal) cs.secondaryContainer else cs.surfaceContainerHighest
-    val bg by animateColorAsState(if (focused) cs.primaryContainer else rest, label = "pillBg")
-    val tint by animateColorAsState(
-        if (focused) cs.onPrimaryContainer else if (tonal) cs.onSecondaryContainer else cs.onSurfaceVariant, label = "pillTint"
-    )
+    val restBg = if (tonal) cs.secondaryContainer else cs.surfaceContainerHighest
+    val targetBg = if (focused) cs.primaryContainer else restBg
+    val preferredFg = when {
+        focused -> cs.onPrimaryContainer
+        tonal -> cs.onSecondaryContainer
+        else -> cs.onSurface
+    }
+    val safeFg = remember(preferredFg, targetBg) { ensureReadableOn(preferredFg, targetBg) }
+    val safePlaceholder = remember(safeFg, targetBg) { ensurePlaceholderOn(safeFg, targetBg) }
+    val safeCursor = remember(cs.primary, targetBg, safeFg) {
+        if (contrastRatio(cs.primary, targetBg) >= 3.2f) cs.primary else safeFg
+    }
+    val bg by animateColorAsState(targetBg, label = "pillBg")
+    val contentColor by animateColorAsState(safeFg, label = "pillContent")
+    val placeholderColor by animateColorAsState(safePlaceholder, label = "pillPlaceholder")
     TextField(
         value = value,
         onValueChange = onValueChange,
@@ -280,17 +313,28 @@ internal fun PillField(
         shape = RoundedCornerShape(28.dp),
         singleLine = singleLine,
         interactionSource = interaction,
-        placeholder = { Text(tr(placeholder), maxLines = 1, overflow = TextOverflow.Ellipsis) },
-        leadingIcon = { Icon(icon, null, tint = tint, modifier = Modifier.padding(start = 6.dp)) },
+        placeholder = { Text(tr(placeholder), color = placeholderColor, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        leadingIcon = { Icon(icon, null, tint = contentColor, modifier = Modifier.padding(start = 6.dp)) },
         trailingIcon = {
             AnimatedVisibility(value.isNotEmpty(), enter = scaleIn(spring(dampingRatio = 0.5f, stiffness = 600f)) + fadeIn(), exit = scaleOut() + fadeOut()) {
-                IconButton(onClick = { onValueChange("") }) { Icon(Icons.Rounded.Close, tr("Очистить")) }
+                IconButton(onClick = { onValueChange("") }) { Icon(Icons.Rounded.Close, tr("Очистить"), tint = contentColor) }
             }
         },
         keyboardOptions = keyboardOptions,
         colors = TextFieldDefaults.colors(
-            focusedContainerColor = bg, unfocusedContainerColor = bg,
-            focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
+            focusedContainerColor = bg,
+            unfocusedContainerColor = bg,
+            focusedTextColor = contentColor,
+            unfocusedTextColor = contentColor,
+            focusedPlaceholderColor = placeholderColor,
+            unfocusedPlaceholderColor = placeholderColor,
+            focusedLeadingIconColor = contentColor,
+            unfocusedLeadingIconColor = contentColor,
+            focusedTrailingIconColor = contentColor,
+            unfocusedTrailingIconColor = contentColor,
+            cursorColor = safeCursor,
+            focusedIndicatorColor = Color.Transparent,
+            unfocusedIndicatorColor = Color.Transparent,
             disabledIndicatorColor = Color.Transparent
         )
     )
@@ -765,14 +809,14 @@ internal fun StylePreview(settings: KeyboardSettings, spec: WavySpec) {
     }
 }
 
-/** Плитка категории на главном экране: иконка в фигуре Expressive своего цвета. */
+/** Плитка категории на главном экране: иконка в фигуре Expressive в едином цвете иконок настроек (как в «Возможности»). */
 @Composable
 internal fun CategoryTile(page: SettingsPage, index: Int, selected: Boolean, expressive: Boolean, subtitle: String = page.subtitle, onClick: () -> Unit) {
     val cs = MaterialTheme.colorScheme
-    val (bg, fg) = when (index % 3) {
-        0 -> cs.primaryContainer to cs.onPrimaryContainer
-        1 -> cs.secondaryContainer to cs.onSecondaryContainer
-        else -> cs.tertiaryContainer to cs.onTertiaryContainer
+    val (bg, fg) = if (selected) {
+        cs.primary to cs.onPrimary
+    } else {
+        cs.secondaryContainer to cs.onSecondaryContainer
     }
     val spec = remember(page, expressive) { if (expressive) WavySpec.of(page.shape) else WavySpec.Circle }
     val interaction = remember { MutableInteractionSource() }

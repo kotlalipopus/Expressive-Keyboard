@@ -2313,7 +2313,7 @@ half4 main(float2 fc) {
 """
 
     fun draw(ds: DrawScope, c: SkinKeyCache, bmp: ImageBitmap, s: Float, pos: Offset, rect: Rect, r: Float, zoom: Float, g: GlassSpec) {
-        val rs = c.runtime as? RuntimeShader ?: RuntimeShader(SRC).also { c.runtime = it }
+        val rs = (c.runtime as? RuntimeShader) ?: runCatching { RuntimeShader(SRC) }.getOrNull()?.also { c.runtime = it } ?: return
         if (c.bitmapFor !== bmp) {
             c.bitmapShader = BitmapShader(bmp.asAndroidBitmap(), AndroidShader.TileMode.CLAMP, AndroidShader.TileMode.CLAMP)
             c.bitmapFor = bmp

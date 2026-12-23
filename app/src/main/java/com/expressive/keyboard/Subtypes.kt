@@ -71,7 +71,7 @@ object Subtypes {
             .setIsAuxiliary(false)
             .setIsAsciiCapable(lang.rows.flatten().any { s -> s.any { it in 'a'..'z' } })
             .setSubtypeId(("subtype:" + lang.id).hashCode())
-        if (Build.VERSION.SDK_INT >= 34) b.setSubtypeNameOverride(lang.title)
+        if (Build.VERSION.SDK_INT >= 34) b.setSubtypeNameOverride(lang.displayTitle())
         return b.build()
     }
 

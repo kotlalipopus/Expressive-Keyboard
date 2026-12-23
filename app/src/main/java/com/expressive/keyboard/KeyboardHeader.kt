@@ -1106,6 +1106,68 @@ private fun pwBreath(u: Float, att: Float): Float {
 
 private fun pwGauss(v: Float): Float = exp((-v * v).toDouble()).toFloat()
 
+@androidx.annotation.RequiresApi(33)
+private object PixelKumoWaveApi33 {
+    fun createShader(src: String): Any? = runCatching { RuntimeShader(src) }.getOrNull()
+
+    fun draw(
+        nativeCanvas: android.graphics.Canvas,
+        paint: AndroidPaint,
+        shaderAny: Any,
+        width: Float,
+        height: Float,
+        rt: PixelWaveRuntime,
+        fadeAlpha: Float,
+        bandHeightDp: Float,
+        insetDp: Float,
+        edgeFadeDp: Float,
+        cornerDp: Float,
+        dotSizeDp: Float,
+        dotShape: Float,
+        anchorX: Float,
+        waveColors: IntArray,
+        bloomColors: IntArray,
+        hotColor: Int
+    ): Boolean = runCatching {
+        val shader = shaderAny as? RuntimeShader ?: return false
+        shader.setFloatUniform("uResolution", width, height)
+        shader.setFloatUniform("uTime", rt.timeSec)
+        shader.setFloatUniform("uAmp", rt.amp)
+        shader.setFloatUniform("uRain", rt.rain)
+        shader.setFloatUniform("uGrow", rt.grow)
+        shader.setFloatUniform("uFade", fadeAlpha)
+        shader.setFloatUniform("uBand", bandHeightDp)
+        shader.setFloatUniform("uInset", insetDp)
+        shader.setFloatUniform("uEdge", edgeFadeDp)
+        shader.setFloatUniform("uCorner", cornerDp)
+        shader.setFloatUniform("uDot", dotSizeDp)
+        shader.setFloatUniform("uQuiet", 0.14f)
+        shader.setFloatUniform("uHalf", 1f)
+        shader.setFloatUniform("uShape", dotShape)
+        shader.setFloatUniform("uPG", rt.pG)
+        shader.setFloatUniform("uPx1", rt.pX1)
+        shader.setFloatUniform("uPw1", rt.pW1)
+        shader.setFloatUniform("uPa1", rt.pA1)
+        shader.setFloatUniform("uPx2", rt.pX2)
+        shader.setFloatUniform("uPw2", rt.pW2)
+        shader.setFloatUniform("uPa2", rt.pA2)
+        shader.setFloatUniform("uKumoX", anchorX)
+        shader.setFloatUniform("uKumoGlow", rt.kumoGlow)
+        KumoAgslApi33.setColor4(shader, "uC0", waveColors[0])
+        KumoAgslApi33.setColor4(shader, "uC1", waveColors[1])
+        KumoAgslApi33.setColor4(shader, "uC2", waveColors[2])
+        KumoAgslApi33.setColor4(shader, "uC3", waveColors[3])
+        KumoAgslApi33.setColor4(shader, "uR0", bloomColors[0])
+        KumoAgslApi33.setColor4(shader, "uR1", bloomColors[1])
+        KumoAgslApi33.setColor4(shader, "uR2", bloomColors[2])
+        KumoAgslApi33.setColor4(shader, "uR3", bloomColors[3])
+        KumoAgslApi33.setColor4(shader, "uHot", hotColor)
+        paint.shader = shader
+        nativeCanvas.drawRect(0f, 0f, width, height, paint)
+        true
+    }.getOrDefault(false)
+}
+
 /**
  * Полноширинная живая Pixel halftone-волна с 4-конечными звёздами Gemini (AGSL на Android 13+,
  * 5-слойная гауссова волна на Android 8–12) и светящимся гребнем под Кумо.
@@ -1401,8 +1463,8 @@ internal fun PixelKumoVoiceWave(
         else -> 1.65f
     }
 
-    val shader = remember {
-        if (Build.VERSION.SDK_INT >= 33) runCatching { RuntimeShader(PIXEL_KUMO_WAVE_AGSL) }.getOrNull() else null
+    val shader: Any? = remember {
+        if (Build.VERSION.SDK_INT >= 33) PixelKumoWaveApi33.createShader(PIXEL_KUMO_WAVE_AGSL) else null
     }
     val shaderPaint = remember { AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG) }
 
@@ -1411,42 +1473,26 @@ internal fun PixelKumoVoiceWave(
         val tick = rt.frameTick
         if (tick < 0 || rt.fade <= 0.004f || rt.grow <= 0.004f || size.width <= 1f || size.height <= 1f) return@Canvas
 
-        if (Build.VERSION.SDK_INT >= 33 && shader != null) {
-            shader.setFloatUniform("uResolution", size.width, size.height)
-            shader.setFloatUniform("uTime", rt.timeSec)
-            shader.setFloatUniform("uAmp", rt.amp)
-            shader.setFloatUniform("uRain", rt.rain)
-            shader.setFloatUniform("uGrow", rt.grow)
-            shader.setFloatUniform("uFade", rt.fade * (if (isDarkKb) 0.96f else 0.88f))
-            shader.setFloatUniform("uBand", bandHeightDp)
-            shader.setFloatUniform("uInset", insetDp)
-            shader.setFloatUniform("uEdge", edgeFadeDp)
-            shader.setFloatUniform("uCorner", if (surfaceStyle == AiPillSurfaceStyle.MINECRAFT) 0f else cornerDp)
-            shader.setFloatUniform("uDot", dotSizeDp)
-            shader.setFloatUniform("uQuiet", 0.14f)
-            shader.setFloatUniform("uHalf", 1f)
-            shader.setFloatUniform("uShape", dotShape)
-            shader.setFloatUniform("uPG", rt.pG)
-            shader.setFloatUniform("uPx1", rt.pX1)
-            shader.setFloatUniform("uPw1", rt.pW1)
-            shader.setFloatUniform("uPa1", rt.pA1)
-            shader.setFloatUniform("uPx2", rt.pX2)
-            shader.setFloatUniform("uPw2", rt.pW2)
-            shader.setFloatUniform("uPa2", rt.pA2)
-            shader.setFloatUniform("uKumoX", cAnchorX)
-            shader.setFloatUniform("uKumoGlow", rt.kumoGlow)
-            setKumoShaderColor4(shader, "uC0", waveColors[0])
-            setKumoShaderColor4(shader, "uC1", waveColors[1])
-            setKumoShaderColor4(shader, "uC2", waveColors[2])
-            setKumoShaderColor4(shader, "uC3", waveColors[3])
-            setKumoShaderColor4(shader, "uR0", bloomColors[0])
-            setKumoShaderColor4(shader, "uR1", bloomColors[1])
-            setKumoShaderColor4(shader, "uR2", bloomColors[2])
-            setKumoShaderColor4(shader, "uR3", bloomColors[3])
-            setKumoShaderColor4(shader, "uHot", hotColor)
-            shaderPaint.shader = shader
-            drawContext.canvas.nativeCanvas.drawRect(0f, 0f, size.width, size.height, shaderPaint)
-        } else {
+        val drawnAgsl = Build.VERSION.SDK_INT >= 33 && shader != null && PixelKumoWaveApi33.draw(
+            nativeCanvas = drawContext.canvas.nativeCanvas,
+            paint = shaderPaint,
+            shaderAny = shader,
+            width = size.width,
+            height = size.height,
+            rt = rt,
+            fadeAlpha = rt.fade * (if (isDarkKb) 0.96f else 0.88f),
+            bandHeightDp = bandHeightDp,
+            insetDp = insetDp,
+            edgeFadeDp = edgeFadeDp,
+            cornerDp = if (surfaceStyle == AiPillSurfaceStyle.MINECRAFT) 0f else cornerDp,
+            dotSizeDp = dotSizeDp,
+            dotShape = dotShape,
+            anchorX = cAnchorX,
+            waveColors = waveColors,
+            bloomColors = bloomColors,
+            hotColor = hotColor
+        )
+        if (!drawnAgsl) {
             // Запасной путь для Android 8–12: 5 вложенных полупрозрачных гауссовых волн вдоль нижней кромки
             val dpPx = size.height / bandHeightDp.coerceAtLeast(1f)
             val insetPx = insetDp * dpPx

@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.graphics.Paint
 import android.graphics.RenderEffect
 import android.graphics.RuntimeShader
+import androidx.annotation.RequiresApi
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -84,28 +85,19 @@ class ShaderProgram(val src: String, internal val shader: Any, val uniforms: Map
     val hasContent: Boolean get() = uniforms["content"] == "shader"
 }
 
-object ModShaders {
-    val supported: Boolean get() = Build.VERSION.SDK_INT >= 33
-    private val UNIFORM = Regex("""uniform\s+(?:layout\s*\([^)]*\)\s*)?(\w+)\s+(\w+)""")
-    private val cache = object : LinkedHashMap<String, Result<ShaderProgram>>(16, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Result<ShaderProgram>>) = size > 24
-    }
+@RequiresApi(33)
+private object ModShadersApi33 {
+    fun create(src: String): Any = RuntimeShader(src)
 
-    internal fun declared(src: String): Map<String, String> =
-        UNIFORM.findAll(src).associate { it.groupValues[2] to it.groupValues[1] }
-
-    /** Null: Android старше 13 или шейдер не собрался (текст ошибки — в [error]). */
-    fun program(src: String): ShaderProgram? = result(src)?.getOrNull()
-
-    fun error(src: String): String? = result(src)?.exceptionOrNull()?.message
-
-    private fun result(src: String): Result<ShaderProgram>? {
-        if (!supported || src.isEmpty() || src.length > 64_000) return null
-        return cache.getOrPut(src) { runCatching { ShaderProgram(src, RuntimeShader(src), declared(src)) } }
-    }
-
-    /** Значения uniform-ов: свои от мода и общие iTime, iResolution, iTouch, iTilt, iAudio. */
-    internal fun bind(p: ShaderProgram, user: Map<String, Any?>, w: Float, h: Float, originX: Float, originY: Float, density: Float): RuntimeShader {
+    private fun bind(
+        p: ShaderProgram,
+        user: Map<String, Any?>,
+        w: Float,
+        h: Float,
+        originX: Float,
+        originY: Float,
+        density: Float
+    ): RuntimeShader {
         val rs = p.shader as RuntimeShader
         for ((name, type) in p.uniforms) {
             if (type == "shader") continue
@@ -130,6 +122,53 @@ object ModShaders {
             }
         }
         return rs
+    }
+
+    fun createRenderEffect(
+        p: ShaderProgram,
+        user: Map<String, Any?>,
+        w: Float,
+        h: Float,
+        density: Float
+    ): androidx.compose.ui.graphics.RenderEffect? = runCatching {
+        val rs = bind(p, user, w, h, 0f, 0f, density)
+        RenderEffect.createRuntimeShaderEffect(rs, "content").asComposeRenderEffect()
+    }.getOrNull()
+
+    fun drawOverlay(
+        scope: DrawScope,
+        it: OverlayItem.Shader,
+        w: Float,
+        h: Float,
+        ox: Float,
+        oy: Float,
+        d: Float
+    ) {
+        runCatching {
+            val rs = bind(it.program, it.uniforms, w, h, ox, oy, d)
+            scope.translate(ox, oy) { drawRect(ShaderBrush(rs), Offset.Zero, Size(w, h), alpha = it.alpha) }
+        }
+    }
+}
+
+object ModShaders {
+    val supported: Boolean get() = Build.VERSION.SDK_INT >= 33
+    private val UNIFORM = Regex("""uniform\s+(?:layout\s*\([^)]*\)\s*)?(\w+)\s+(\w+)""")
+    private val cache = object : LinkedHashMap<String, Result<ShaderProgram>>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Result<ShaderProgram>>) = size > 24
+    }
+
+    internal fun declared(src: String): Map<String, String> =
+        UNIFORM.findAll(src).associate { it.groupValues[2] to it.groupValues[1] }
+
+    /** Null: Android старше 13 или шейдер не собрался (текст ошибки — в [error]). */
+    fun program(src: String): ShaderProgram? = result(src)?.getOrNull()
+
+    fun error(src: String): String? = result(src)?.exceptionOrNull()?.message
+
+    private fun result(src: String): Result<ShaderProgram>? {
+        if (!supported || src.isEmpty() || src.length > 64_000) return null
+        return cache.getOrPut(src) { runCatching { ShaderProgram(src, ModShadersApi33.create(src), declared(src)) } }
     }
 }
 
@@ -726,8 +765,7 @@ internal fun Modifier.modKeyboardLayer(): Modifier = graphicsLayer {
     ModFx.keyboardFx?.let { applyFx(it) }
     val p = ModFx.post
     if (p != null && Build.VERSION.SDK_INT >= 33) {
-        val rs = ModShaders.bind(p.program, p.uniforms, size.width, size.height, 0f, 0f, density)
-        renderEffect = RenderEffect.createRuntimeShaderEffect(rs, "content").asComposeRenderEffect()
+        renderEffect = ModShadersApi33.createRenderEffect(p.program, p.uniforms, size.width, size.height, density)
     }
 }
 
@@ -739,8 +777,7 @@ internal fun DrawScope.drawShaderItem(it: OverlayItem.Shader) {
     val h = if (it.h > 0f) it.h * d else size.height
     val ox = it.x * d
     val oy = it.y * d
-    val rs = ModShaders.bind(it.program, it.uniforms, w, h, ox, oy, d)
-    translate(ox, oy) { drawRect(ShaderBrush(rs), Offset.Zero, Size(w, h), alpha = it.alpha) }
+    ModShadersApi33.drawOverlay(this, it, w, h, ox, oy, d)
 }
 
 /** Наклон телефона и вращение. Датчики работают, только пока клавиатура на экране и они кому-то нужны. */
