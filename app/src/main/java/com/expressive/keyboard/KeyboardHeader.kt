@@ -192,7 +192,7 @@ internal fun HeaderBar(
     // пароли и логины от службы автозаполнения — пока ничего не набрано; потом уступают подсказкам слов
     val inline = state.inlineSuggestions.takeIf {
         it.isNotEmpty() && panel == ActivePanel.KEYBOARD && !state.toolbarOpen && !showCandidates &&
-            state.suggestions.none { c -> !c.isEmpty && !c.isUndo && c.isKeepExact && c.isPrimary }
+            state.suggestions.none { c -> !c.isEmpty && !c.isUndo && c.isKeepExact }
     }
     val visibleOffer = state.clipOffer.takeIf {
         panel == ActivePanel.KEYBOARD && !settings.incognito &&

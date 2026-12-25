@@ -168,7 +168,9 @@ data class SuggestionChipModel(
     val isKeepExact: Boolean = false,
     val isUndo: Boolean = false,
     val isCalculation: Boolean = false,
-    val isEmoji: Boolean = false
+    val isEmoji: Boolean = false,
+    val isAutoCommit: Boolean = false,
+    val isExplicitKeep: Boolean = false
 ) {
     val isEmpty: Boolean get() = commitWord.isEmpty() && !isUndo
 
@@ -1510,7 +1512,7 @@ object WordPredictorEngine {
         if (n >= LEARNED_TYPO) return true
         // The edit-distance alphabet contains no hyphen. Punctuation
         // omissions still need the same learning threshold as other typos.
-        if (lang.baseId == "ru" && lower in hyphenated) return false
+        if (lang.baseId == "ru" && (lower in hyphenated || hyphenFix(lang, lower) != null)) return false
         return !looksLikeTypo(lang, lower)
     }
 
@@ -1663,8 +1665,9 @@ object WordPredictorEngine {
     /** Слово знакомо: есть в словаре любого загруженного языка с тем же алфавитом или набрано вами хотя бы дважды. */
     private fun isKnown(lower: String, lang: KeyboardLanguage): Boolean {
         if (learned(lang, lower) || isPersonal(lang, lower)) return true
+        if (rawTypoFix(lang, lower) != null || hyphenFix(lang, lower) != null) return false
         val own = dictFor(lang)
-        if (own != null && own.rankOf(lower) >= 0 && own.typos[lower] == null) return true
+        if (own != null && own.rankOf(lower) >= 0) return true
         for ((_, d) in dicts) if (d !== own && d.rankOf(lower) >= 0) return true
         return false
     }
@@ -2318,7 +2321,7 @@ object WordPredictorEngine {
         val chars = lower.toCharArray()
         for (i in chars.indices) {
             val a = chars[i]
-            for (c in plausibleKeys(lang, a, touches?.getOrNull(i))) {
+            for (c in plausibleKeys(lang, a, null)) {
                 chars[i] = c
                 variants += String(chars)
             }
@@ -2841,12 +2844,27 @@ object WordPredictorEngine {
         return if (isPersonal(lang, word)) word else standard
     }
 
-    private fun typoFix(lang: KeyboardLanguage, lower: String): String? {
-        val fix = when (lang.baseId) {
+    private fun rawTypoFix(lang: KeyboardLanguage, lower: String): String? =
+        when (lang.baseId) {
             "ru" -> ruTypos[lower]
             "en" -> enTypos[lower]
             else -> null
-        } ?: dictFor(lang)?.typos?.get(lower) ?: return null
+        } ?: dictFor(lang)?.typos?.get(lower)
+
+    private fun hyphenFix(lang: KeyboardLanguage, lower: String): String? {
+        if (lang.baseId != "ru") return null
+        val d = dictFor(lang) ?: return null
+        // Если слитная форма уже есть в основном словаре («чтобы», «онлайн»), не подменяем её дефисной.
+        if (d.rank.containsKey(lower)) return null
+        val matches = d.hyphenMatches(lower)
+        if (matches.isEmpty()) return null
+        val best = matches[0]
+        if (best >= 20_000) return null
+        return d.words[best]
+    }
+
+    private fun typoFix(lang: KeyboardLanguage, lower: String): String? {
+        val fix = rawTypoFix(lang, lower) ?: hyphenFix(lang, lower) ?: return null
         if (learned(lang, lower) || isPersonal(lang, lower)) return null
         return fix
     }
@@ -3264,9 +3282,18 @@ object WordPredictorEngine {
                     }
                 }
             }
+            // Дефисные слова для слитного префикса («изз» → «из-за», «вообщет» → «вообще-то», «коеч» → «кое-что»)
+            if (lang.baseId == "ru" && lower.length >= 3 && '-' !in lower) {
+                for (r in d.hyphenCompletionRanks(lower, 4)) {
+                    val w = d.words[r]
+                    val s = kotlin.math.ln(2f + r) - 0.7f * kotlin.math.ln(1f + userCount(lang, w))
+                    scored[w] = min(scored[w] ?: Float.MAX_VALUE, s)
+                }
+            }
             // частых продолжений не хватило — редкие формы: «респонд…» → «респондентов»
             if (scored.size < limit && lower.length >= 3) {
-                d.rare?.completions(lower, limit)?.forEach { (w, r) ->
+                val maxRareRank = if (lower.length <= 4) 60_000 else 120_000
+                d.rare?.completions(lower, limit, maxRareRank)?.forEach { (w, r) ->
                     val s = kotlin.math.ln(2f + r) - 0.7f * kotlin.math.ln(1f + userCount(lang, w))
                     scored[w] = min(scored[w] ?: Float.MAX_VALUE, s)
                 }
@@ -3327,6 +3354,48 @@ object WordPredictorEngine {
         }
     }
 
+    /** Опечатка из глубокого хвоста словаря субтитров («компьтер» → «компьютер», «изините» → «извините») — только для подсказки. */
+    private fun rareTailSuggestion(
+        lower: String,
+        lang: KeyboardLanguage,
+        prev: String,
+        touches: List<KeyTouch?>?
+    ): String? {
+        if (lower.length < 6 || lower.any { !it.isLetter() }) return null
+        if (userCount(lang, lower) > 0 || isPersonal(lang, lower)) return null
+        val d = dictFor(lang) ?: return null
+        if (d.rank.containsKey(lower)) return null
+        val r = d.rare?.rankOf(lower) ?: -1
+        if (r < 85_000) return null
+        if (contextBonus(lang, prev, lower) > 0f) return null
+        val cands = nearWords(lower, lang, Typo.subSound + 0.1f, 2, prev, touches)
+        val tb = cands.firstOrNull() ?: return null
+        if (tb.rank >= 5_000 || tb.word in d.names || tb.word.startsWith(lower)) return null
+        if (cands.size >= 2 && cands[1].score - tb.score < 2.0f) return null
+        if (lang.baseId == "ru" && tb.word.endsWith("ться") && lower.endsWith("тся")) return null
+        return tb.word
+    }
+
+    /** Поднимать ли лучшее продолжение в центр вместо набранного слова, если оно заметно вероятнее (как в GBoard). */
+    private fun shouldPromoteCompletion(
+        lower: String,
+        bestComp: String,
+        lang: KeyboardLanguage,
+        prev: String
+    ): Boolean {
+        if (userCount(lang, lower) >= LEARNED || isPersonal(lang, lower)) return false
+        val d = dictFor(lang) ?: return false
+        val cleanMain = d.rank[lower]
+        val compLower = bestComp.lowercase()
+        val compMain = d.rank[compLower]
+        if (cleanMain == null && compMain != null) return true
+        val cleanRank = cleanMain ?: d.rankOf(lower).takeIf { it >= 0 } ?: return false
+        val compRank = compMain ?: d.rankOf(compLower).takeIf { it >= 0 } ?: return false
+        val cleanScore = freqCost(cleanRank) - userBonus(lang, lower) - contextBonus(lang, prev, lower)
+        val compScore = freqCost(compRank) - userBonus(lang, compLower) - contextBonus(lang, prev, compLower)
+        return cleanScore - compScore >= 1.5f
+    }
+
     private fun predictInner(
         word: String,
         previous: String,
@@ -3350,19 +3419,25 @@ object WordPredictorEngine {
         val cap = clean.first().isUpperCase()
         val sysOk = sys != null && sys.inDictionary && !sys.typo
         val known = isKnown(lower, lang) || sysOk
-        val own = if (autoCorrect) cachedCorrection ?: autoCorrection(clean, lang, strength, previous, touches) else null
-        val fix = if (autoCorrect) mergeSystem(clean, own, sys, lang, strength) else null
+        val cleanTouches = touches?.takeIf { it.size == clean.length }
+        val own = cachedCorrection ?: autoCorrection(clean, lang, strength, previous, touches)
+        val mergedFix = mergeSystem(clean, own, sys, lang, strength)
+        val autoFix = if (autoCorrect) mergedFix else null
+        val suggestedFix = mergedFix ?: if (known && !allCaps && !isRejected(uKey(lang, lower))) {
+            rareTailSuggestion(lower, lang, prevLower, cleanTouches)
+                ?.let { applyCase(properCase(lang, it), cap, allCaps) }
+        } else null
         val sysTrusted = sys != null && (systemFalsePositives[lang.id]?.size ?: 0) < 3
         // варианты системной проверки — только для неизвестного слова, когда системный спеллчекер не ошибается на частых словах
         val sysAlt = if (!known && sysTrusted && sys.typo) {
-            sys.suggestions.filter { sameScript(lang, it) }.map { applyCase(it, cap, allCaps) }.filter { it != clean && it != fix }
+            sys.suggestions.filter { sameScript(lang, it) }.map { applyCase(it, cap, allCaps) }.filter { it != clean && it != suggestedFix }
         } else emptyList()
         // слово уже набрано целиком (курсор поставили на него): дописывать нечего, нужны исправления
         val exact = if (wholeWord && !known) emptyList() else completions(lower, lang, 3, prevLower)
         // дописывание с опечаткой в набранной части встаёт впереди точного, только если оно заметно вероятнее
         // (у готового слова из словаря «похожие» только мешают: «или» → «ели»)
         val fuzzy = if (wholeWord || known) emptyList()
-        else fuzzyCompletions(lower, lang, prevLower, touches?.takeIf { it.size == clean.length }, 3)
+        else fuzzyCompletions(lower, lang, prevLower, cleanTouches, 3)
         val merged = if (fuzzy.isEmpty()) exact else {
             val d = dictFor(lang)
             fun unified(w: String): Float {
@@ -3379,44 +3454,73 @@ object WordPredictorEngine {
             }
             out
         }
-        val comps = merged.map { applyCase(it, cap, allCaps) }.filter { it != clean && it != fix }
+        val comps = merged.map { applyCase(it, cap, allCaps) }.filter { it != clean && it != suggestedFix }
 
         val chips = when {
-            fix != null -> listOf(
-                SuggestionChipModel("«$clean»", clean, isKeepExact = true),
-                SuggestionChipModel(fix, fix, isPrimary = true),
-                (sysAlt.firstOrNull() ?: comps.firstOrNull() ?: alternativeTo(fix, lower, lang, previous, touches, cap, allCaps))
+            suggestedFix != null -> listOf(
+                SuggestionChipModel(if (autoFix != null) "«$clean»" else clean, clean, isKeepExact = true, isExplicitKeep = true),
+                SuggestionChipModel(suggestedFix, suggestedFix, isPrimary = true, isAutoCommit = autoFix != null),
+                (sysAlt.firstOrNull() ?: comps.firstOrNull() ?: alternativeTo(suggestedFix, lower, lang, previous, touches, cap, allCaps))
+                    ?.takeIf { !it.equals(clean, true) && !it.equals(suggestedFix, true) }
                     ?.let { SuggestionChipModel(it, it) } ?: SuggestionChipModel.EMPTY
             )
             sysAlt.isNotEmpty() -> listOf(
-                SuggestionChipModel(sysAlt[0], sysAlt[0]),
-                SuggestionChipModel(clean, clean, isPrimary = true, isKeepExact = true),
+                SuggestionChipModel(clean, clean, isKeepExact = true, isExplicitKeep = true),
+                SuggestionChipModel(sysAlt[0], sysAlt[0], isPrimary = true),
                 (sysAlt.getOrNull(1) ?: comps.firstOrNull())?.let { SuggestionChipModel(it, it) } ?: SuggestionChipModel.EMPTY
             )
-            known -> listOf(
-                comps.getOrNull(0)?.let { SuggestionChipModel(it, it) } ?: SuggestionChipModel.EMPTY,
-                SuggestionChipModel(clean, clean, isPrimary = true, isKeepExact = true),
-                comps.getOrNull(1)?.let { SuggestionChipModel(it, it) } ?: SuggestionChipModel.EMPTY
-            )
+            known -> {
+                if (!wholeWord && comps.isNotEmpty() && shouldPromoteCompletion(lower, comps[0], lang, prevLower)) {
+                    listOf(
+                        SuggestionChipModel(clean, clean, isKeepExact = true),
+                        SuggestionChipModel(comps[0], comps[0], isPrimary = true),
+                        comps.getOrNull(1)?.let { SuggestionChipModel(it, it) } ?: SuggestionChipModel.EMPTY
+                    )
+                } else {
+                    listOf(
+                        comps.getOrNull(0)?.let { SuggestionChipModel(it, it) } ?: SuggestionChipModel.EMPTY,
+                        SuggestionChipModel(clean, clean, isPrimary = true, isKeepExact = true),
+                        comps.getOrNull(1)?.let { SuggestionChipModel(it, it) } ?: SuggestionChipModel.EMPTY
+                    )
+                }
+            }
             comps.isNotEmpty() -> listOf(
-                SuggestionChipModel("«$clean»", clean, isKeepExact = true),
+                SuggestionChipModel(if (autoCorrect) "«$clean»" else clean, clean, isKeepExact = true),
                 SuggestionChipModel(comps[0], comps[0], isPrimary = true),
                 comps.getOrNull(1)?.let { SuggestionChipModel(it, it) } ?: SuggestionChipModel.EMPTY
             )
             else -> {
                 // похожие слова — только как подсказки, без замены по пробелу
-                val near = if (clean.length >= 3) nearWords(lower, lang, 9f, 2, previous, touches?.takeIf { it.size == clean.length }).map { applyCase(it.word, cap, allCaps) } else emptyList()
-                listOf(
-                    near.getOrNull(0)?.let { SuggestionChipModel(it, it) } ?: SuggestionChipModel.EMPTY,
-                    SuggestionChipModel(clean, clean, isPrimary = true, isKeepExact = true),
-                    near.getOrNull(1)?.let { SuggestionChipModel(it, it) } ?: SuggestionChipModel.EMPTY
-                )
+                val maxNear = if (clean.length >= 6) 10.5f else 9f
+                val nearList = if (clean.length >= 3) {
+                    nearWords(lower, lang, maxNear, 2, previous, cleanTouches, multiTouch = cleanTouches != null)
+                        .map { applyCase(properCase(lang, it.word), cap, allCaps) }
+                        .toMutableList()
+                } else mutableListOf()
+                if (nearList.isEmpty() && clean.length >= 5) {
+                    splitWords(lower, lang, normal = true, prev = prevLower)?.first?.let {
+                        nearList += applyCase(it, cap, allCaps)
+                    }
+                }
+                if (nearList.isNotEmpty()) {
+                    listOf(
+                        SuggestionChipModel(clean, clean, isKeepExact = true, isExplicitKeep = true),
+                        SuggestionChipModel(nearList[0], nearList[0], isPrimary = true),
+                        nearList.getOrNull(1)?.let { SuggestionChipModel(it, it) } ?: SuggestionChipModel.EMPTY
+                    )
+                } else {
+                    listOf(
+                        SuggestionChipModel.EMPTY,
+                        SuggestionChipModel(clean, clean, isPrimary = true, isKeepExact = true),
+                        SuggestionChipModel.EMPTY
+                    )
+                }
             }
         }
         // забыли переключить раскладку — вариант на другом языке вместо последней подсказки
-        val switched = if (!known && fix == null) otherLayoutWord(lower, lang)?.let { applyCase(it, cap, allCaps) } else null
+        val switched = if (!known && suggestedFix == null) otherLayoutWord(lower, lang)?.let { applyCase(it, cap, allCaps) } else null
         val finalChips = if (switched != null) chips.dropLast(1) + SuggestionChipModel(switched, switched) else chips
-        return PredictionSnapshot(finalChips, fix, clean, own?.text, sys != null, known)
+        return PredictionSnapshot(finalChips, autoFix, clean, if (autoCorrect) own?.text else null, sys != null, known)
     }
 
     /** Второй по вероятности вариант исправления — для правой подсказки. */

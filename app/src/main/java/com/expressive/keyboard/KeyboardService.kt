@@ -1833,9 +1833,9 @@ class ComposeKeyboardService : InputMethodService(),
     /** Заменить слово под курсором выбранным вариантом. */
     private fun replaceTapWord(ic: InputConnection, tw: TapWord, chip: SuggestionChipModel) {
         val word = chip.commitWord
-        if (chip.isKeepExact && word == tw.word) {
+        if (chip.isExplicitKeep && word == tw.word) {
             WordPredictorEngine.rejectCorrection(kb.language, word)
-            learn("", word, WordPredictorEngine.LEARNED_TYPO)
+            learn("", word, 3)
         } else {
             ic.beginBatchEdit()
             ic.setComposingRegion(tw.start, tw.end)
@@ -3378,15 +3378,15 @@ class ComposeKeyboardService : InputMethodService(),
             lastCommittedWord = u.originalWord
         } else {
             var word = chip.commitWord
-            // «оставить как есть» — это слово больше не исправлять
-            if (chip.isKeepExact && composing.isNotEmpty() && word == composing) WordPredictorEngine.rejectCorrection(kb.language, word)
+            // «оставить как есть» — явно отказались от исправления этого слова
+            if (chip.isExplicitKeep && composing.isNotEmpty() && word == composing) WordPredictorEngine.rejectCorrection(kb.language, word)
             if (composing.isEmpty() && kb.shift != ShiftState.OFF) word = word.replaceFirstChar { it.uppercase() }
             // курсор стоит вплотную к слову (его переставили) — следующее слово не должно к нему приклеиться
             val glue = composing.isEmpty() && ic.getTextBeforeCursor(1, 0)?.lastOrNull()?.let { isWordLetter(it) || it.isDigit() } == true
             icCommit(ic, (if (glue) " " else "") + "$word ")
             charBeforeAutoSpace = word.lastOrNull()
             // выбранная подсказка — сигнал сильнее, чем просто набранное слово
-            learn(lastCommittedWord, word, if (chip.isKeepExact) WordPredictorEngine.LEARNED_TYPO else 2)
+            learn(lastCommittedWord, word, if (chip.isExplicitKeep) 3 else 2)
             lastCommittedWord = word
         }
         undo = null

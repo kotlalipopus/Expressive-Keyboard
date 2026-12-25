@@ -267,7 +267,7 @@ class RareWords private constructor(
     }
 
     /** Самые частые продолжения префикса (слово, место); мусор вроде «а-а-а-а» не предлагается. */
-    fun completions(prefix: String, limit: Int): List<Pair<String, Int>> {
+    fun completions(prefix: String, limit: Int, maxRareRank: Int = Int.MAX_VALUE): List<Pair<String, Int>> {
         val p = ByteArray(prefix.length) { i -> (codes[prefix[i]] ?: return emptyList()).toByte() }
         fun below(n: Int): Boolean {
             val s = starts[n]
@@ -294,7 +294,7 @@ class RareWords private constructor(
         val keep = limit * 3 // запас: часть лучших может оказаться мусором
         var n = lo
         while (n < size && hasPrefix(n)) {
-            if (starts[n + 1] - starts[n] > p.size) {
+            if (starts[n + 1] - starts[n] > p.size && ranks[n] <= maxRareRank) {
                 top += n
                 if (top.size > keep) top.poll()
             }
@@ -731,16 +731,35 @@ class LangDict(words: List<String>, rare: RareWords? = null, typos: Map<String, 
     private val foldedVariants: HashMap<String, IntArray>
     private val foldedKeys: Array<String>
     private val foldedIdx: IntArray
+    /** Индексы слов с дефисом по их слитной форме («изза» → «из-за», «коечто» → «кое-что»). */
+    private val hyphenVariants: HashMap<String, IntArray>
+    private val hyphenKeys: Array<String>
+    private val hyphenIdx: IntArray
 
     init {
         val varMap = HashMap<String, ArrayList<Int>>()
         val pairs = ArrayList<Pair<String, Int>>()
+        val hyphMap = HashMap<String, ArrayList<Int>>()
+        val hyphPairs = ArrayList<Pair<String, Int>>()
         for (i in this.words.indices) {
             val w = this.words[i]
             val f = foldWord(w)
             if (f != w) {
                 varMap.getOrPut(f) { ArrayList(2) }.add(i)
                 pairs += f to i
+            }
+            if (i < HYPHEN_INDEX_WORDS && '-' in w && !w.startsWith('-') && !w.endsWith('-') && !RareWords.looksLikeNoise(w)) {
+                val parts = w.split('-')
+                if (parts.size == 2 && parts[0].isNotEmpty() && parts[1].length >= 2 &&
+                    parts[0] != parts[1] && !(parts[0].length == 1 && parts[1].length <= 2) &&
+                    parts[0].all(Char::isLetter) && parts[1].all(Char::isLetter)
+                ) {
+                    val joined = parts[0] + parts[1]
+                    if (joined.length >= 4) {
+                        hyphMap.getOrPut(joined) { ArrayList(1) }.add(i)
+                        hyphPairs += joined to i
+                    }
+                }
             }
         }
         foldedVariants = HashMap<String, IntArray>(varMap.size * 2).also { m ->
@@ -749,10 +768,47 @@ class LangDict(words: List<String>, rare: RareWords? = null, typos: Map<String, 
         pairs.sortBy { it.first }
         foldedKeys = Array(pairs.size) { pairs[it].first }
         foldedIdx = IntArray(pairs.size) { pairs[it].second }
+        hyphenVariants = HashMap<String, IntArray>(hyphMap.size * 2).also { m ->
+            for ((k, list) in hyphMap) m[k] = list.toIntArray()
+        }
+        hyphPairs.sortBy { it.first }
+        hyphenKeys = Array(hyphPairs.size) { hyphPairs[it].first }
+        hyphenIdx = IntArray(hyphPairs.size) { hyphPairs[it].second }
     }
 
     /** Индексы слов с диакритикой, которые сворачиваются в [plain] (по убыванию частоты). */
     fun diacriticMatches(plain: String): IntArray = foldedVariants[plain] ?: EMPTY_INT_ARRAY
+
+    /** Индексы слов с дефисом из основного словаря, совпадающих с [joined] без дефиса (по убыванию частоты). */
+    fun hyphenMatches(joined: String): IntArray = hyphenVariants[joined] ?: EMPTY_INT_ARRAY
+
+    /** До [limit] самых частых дефисных слов, чья слитная форма начинается с [typed] (для префиксов вроде «изз» → «из-за»). */
+    internal fun hyphenCompletionRanks(typed: String, limit: Int): IntArray {
+        if (hyphenKeys.isEmpty() || typed.isEmpty() || limit <= 0) return EMPTY_INT_ARRAY
+        var lo = 0
+        var hi = hyphenKeys.size
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (hyphenKeys[mid] < typed) lo = mid + 1 else hi = mid
+        }
+        if (lo == hyphenKeys.size || !hyphenKeys[lo].startsWith(typed)) return EMPTY_INT_ARRAY
+        val top = IntArray(min(limit, hyphenKeys.size - lo))
+        var count = 0
+        var i = lo
+        while (i < hyphenKeys.size && hyphenKeys[i].startsWith(typed)) {
+            val r = hyphenIdx[i++]
+            if (count == top.size && r >= top.last()) continue
+            if (words[r] == typed) continue
+            var pos = min(count, top.lastIndex)
+            while (pos > 0 && top[pos - 1] > r) {
+                top[pos] = top[pos - 1]
+                pos--
+            }
+            top[pos] = r
+            if (count < top.size) count++
+        }
+        return if (count == top.size) top else top.copyOf(count)
+    }
 
     // В кэш попадают только индексы слов из этого словаря. Контекст, регистр и личные
     // частоты применяются заново при каждом запросе, в том числе после обучения.
@@ -892,6 +948,7 @@ class LangDict(words: List<String>, rare: RareWords? = null, typos: Map<String, 
 
     companion object {
         private val EMPTY_INT_ARRAY = IntArray(0)
+        private const val HYPHEN_INDEX_WORDS = 25_000
         private const val SYMSPELL_WORDS = 65_000
         private const val SYMSPELL_MAX_LEN = 22
 
