@@ -722,20 +722,24 @@ internal fun KeysPage(settings: KeyboardSettings, onNavigate: (SettingsPage) -> 
                 if (v == "EDIT_BAR") putBoolean("pinned_tools", false)
             }
         }
-        ToggleItem(Icons.Rounded.Language, "Кнопка смены языка", "Без неё язык меняется свайпом по пробелу", settings.showGlobeKey) { enabled ->
+        val langKeyModes = listOf(
+            "KEY" to "Отдельная клавиша",
+            "NUM" to "На клавише ?123",
+            "EMOJI" to "На клавише эмодзи",
+            "OFF" to "Скрыть"
+        )
+        ChoiceItem(
+            Icons.Rounded.Language, "Кнопка смены языка",
+            langKeyModes.firstOrNull { it.first == settings.langKeyMode }?.second ?: "Отдельная клавиша",
+            langKeyModes, settings.langKeyMode
+        ) { v ->
             KeyboardPrefs.edit(context) {
-                putBoolean("show_globe_key", enabled)
-                // Пользователь отключил глобус — автоматически включаем смену языка свайпом по пробелу,
-                // чтобы не остаться без переключения раскладки!
-                if (!enabled && settings.spaceSwipe != "LANGUAGE" && settings.spaceSwipe != "BOTH") {
-                    putString("space_swipe", "LANGUAGE")
-                }
-            }
-            if (!enabled && settings.spaceSwipe != "LANGUAGE" && settings.spaceSwipe != "BOTH") {
-                Toast.makeText(context, tr("Свайп по пробелу переключён на смену языка"), Toast.LENGTH_SHORT).show()
+                putString("lang_key_mode", v)
+                putBoolean("show_globe_key", v == "KEY")
+                if (v == "EMOJI" && !settings.showEmojiKey) putBoolean("show_emoji_key", true)
             }
         }
-        if (settings.showGlobeKey) {
+        if (settings.langKeyMode == "KEY") {
             val globeActions = listOf(
                 "LANGUAGES" to "Список языков", "SYSTEM" to "Выбор клавиатуры", "AI_FIX" to "Кумо: Исправить текст", "EMOJI" to "Эмодзи", "CLIPBOARD" to "Буфер обмена",
                 "VOICE" to "Голосовой ввод", "SETTINGS" to "Настройки", "ONE_HANDED" to "Режим одной руки", "OFF" to "Ничего"
@@ -754,6 +758,11 @@ internal fun KeysPage(settings: KeyboardSettings, onNavigate: (SettingsPage) -> 
             "После пробела или отправки, если на странице символов уже введён знак, возвращаться к буквам",
             settings.symbolsReturnToKeyboard
         ) { KeyboardPrefs.edit(context) { putBoolean("symbols_return_keyboard", it) } }
+        ToggleItem(
+            Icons.AutoMirrored.Rounded.KeyboardReturn, "Возврат к буквам после символа из меню",
+            "После ввода символа из другого меню (плагины, символы кода) сразу возвращаться к обычной клавиатуре",
+            settings.symbolMenuReturnToKeyboard
+        ) { KeyboardPrefs.edit(context) { putBoolean("symbol_menu_return_keyboard", it) } }
         ToggleItem(Icons.Rounded.EmojiEmotions, "Кнопка эмодзи", null, settings.showEmojiKey) {
             KeyboardPrefs.edit(context) { putBoolean("show_emoji_key", it) }
         }

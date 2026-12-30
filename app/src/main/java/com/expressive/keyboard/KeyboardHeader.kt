@@ -152,7 +152,7 @@ import kotlin.random.Random
 // ============================================================================
 
 /** Что сейчас в строке над клавиатурой. */
-internal enum class HeaderMode { AI_STATUS, VOICE_LIGHT, TOOLS, CANDIDATES, INLINE, OFFER, CALCULATION, SUGGESTIONS }
+internal enum class HeaderMode { AI_STATUS, VOICE_LIGHT, OTP, TOOLS, CANDIDATES, INLINE, OFFER, CALCULATION, SUGGESTIONS }
 
 internal fun shouldShowHeaderBar(
     state: KeyboardState,
@@ -160,15 +160,19 @@ internal fun shouldShowHeaderBar(
     hasToolbarItems: Boolean,
     voice: VoiceInput? = null
 ): Boolean {
+    val panel = state.panel
+    if (panel == ActivePanel.AI_WRITE || panel == ActivePanel.AI_GENERATE) return false
     if (state.aiBusy || state.voiceCleaning) return true
     if (voice != null && voice.isInlineActive) return true
-    val panel = state.panel
     if (panel != ActivePanel.KEYBOARD) return true
+    val hasOtpOffer = settings.oneTapOtp && OtpDetector.active() != null
+    if (hasOtpOffer) return true
     if (!settings.showHeader && !state.toolbarOpen) return false
     if (hasToolbarItems) return true
     val hasCandidates = state.candidates.isNotEmpty()
     val hasInline = state.inlineSuggestions.isNotEmpty()
-    val hasClipOffer = state.clipOffer != null && !settings.incognito &&
+    val effectiveIncognito = settings.incognito || state.autoIncognito
+    val hasClipOffer = state.clipOffer != null && !effectiveIncognito &&
         (state.clipOfferSecret || (settings.clipboardHistory && !state.passwordField))
     val hasCalc = settings.inlineCalculator && state.calculation != null
     val hasSuggestions = settings.showSuggestions && state.suggestions.any { !it.isEmpty }
@@ -194,8 +198,10 @@ internal fun HeaderBar(
         it.isNotEmpty() && panel == ActivePanel.KEYBOARD && !state.toolbarOpen && !showCandidates &&
             state.suggestions.none { c -> !c.isEmpty && !c.isUndo && c.isKeepExact && c.isPrimary }
     }
+    val effectiveIncognito = settings.incognito || state.autoIncognito
+    val otpOffer = if (panel == ActivePanel.KEYBOARD && settings.oneTapOtp && !state.toolbarOpen && !showCandidates) OtpDetector.active() else null
     val visibleOffer = state.clipOffer.takeIf {
-        panel == ActivePanel.KEYBOARD && !settings.incognito &&
+        panel == ActivePanel.KEYBOARD && !effectiveIncognito &&
             (state.clipOfferSecret || settings.clipboardHistory && !state.passwordField)
     }
     val compactOffer = visibleOffer != null && state.clipOfferCollapsed &&
@@ -213,7 +219,7 @@ internal fun HeaderBar(
     // пустое поле — меню функций вместо подсказок (только если есть видимые кнопки на панели)
     // в переводчике — подсказки для набираемого там слова
     val translating = panel == ActivePanel.TRANSLATE && settings.showSuggestions
-    val tools = hasToolbarItems && !showCandidates && offer == null && inline == null &&
+    val tools = hasToolbarItems && !showCandidates && otpOffer == null && offer == null && inline == null &&
         (state.toolbarOpen || (!translating && (panel != ActivePanel.KEYBOARD || !settings.showSuggestions || (state.fieldEmpty && !state.toolsDismissed && !settings.pinnedTools))))
     val headerH = (if (settings.landscape) settings.headerHeightDp - 8f else settings.headerHeightDp).dp
     val button = (headerH - 6.dp).coerceAtLeast(32.dp)
@@ -260,6 +266,31 @@ internal fun HeaderBar(
         }
     }
     val cloudQuotaOk = settings.aiProvider != "CLOUD" || ExpressiveCloud.hasTextQuota()
+    val idleDelayMs = (settings.idleAiDelaySec.roundToInt().coerceIn(1, 15)) * 1000L
+    LaunchedEffect(
+        settings.idleAiSuggestion,
+        settings.idleAiDelaySec,
+        state.lastTypingAt,
+        panel,
+        state.passwordField,
+        state.fieldEmpty,
+        state.windowVisible,
+        isolated
+    ) {
+        if (isolated || !settings.idleAiSuggestion || panel != ActivePanel.KEYBOARD ||
+            state.passwordField || state.fieldEmpty || !state.windowVisible || state.lastTypingAt == 0L
+        ) {
+            state.idleAiVisible = false
+            return@LaunchedEffect
+        }
+        state.idleAiVisible = false
+        delay(idleDelayMs)
+        if (settings.idleAiSuggestion && panel == ActivePanel.KEYBOARD &&
+            !state.passwordField && !state.fieldEmpty && state.windowVisible
+        ) {
+            state.idleAiVisible = true
+        }
+    }
     val aiVoiceEnabled = settings.whisperVoice || (settings.aiVoiceCleanup && cloudQuotaOk)
     val voiceRecording = voice != null && voice.listening && panel == ActivePanel.KEYBOARD
     val voiceRecognizing = voice != null && (voice.recognizing || voice.processing) && panel == ActivePanel.KEYBOARD
@@ -347,6 +378,7 @@ internal fun HeaderBar(
             val mode = when {
                 showAiHeader -> HeaderMode.AI_STATUS
                 showLightVoiceHeader -> HeaderMode.VOICE_LIGHT
+                otpOffer != null -> HeaderMode.OTP
                 showCalculation -> HeaderMode.CALCULATION
                 tools -> HeaderMode.TOOLS
                 showCandidates -> HeaderMode.CANDIDATES
@@ -354,6 +386,7 @@ internal fun HeaderBar(
                 offer != null -> HeaderMode.OFFER
                 else -> HeaderMode.SUGGESTIONS
             }
+            val showIdleAi = settings.idleAiSuggestion && state.idleAiVisible && mode == HeaderMode.SUGGESTIONS && !isolated
             // каждое состояние рисует только своё: раньше уходящая строка на время перехода показывала то же,
             // что и новая, — две копии поверх друг друга мелькали
             val content: @Composable (HeaderMode) -> Unit = { m ->
@@ -396,6 +429,7 @@ internal fun HeaderBar(
                     HeaderMode.TOOLS -> ToolbarPill(state, actions, settings, palette)
                     HeaderMode.CANDIDATES -> CandidateStrip(candidates, actions, palette, font)
                     HeaderMode.INLINE -> inline?.let { InlineSuggestionStrip(it) }
+                    HeaderMode.OTP -> otpOffer?.let { OtpOfferStrip(it, actions, palette, font) }
                     HeaderMode.OFFER -> offer?.let { ClipOfferStrip(it, actions, palette, font, secret = state.clipOfferSecret) }
                     HeaderMode.CALCULATION -> state.calculation?.let {
                         SuggestionStrip(listOf(SuggestionChipModel.EMPTY, it, SuggestionChipModel.EMPTY), actions, palette, font)
@@ -403,53 +437,76 @@ internal fun HeaderBar(
                     HeaderMode.SUGGESTIONS -> SuggestionStrip(state.suggestions, actions, palette, font)
                 }
             }
-            if (settings.panelAnimations && mode != HeaderMode.INLINE) {
-                AnimatedContent(
-                    targetState = mode,
-                    transitionSpec = {
-                        // окно только появилось — без анимации; иначе живой выразительный переход
-                        if (state.instantUi) EnterTransition.None togetherWith ExitTransition.None
-                        else {
-                            val sp = settings.panelAnimSpeed.coerceIn(0.5f, 2f)
-                            when {
-                                targetState == HeaderMode.AI_STATUS -> {
-                                    // Выразительный мягкий вылет капсулы ИИ со стороны микрофона
-                                    (fadeIn(tween((220f / sp).roundToInt(), easing = FastOutSlowInEasing)) +
-                                        scaleIn(
-                                            animationSpec = spring(dampingRatio = 0.78f, stiffness = 360f * sp * sp),
-                                            initialScale = 0.86f,
-                                            transformOrigin = TransformOrigin(1f, 0.5f)
-                                        ) +
-                                        slideInHorizontally(spring(dampingRatio = 0.82f, stiffness = 380f * sp * sp)) { it / 10 }) togetherWith
-                                        (fadeOut(tween((170f / sp).roundToInt(), easing = FastOutSlowInEasing)) +
-                                            scaleOut(tween((170f / sp).roundToInt(), easing = FastOutSlowInEasing), targetScale = 0.96f))
+            Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
+                    if (settings.panelAnimations && mode != HeaderMode.INLINE) {
+                        AnimatedContent(
+                            targetState = mode,
+                            transitionSpec = {
+                                // окно только появилось — без анимации; иначе живой выразительный переход
+                                if (state.instantUi) EnterTransition.None togetherWith ExitTransition.None
+                                else {
+                                    val sp = settings.panelAnimSpeed.coerceIn(0.5f, 2f)
+                                    when {
+                                        targetState == HeaderMode.AI_STATUS -> {
+                                            // Выразительный мягкий вылет капсулы ИИ со стороны микрофона
+                                            (fadeIn(tween((220f / sp).roundToInt(), easing = FastOutSlowInEasing)) +
+                                                scaleIn(
+                                                    animationSpec = spring(dampingRatio = 0.78f, stiffness = 360f * sp * sp),
+                                                    initialScale = 0.86f,
+                                                    transformOrigin = TransformOrigin(1f, 0.5f)
+                                                ) +
+                                                slideInHorizontally(spring(dampingRatio = 0.82f, stiffness = 380f * sp * sp)) { it / 10 }) togetherWith
+                                                (fadeOut(tween((170f / sp).roundToInt(), easing = FastOutSlowInEasing)) +
+                                                    scaleOut(tween((170f / sp).roundToInt(), easing = FastOutSlowInEasing), targetScale = 0.96f))
+                                        }
+                                        initialState == HeaderMode.AI_STATUS -> {
+                                            // Бархатный возврат в подсказки / панель функций после «Готово» или «Не расслышано»
+                                            (fadeIn(tween((340f / sp).roundToInt(), easing = FastOutSlowInEasing)) +
+                                                scaleIn(spring(dampingRatio = 0.88f, stiffness = 300f * sp * sp), initialScale = 0.96f)) togetherWith
+                                                (fadeOut(tween((300f / sp).roundToInt(), easing = FastOutSlowInEasing)) +
+                                                    scaleOut(
+                                                        animationSpec = tween((320f / sp).roundToInt(), easing = FastOutSlowInEasing),
+                                                        targetScale = 0.92f,
+                                                        transformOrigin = TransformOrigin(0.5f, 0.5f)
+                                                    ))
+                                        }
+                                        targetState == HeaderMode.VOICE_LIGHT || initialState == HeaderMode.VOICE_LIGHT -> {
+                                            // Облегчённый голосовой ввод без ИИ — чистый и быстрый переход без лишних эффектов
+                                            fadeIn(tween((120f / sp).roundToInt())) togetherWith fadeOut(tween((90f / sp).roundToInt()))
+                                        }
+                                        else -> {
+                                            (fadeIn(tween((140f / sp).roundToInt())) +
+                                                scaleIn(spring(dampingRatio = 0.78f, stiffness = 560f * sp * sp), initialScale = 0.95f)) togetherWith
+                                                fadeOut(tween((85f / sp).roundToInt()))
+                                        }
+                                    }
                                 }
-                                initialState == HeaderMode.AI_STATUS -> {
-                                    // Бархатный возврат в подсказки / панель функций после «Готово» или «Не расслышано»
-                                    (fadeIn(tween((340f / sp).roundToInt(), easing = FastOutSlowInEasing)) +
-                                        scaleIn(spring(dampingRatio = 0.88f, stiffness = 300f * sp * sp), initialScale = 0.96f)) togetherWith
-                                        (fadeOut(tween((300f / sp).roundToInt(), easing = FastOutSlowInEasing)) +
-                                            scaleOut(
-                                                animationSpec = tween((320f / sp).roundToInt(), easing = FastOutSlowInEasing),
-                                                targetScale = 0.92f,
-                                                transformOrigin = TransformOrigin(0.5f, 0.5f)
-                                            ))
-                                }
-                                targetState == HeaderMode.VOICE_LIGHT || initialState == HeaderMode.VOICE_LIGHT -> {
-                                    // Облегчённый голосовой ввод без ИИ — чистый и быстрый переход без лишних эффектов
-                                    fadeIn(tween((120f / sp).roundToInt())) togetherWith fadeOut(tween((90f / sp).roundToInt()))
-                                }
-                                else -> {
-                                    (fadeIn(tween((140f / sp).roundToInt())) +
-                                        scaleIn(spring(dampingRatio = 0.78f, stiffness = 560f * sp * sp), initialScale = 0.95f)) togetherWith
-                                        fadeOut(tween((85f / sp).roundToInt()))
-                                }
-                            }
+                            },
+                            label = "headerSwap"
+                        ) { m -> content(m) }
+                    } else content(mode)
+                }
+                AnimatedVisibility(
+                    visible = showIdleAi,
+                    enter = slideInHorizontally(spring(dampingRatio = 0.78f, stiffness = 420f)) { it } +
+                        fadeIn(tween(180)) + expandHorizontally(expandFrom = Alignment.End),
+                    exit = slideOutHorizontally(tween(160)) { it } +
+                        fadeOut(tween(140)) + shrinkHorizontally(shrinkTowards = Alignment.End)
+                ) {
+                    Surface(
+                        onClick = { actions.togglePanel(ActivePanel.AI_WRITE) },
+                        shape = CircleShape,
+                        color = palette.accent,
+                        contentColor = palette.onAccent,
+                        modifier = Modifier.padding(start = 6.dp).size(34.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(Icons.Rounded.AutoFixHigh, tr("ИИ и правка"), tint = palette.onAccent, modifier = Modifier.size(18.dp))
                         }
-                    },
-                    label = "headerSwap"
-                ) { m -> content(m) }
-            } else content(mode)
+                    }
+                }
+            }
         }
         if (compactOffer && settings.clipboardCompactOffer == "RIGHT") CompactClipOffer(actions, palette, button)
         if (showRightButton) {
@@ -2552,6 +2609,42 @@ internal fun ClipOfferStrip(entry: String, actions: KeyboardActions, palette: Ke
     }
 }
 
+@Composable
+internal fun OtpOfferStrip(otp: OtpOffer, actions: KeyboardActions, palette: KeyPalette, font: FontFamily) {
+    Row(Modifier.fillMaxWidth().height(40.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.weight(1f).height(38.dp).clip(RoundedCornerShape(19.dp)).background(palette.accent)
+                .clickable { actions.commitOtp(otp.code) }.padding(start = 8.dp, end = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(Icons.Rounded.Password, null, tint = palette.onAccent, modifier = Modifier.size(18.dp))
+            Text(
+                tr("Код: {0}", otp.code),
+                color = palette.onAccent,
+                fontFamily = font,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                tr("Вставить"),
+                color = palette.onAccent.copy(alpha = 0.85f),
+                fontFamily = font,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+        Spacer(Modifier.width(6.dp))
+        Box(
+            Modifier.size(34.dp).clip(CircleShape).clickable { actions.dismissOtp() },
+            contentAlignment = Alignment.Center
+        ) { Icon(Icons.Rounded.Close, tr("Скрыть"), tint = palette.onFunc.copy(alpha = 0.7f), modifier = Modifier.size(18.dp)) }
+    }
+}
+
 /** Подсказки как в Gboard и iOS: три слова через тонкие разделители, главное — жирное по центру. */
 @Composable
 internal fun PlainSuggestionStrip(
@@ -2651,9 +2744,11 @@ object Toolbar {
         add(ToolDef("ai_fix", tr("Исправить текст"), "ai_fix", Icons.Rounded.AutoFixHigh, null))
         add(ToolDef("gif", "GIF", "gif", Icons.Rounded.GifBox, null))
         add(ToolDef("clipboard", tr("Буфер обмена"), "clipboard", Icons.Rounded.ContentPaste, null))
+        add(ToolDef("snippets", tr("Сниппеты"), "snippets", Icons.Rounded.Bookmarks, null))
         add(ToolDef("undo", tr("Отменить"), "undo", Icons.AutoMirrored.Rounded.Undo, null))
         add(ToolDef("redo", tr("Повторить действие"), "redo", Icons.AutoMirrored.Rounded.Redo, null))
         add(ToolDef("emoji", tr("Эмодзи"), "emoji", Icons.Rounded.EmojiEmotions, null))
+        add(ToolDef("lang", tr("Язык"), "globe", Icons.Rounded.Language, null))
         add(ToolDef("one_handed", tr("Одна рука"), "one_handed", Icons.Rounded.SwapHoriz, null))
         add(ToolDef("floating", tr("Плавающая клавиатура"), "floating", Icons.Rounded.PictureInPictureAlt, null))
         add(ToolDef("incognito", tr("Инкогнито"), "incognito", Icons.Rounded.VisibilityOff, null))
@@ -2753,9 +2848,11 @@ internal fun ToolbarPill(state: KeyboardState, actions: KeyboardActions, setting
                 if (settings.clipboardQuickPaste && state.panel != ActivePanel.CLIPBOARD) actions.quickPasteClipboard()
                 else actions.togglePanel(ActivePanel.CLIPBOARD)
             }
+            id == "snippets" -> actions.togglePanel(ActivePanel.SNIPPETS)
             id == "undo" -> actions.editKey("undo")
             id == "redo" -> actions.editKey("redo")
             id == "emoji" -> actions.togglePanel(ActivePanel.EMOJI)
+            id == "lang" -> actions.switchLanguage()
             id == "one_handed" -> if (!isolated) {
                 actions.keyTick()
                 KeyboardPrefs.edit(context) { putString("one_handed", if (settings.oneHanded == "OFF") "RIGHT" else "OFF") }
@@ -2899,6 +2996,7 @@ internal fun ToolbarPill(state: KeyboardState, actions: KeyboardActions, setting
                     "ai_fix" -> state.panel == ActivePanel.AI_WRITE || state.panel == ActivePanel.AI_PROMPT
                     "gif" -> state.panel == ActivePanel.GIF || state.panel == ActivePanel.GIF_SEARCH
                     "clipboard" -> state.panel == ActivePanel.CLIPBOARD
+                    "snippets" -> state.panel == ActivePanel.SNIPPETS
                     "emoji" -> state.panel == ActivePanel.EMOJI || state.panel == ActivePanel.EMOJI_SEARCH
                     "one_handed" -> settings.oneHanded != "OFF"
                     "floating" -> settings.floating

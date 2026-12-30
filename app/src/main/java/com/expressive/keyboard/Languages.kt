@@ -59,6 +59,7 @@ class KeyboardLanguage(
 
     /** Название для настроек на языке интерфейса: по-русски из описания, иначе — из системы (EN/ES). */
     fun displayTitle(): String {
+        if (id == "hinglish") return if (I18n.isEnglish) "Hinglish (Hindi + English)" else title
         if (!I18n.isEnglish) return title
         val uiLocale = if (I18n.lang == "es") java.util.Locale.forLanguageTag("es") else java.util.Locale.ENGLISH
         val name = runCatching { java.util.Locale.forLanguageTag(locale).getDisplayName(uiLocale) }.getOrNull()
@@ -164,6 +165,7 @@ object Languages {
         L("en-au", "AUS", "English (AU)", "Английский (Австралия)", "en-AU", QWERTY, dict = "en"),
         L("en-ca", "CAN", "English (CA)", "Английский (Канада)", "en-CA", QWERTY, dict = "en"),
         L("en-in", "IND", "English (IN)", "Английский (Индия)", "en-IN", QWERTY, dict = "en"),
+        L("hinglish", "HI-EN", "Hinglish", "Хинглиш (Hindi + English)", "hi-Latn", QWERTY, dict = "hinglish"),
         L("en-ie", "IRL", "English (IE)", "Английский (Ирландия)", "en-IE", QWERTY, dict = "en"),
         L("en-nz", "NZL", "English (NZ)", "Английский (Новая Зеландия)", "en-NZ", QWERTY, dict = "en"),
         L("en-za", "ZAF", "English (ZA)", "Английский (ЮАР)", "en-ZA", QWERTY, dict = "en"),
@@ -509,6 +511,41 @@ object Languages {
         applyUserLayouts(settings.langLayouts)
         return settings.languages.split(',').map { it.trim() }.filter { it.isNotEmpty() }.distinct().mapNotNull(::byId)
             .ifEmpty { listOf(RU, EN).map(::withUser) }
+    }
+
+    /**
+     * Язык словаря для автодополнения и свайп-набора: если в настройках выбран другой язык
+     * (например, Hinglish) с совместимой латинской раскладкой, подменяем словарь при наборе на QWERTY.
+     */
+    fun resolvePredictionLanguage(layoutLang: KeyboardLanguage, glideLanguage: String): KeyboardLanguage {
+        val choice = glideLanguage.trim()
+        if (choice.isEmpty() || choice.equals("AUTO", ignoreCase = true)) return layoutLang
+        val target = original(choice) ?: return layoutLang
+        if (target.id == layoutLang.id) return layoutLang
+        val layoutLetters = layoutLang.keyPositions.keys.filterTo(HashSet()) { it.isLetter() }
+        val isLatinLayout = ('a'..'z').count { it in layoutLetters } >= 20
+        val targetLetters = target.keyPositions.keys.filterTo(HashSet()) { it.isLetter() }
+        val isLatinTarget = target.dict == "hinglish" || ('a'..'z').count { it in targetLetters } >= 20
+        if (isLatinLayout && isLatinTarget && layoutLang.composer == Composer.NONE && target.composer == Composer.NONE) {
+            return KeyboardLanguage(
+                id = target.id,
+                label = layoutLang.label,
+                spaceLabel = layoutLang.spaceLabel,
+                title = target.title,
+                locale = target.locale,
+                rows = layoutLang.rows,
+                shiftMap = layoutLang.shiftMap,
+                accents = if (target.accents.isNotEmpty()) target.accents else layoutLang.accents,
+                dict = target.dict,
+                hasCase = layoutLang.hasCase,
+                composer = layoutLang.composer,
+                autoCorrect = target.autoCorrect,
+                rtl = layoutLang.rtl,
+                fromPlugin = layoutLang.fromPlugin,
+                customLayout = layoutLang.customLayout
+            )
+        }
+        return layoutLang
     }
 
     // ------------------------------------------------------------------ свои раскладки

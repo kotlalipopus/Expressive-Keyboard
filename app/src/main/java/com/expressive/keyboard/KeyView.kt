@@ -245,6 +245,50 @@ internal suspend fun AwaitPointerEventScope.awaitPressEnd(id: PointerId): Boolea
 
 internal val VARIANT_KEY = KeyModel("")
 internal const val DELETE_WORD = "\u0000word"
+private const val SHORTCUT_COPY = "\u0000copy"
+private const val SHORTCUT_PASTE = "\u0000paste"
+private const val SHORTCUT_CUT = "\u0000cut"
+private const val SHORTCUT_SELECT_ALL = "\u0000select_all"
+private const val SHORTCUT_UNDO = "\u0000undo"
+private const val SHORTCUT_REDO = "\u0000redo"
+private const val CUSTOM_SNIPPET_PREFIX = "\u0000snip:"
+private const val LANG_NEXT_TOKEN = "\u0000lang_next"
+private const val LANG_PICK_PREFIX = "\u0000lang:"
+
+private fun shortcutActionFor(key: KeyModel, settings: KeyboardSettings): String? {
+    if (key.type != KeyType.CHARACTER) return null
+    return when (key.label.lowercase()) {
+        "c" -> if (settings.holdCCopy) SHORTCUT_COPY else null
+        "v" -> if (settings.holdVPaste) SHORTCUT_PASTE else null
+        "x" -> if (settings.holdXCut) SHORTCUT_CUT else null
+        "a" -> if (settings.holdASelectAll) SHORTCUT_SELECT_ALL else null
+        "z" -> if (settings.holdZUndo) SHORTCUT_UNDO else null
+        "y" -> if (settings.holdYRedo) SHORTCUT_REDO else null
+        else -> null
+    }
+}
+
+private fun isShortcutToken(token: String): Boolean =
+    token == SHORTCUT_COPY || token == SHORTCUT_PASTE || token == SHORTCUT_CUT ||
+        token == SHORTCUT_SELECT_ALL || token == SHORTCUT_UNDO || token == SHORTCUT_REDO ||
+        token == LANG_NEXT_TOKEN || token.startsWith(LANG_PICK_PREFIX) ||
+        token.startsWith(CUSTOM_SNIPPET_PREFIX)
+
+private fun popupDisplayLabel(token: String): String = when {
+    token == SHORTCUT_COPY -> tr("Копировать")
+    token == SHORTCUT_PASTE -> tr("Вставить")
+    token == SHORTCUT_CUT -> tr("Вырезать")
+    token == SHORTCUT_SELECT_ALL -> tr("Выделить всё")
+    token == SHORTCUT_UNDO -> tr("Отменить")
+    token == SHORTCUT_REDO -> tr("Повтор")
+    token == LANG_NEXT_TOKEN -> "🌐"
+    token.startsWith(LANG_PICK_PREFIX) -> token.removePrefix(LANG_PICK_PREFIX)
+    token.startsWith(CUSTOM_SNIPPET_PREFIX) -> {
+        val raw = token.removePrefix(CUSTOM_SNIPPET_PREFIX).replace('\n', ' ').trim()
+        if (raw.length > 10) raw.take(9) + "…" else raw
+    }
+    else -> token
+}
 
 internal fun hintFor(label: String, variants: List<String>): String? {
     if (variants.size <= 1) return null
@@ -268,6 +312,25 @@ internal fun enterActionSelector(enterAction: Int): String? = when (enterAction)
     EditorInfo.IME_ACTION_PREVIOUS -> "previous"
     ENTER_NEWLINE -> "newline"
     else -> null
+}
+
+internal val LocalSpaceTrackpad = staticCompositionLocalOf<SpaceTrackpadController?> { null }
+
+@Stable
+internal class SpaceTrackpadController(val state: KeyboardState) {
+    var primaryPointerId: PointerId? = null
+    var secondPointerDown: Boolean = false
+    var hadSelectionBeforeSecond: Boolean = false
+
+    fun set(active: Boolean, selecting: Boolean) {
+        state.spaceTrackpadActive = active
+        state.spaceTrackpadSelecting = selecting
+        if (!active) {
+            primaryPointerId = null
+            secondPointerDown = false
+            hadSelectionBeforeSecond = false
+        }
+    }
 }
 
 @Composable
@@ -401,6 +464,7 @@ internal fun KeyView(
     val cEditorEnter by rememberUpdatedState(editorEnter)
     val cGx by rememberUpdatedState(gx)
     val cGy by rememberUpdatedState(gy)
+    val cTrackpad by rememberUpdatedState(LocalSpaceTrackpad.current)
     val fr = shapeFractions(key.type)
     val capPx = with(LocalDensity.current) { settings.cornerRadiusDp.dp.toPx() }
     val overridePx = settings.keyCornerOverrideDp(key.type)?.let { with(LocalDensity.current) { it.dp.toPx() } }
@@ -490,6 +554,10 @@ internal fun KeyView(
                     val id = down.id
                     val k = cKey
                     val act = cActions
+                    if (k.type != KeyType.SPACE && cTrackpad?.state?.spaceTrackpadActive == true) {
+                        awaitPressEnd(id)
+                        return@awaitEachGesture
+                    }
                     val pressSerial = popup.beginPress()
                     Rollover.press(holder, null)
                     // сначала визуальное состояние нажатия на ближайший кадр, затем звук/вибрация/скрипты
@@ -624,129 +692,203 @@ internal fun KeyView(
                                 val inTranslator = cTranslatorSpace
                                 val mode = when {
                                     inTranslator -> "CURSOR"
-                                    !cSettings.showGlobeKey && cSettings.spaceSwipe == "OFF" -> "LANGUAGE"
                                     else -> cSettings.spaceSwipe
                                 }
+                                val trackpadEnabled = !inTranslator && mode == "CURSOR" && cSettings.spaceCursorSelect
+                                val allDirections = !inTranslator && mode == "CURSOR" && cSettings.spaceCursorAllDirections
+                                val trackpad = if (trackpadEnabled) cTrackpad else null
                                 var swiped = false
                                 var picker = false
                                 var rolled = false
                                 var lastX = down.position.x
                                 var lastY = down.position.y
-                                val verticalMode = if (inTranslator) "OFF" else cSettings.spaceSwipeVertical
+                                val verticalMode = when {
+                                    inTranslator -> "OFF"
+                                    allDirections -> "CURSOR"
+                                    else -> cSettings.spaceSwipeVertical
+                                }
                                 var vertical = false
                                 var horizontal = false
                                 var verticalLanguageDone = false
                                 var cursorMode = false
                                 var langIntent = false
+                                var trackpadActive = false
+                                fun activateTrackpad() {
+                                    if (trackpadEnabled && !trackpadActive) {
+                                        trackpadActive = true
+                                        trackpad?.primaryPointerId = id
+                                        trackpad?.set(true, trackpad.state.spaceTrackpadSelecting)
+                                    }
+                                }
                                 Rollover.press(holder) {
-                                    if (!swiped && !picker && !rolled) {
+                                    if (!swiped && !picker && !rolled && !trackpadActive) {
                                         rolled = true
                                         act.commitKey(k, " ")
                                         releaseEarly()
                                     }
                                 }
-                                // удержание пробела без движения — выбор клавиатуры
+                                // удержание пробела без движения — трекпад или выбор клавиатуры
                                 val lpAt = when {
                                     inTranslator -> down.uptimeMillis + BOTH_HOLD_MS
+                                    trackpadEnabled -> down.uptimeMillis + TRACKPAD_HOLD_MS
                                     cSettings.spaceLongAction != "OFF" -> down.uptimeMillis + 550L
                                     else -> Long.MAX_VALUE
                                 }
-                                while (true) {
-                                    val waiting = !swiped && !picker && !rolled && lpAt != Long.MAX_VALUE
-                                    val ev = if (waiting) {
-                                        val left = lpAt - SystemClock.uptimeMillis()
-                                        if (left > 0) withTimeoutOrNull(left) { awaitPointerEvent() } else null
-                                    } else awaitPointerEvent()
-                                    if (ev == null) {
-                                        if (rolled) continue
-                                        Rollover.done(holder)
-                                        act.keyTick()
-                                        if (inTranslator) swiped = true
-                                        else {
-                                            picker = true
-                                            act.spaceHold()
-                                        }
-                                        continue
-                                    }
-                                    val ch = ev.changes.firstOrNull { it.id == id } ?: break
-                                    if (!ch.pressed) {
-                                        if (!swiped && !picker && !rolled) act.commitKey(k, " ")
-                                        break
-                                    }
-                                    if (picker || rolled) continue
-                                    val dx = ch.position.x - down.position.x
-                                    val dy = ch.position.y - down.position.y
-                                    if (!swiped && !horizontal && verticalMode != "OFF" && abs(dy) > slop && abs(dy) > abs(dx)) {
-                                        vertical = true
-                                        swiped = true
-                                        Rollover.done(holder)
-                                    }
-                                    if (vertical) {
-                                        ch.consume()
-                                        if (verticalMode == "LANGUAGE") {
-                                            if (!verticalLanguageDone && abs(dy) > swipe) {
-                                                act.swipeSpaceVertical(if (dy > 0) 1 else -1)
-                                                verticalLanguageDone = true
+                                try {
+                                    while (true) {
+                                        val waiting = !swiped && !picker && !rolled && !trackpadActive && lpAt != Long.MAX_VALUE
+                                        val ev = if (waiting) {
+                                            val left = lpAt - SystemClock.uptimeMillis()
+                                            if (left > 0) withTimeoutOrNull(left) { awaitPointerEvent() } else null
+                                        } else awaitPointerEvent()
+                                        if (ev == null) {
+                                            if (rolled) continue
+                                            Rollover.done(holder)
+                                            act.keyTick()
+                                            if (inTranslator) {
+                                                swiped = true
+                                            } else if (trackpadEnabled) {
+                                                swiped = true
+                                                lastX = down.position.x
+                                                lastY = down.position.y
+                                                activateTrackpad()
+                                            } else {
+                                                picker = true
+                                                act.spaceHold()
                                             }
-                                        } else {
-                                            val verticalStep = 32.dp.toPx() / cSettings.spaceVerticalSpeed.coerceIn(0.25f, 4f)
-                                            val stepsY = ((ch.position.y - lastY) / verticalStep).toInt()
-                                            if (stepsY != 0) {
-                                                lastY += stepsY * verticalStep
-                                                act.spaceCursorVertical(stepsY)
-                                            }
+                                            continue
                                         }
-                                        continue
-                                    }
-                                    if (!swiped && abs(dx) > slop && abs(dx) >= abs(dy)) horizontal = true
-                                    val cursorStep = 18.dp.toPx() / cSettings.spaceCursorSpeed.coerceIn(0.25f, 4f)
-                                    when (mode) {
-                                        // быстрый свайп — язык; задержал палец и повёл — курсор (без ожидания удержания
-                                        // для смены языка: решает, сколько палец простоял до начала движения)
-                                        "BOTH" -> {
-                                            if (!swiped && !cursorMode && abs(dx) > slop &&
-                                                ch.uptimeMillis - down.uptimeMillis >= BOTH_HOLD_MS && !langIntent
-                                            ) {
-                                                cursorMode = true
+                                        val ch = ev.changes.firstOrNull { it.id == id } ?: break
+                                        if (!ch.pressed) {
+                                            if (!swiped && !picker && !rolled && !trackpadActive) act.commitKey(k, " ")
+                                            break
+                                        }
+                                        if (picker || rolled) continue
+                                        val dx = ch.position.x - down.position.x
+                                        val dy = ch.position.y - down.position.y
+                                        val cursorStep = 18.dp.toPx() / cSettings.spaceCursorSpeed.coerceIn(0.25f, 4f)
+                                        val verticalStep = 32.dp.toPx() / cSettings.spaceVerticalSpeed.coerceIn(0.25f, 4f)
+                                        if (allDirections) {
+                                            if (!swiped && (abs(dx) > slop || abs(dy) > slop)) {
                                                 swiped = true
                                                 Rollover.done(holder)
-                                                act.keyTick()
+                                                activateTrackpad()
+                                                cTrackpad?.state?.spaceCursorMoving = true
                                                 lastX = ch.position.x
-                                            } else if (!swiped && abs(dx) > slop) langIntent = true
-                                            if (cursorMode) {
+                                                lastY = ch.position.y
+                                                val sel = trackpad?.state?.spaceTrackpadSelecting == true
+                                                if (abs(dx) > slop) act.spaceCursor(if (dx > 0) 1 else -1, sel)
+                                                if (abs(dy) > slop) act.spaceCursorVertical(if (dy > 0) 1 else -1, sel)
+                                            } else if (swiped) {
                                                 ch.consume()
+                                                val sel = trackpad?.state?.spaceTrackpadSelecting == true
                                                 val stepsX = ((ch.position.x - lastX) / cursorStep).toInt()
                                                 if (stepsX != 0) {
                                                     lastX += stepsX * cursorStep
-                                                    act.spaceCursor(stepsX)
+                                                    act.spaceCursor(stepsX, sel)
                                                 }
-                                            } else if (!swiped && langIntent && abs(dx) > swipe) {
+                                                val stepsY = ((ch.position.y - lastY) / verticalStep).toInt()
+                                                if (stepsY != 0) {
+                                                    lastY += stepsY * verticalStep
+                                                    act.spaceCursorVertical(stepsY, sel)
+                                                }
+                                            }
+                                            continue
+                                        }
+                                        if (!swiped && !horizontal && verticalMode != "OFF" && abs(dy) > slop && abs(dy) > abs(dx)) {
+                                            vertical = true
+                                            swiped = true
+                                            Rollover.done(holder)
+                                            if (verticalMode == "CURSOR") {
+                                                activateTrackpad()
+                                                cTrackpad?.state?.spaceCursorMoving = true
+                                            }
+                                        }
+                                        if (vertical) {
+                                            ch.consume()
+                                            if (verticalMode == "LANGUAGE") {
+                                                if (!verticalLanguageDone && abs(dy) > swipe) {
+                                                    act.swipeSpaceVertical(if (dy > 0) 1 else -1)
+                                                    verticalLanguageDone = true
+                                                }
+                                            } else {
+                                                val sel = trackpad?.state?.spaceTrackpadSelecting == true
+                                                val stepsY = ((ch.position.y - lastY) / verticalStep).toInt()
+                                                if (stepsY != 0) {
+                                                    lastY += stepsY * verticalStep
+                                                    act.spaceCursorVertical(stepsY, sel)
+                                                }
+                                            }
+                                            continue
+                                        }
+                                        if (!swiped && abs(dx) > slop && abs(dx) >= abs(dy)) horizontal = true
+                                        when (mode) {
+                                            // быстрый свайп — язык; задержал палец и повёл — курсор (без ожидания удержания
+                                            // для смены языка: решает, сколько палец простоял до начала движения)
+                                            "BOTH" -> {
+                                                if (!swiped && !cursorMode && abs(dx) > slop &&
+                                                    ch.uptimeMillis - down.uptimeMillis >= BOTH_HOLD_MS && !langIntent
+                                                ) {
+                                                    cursorMode = true
+                                                    swiped = true
+                                                    Rollover.done(holder)
+                                                    cTrackpad?.state?.spaceCursorMoving = true
+                                                    act.keyTick()
+                                                    lastX = ch.position.x
+                                                } else if (!swiped && abs(dx) > slop) langIntent = true
+                                                if (cursorMode) {
+                                                    ch.consume()
+                                                    val stepsX = ((ch.position.x - lastX) / cursorStep).toInt()
+                                                    if (stepsX != 0) {
+                                                        lastX += stepsX * cursorStep
+                                                        act.spaceCursor(stepsX)
+                                                    }
+                                                } else if (!swiped && langIntent && abs(dx) > swipe) {
+                                                    swiped = true
+                                                    Rollover.done(holder)
+                                                    act.swipeSpace(if (dx > 0) 1 else -1)
+                                                }
+                                            }
+                                            "LANGUAGE" -> if (!swiped && abs(dx) > swipe) {
                                                 swiped = true
                                                 Rollover.done(holder)
                                                 act.swipeSpace(if (dx > 0) 1 else -1)
                                             }
-                                        }
-                                        "LANGUAGE" -> if (!swiped && abs(dx) > swipe) {
-                                            swiped = true
-                                            Rollover.done(holder)
-                                            act.swipeSpace(if (dx > 0) 1 else -1)
-                                        }
-                                        "CURSOR" -> {
-                                            if (!swiped && abs(dx) > slop) {
-                                                swiped = true
-                                                Rollover.done(holder)
-                                                lastX = ch.position.x
-                                                act.spaceCursor(if (dx > 0) 1 else -1)
-                                            }
-                                            if (swiped) {
-                                                ch.consume()
-                                                val stepsX = ((ch.position.x - lastX) / cursorStep).toInt()
-                                                if (stepsX != 0) {
-                                                    lastX += stepsX * cursorStep
-                                                    act.spaceCursor(stepsX)
+                                            "CURSOR" -> {
+                                                if (!swiped && abs(dx) > slop) {
+                                                    swiped = true
+                                                    Rollover.done(holder)
+                                                    activateTrackpad()
+                                                    cTrackpad?.state?.spaceCursorMoving = true
+                                                    lastX = ch.position.x
+                                                    val sel = trackpad?.state?.spaceTrackpadSelecting == true
+                                                    act.spaceCursor(if (dx > 0) 1 else -1, sel)
+                                                }
+                                                if (swiped) {
+                                                    ch.consume()
+                                                    val sel = trackpad?.state?.spaceTrackpadSelecting == true
+                                                    val stepsX = ((ch.position.x - lastX) / cursorStep).toInt()
+                                                    if (stepsX != 0) {
+                                                        lastX += stepsX * cursorStep
+                                                        act.spaceCursor(stepsX, sel)
+                                                    }
                                                 }
                                             }
                                         }
+                                    }
+                                } finally {
+                                    val movedCursor = cTrackpad?.state?.spaceCursorMoving == true
+                                    cTrackpad?.state?.let { if (it.spaceCursorMoving) it.spaceCursorMoving = false }
+                                    if (trackpadActive) {
+                                        trackpad?.let { tp ->
+                                            if (tp.primaryPointerId == id) tp.primaryPointerId = null
+                                            if (!tp.secondPointerDown) {
+                                                tp.set(false, false)
+                                                act.spaceCursorEnd()
+                                            }
+                                        }
+                                    } else if (movedCursor) {
+                                        act.spaceCursorEnd()
                                     }
                                 }
                             }
@@ -754,13 +896,35 @@ internal fun KeyView(
                                 val letterKey = k.type == KeyType.CHARACTER
                                 val keyUpper = letterKey && cLiveUpper()
                                 val vars = if (keyUpper) cVariantsPair.second else cVariantsPair.first
+                                val holdShortcut = if (letterKey) shortcutActionFor(k, cSettings) else null
+                                val linkedSnippets = if (letterKey) {
+                                    CustomShortcuts.forHoldKey(cSettings.customShortcuts, k.label.lowercase())
+                                        .map { CUSTOM_SNIPPET_PREFIX + it.value }
+                                } else emptyList()
+                                val langHoldTokens = when {
+                                    (k.type == KeyType.MODE_SYMBOLS && cSettings.langKeyMode == "NUM") ||
+                                        (k.type == KeyType.STICKERS && cSettings.langKeyMode == "EMOJI") -> {
+                                        val enabledLangs = Languages.enabled(cSettings)
+                                        buildList {
+                                            add(LANG_NEXT_TOKEN)
+                                            if (enabledLangs.size > 1) enabledLangs.forEach { add(LANG_PICK_PREFIX + it.label) }
+                                        }
+                                    }
+                                    else -> emptyList()
+                                }
+                                val popupVars = buildList {
+                                    if (holdShortcut != null) add(holdShortcut)
+                                    addAll(linkedSnippets)
+                                    addAll(langHoldTokens)
+                                    addAll(vars)
+                                }
                                 val lbl = if (letterKey) k.shownLabel(keyUpper) else cLabel
                                 val out = if (letterKey) k.text(keyUpper) else cOutputBase
                                 val glideOn = letterKey && cGlide && lbl.length == 1 && lbl[0].isLetter()
                                 // мгновенный ввод: буква/цифра уходит в поле в момент касания
                                 // После свайпа сначала отличаем новый жест от тапа. Иначе первая
                                 // буква отменит ещё не завершившееся распознавание прошлого слова.
-                                val instant = letterKey && cSettings.instantInput && out.length in 1..2 &&
+                                val instant = letterKey && holdShortcut == null && cSettings.instantInput && out.length in 1..2 &&
                                     out.all { it.isLetterOrDigit() } && !(glideOn && act.glidePending())
                                 val rawHint = if (letterKey) (if (keyUpper) cHintsPair?.second else cHintsPair?.first) else null
                                 val hintShown = cHintAllowed && rawHint != null && !(cNumberRow && rawHint.length == 1 && rawHint[0].isDigit())
@@ -813,7 +977,7 @@ internal fun KeyView(
                                 val slideDist = max((28f - 12f * sensitivity).dp.toPx(), iw * 0.5f)
                                 // удержание кнопки языка может делать своё действие (настройка), а не открывать список языков
                                 val globeAction = k.type == KeyType.GLOBE && cSettings.globeLongPress != "LANGUAGES"
-                                val holdable = vars.size > 1 || (vars.size == 1 && vars[0] != out)
+                                val holdable = popupVars.size > 1 || (popupVars.size == 1 && popupVars[0] != out)
                                 val downWall = SystemClock.uptimeMillis()
                                 var holdAt = if ((holdable && !globeAction) || (globeAction && cSettings.globeLongPress != "OFF")) {
                                     downWall + cSettings.longPressMs.toLong()
@@ -888,7 +1052,7 @@ internal fun KeyView(
                                         gesture = KeyGesture.GLIDE
                                         break
                                     }
-                                    if (!glideOn && !globeAction && vars.size > 1 &&
+                                    if (!glideOn && !globeAction && holdShortcut == null && popupVars.size > 1 &&
                                         ch.uptimeMillis - down.uptimeMillis >= (if (letterKey) 150L else 90L) &&
                                         abs(d.x) > slideDist && abs(d.x) > abs(d.y) * 1.35f
                                     ) {
@@ -944,24 +1108,45 @@ internal fun KeyView(
                                             if (!ch.pressed) break
                                         }
                                     } else {
-                                        val def = vars.size / 2
+                                        val def = if (holdShortcut != null || linkedSnippets.isNotEmpty() || langHoldTokens.isNotEmpty()) 0 else popupVars.size / 2
                                         var sel = def
                                         val a = anchor() ?: a0
-                                        if (a != null) popup.show(PopupState(holder, a.x, a.y, lbl, vars, sel, true))
+                                        if (a != null) popup.show(PopupState(holder, a.x, a.y, lbl, popupVars, sel, true))
                                         act.keyTick()
                                         // выбор — по ячейке под пальцем: так достаются все варианты, даже когда ряд
                                         // упёрся в край экрана и стоит не над клавишей
-                                        val row = a?.let { an -> layer.coords?.let { popupRow(vars.size, an.x, it.size.width.toFloat(), density) } }
+                                        val row = a?.let { an -> layer.coords?.let { popupRow(popupVars.size, an.x, it.size.width.toFloat(), density) } }
                                         var moved = false
                                         while (true) {
                                             val ch = awaitPointerEvent().changes.firstOrNull { it.id == id } ?: break
                                             if (!ch.pressed) {
-                                                val chosen = vars.getOrElse(sel) { out }
+                                                val chosen = popupVars.getOrElse(sel) { out }
                                                 if (!popup.isLatestPress(pressSerial)) break
-                                                if (instant) {
-                                                    if (chosen != tapOut) act.replaceLast(tapOut, chosen)
-                                                } else {
-                                                    act.commitKey(if (k.type == KeyType.CHARACTER || k.type == KeyType.GLOBE) k else VARIANT_KEY, chosen)
+                                                when {
+                                                    chosen == SHORTCUT_COPY -> act.editKey("copy")
+                                                    chosen == SHORTCUT_PASTE -> act.editKey("paste")
+                                                    chosen == SHORTCUT_CUT -> act.editKey("cut")
+                                                    chosen == SHORTCUT_SELECT_ALL -> act.editKey("select_all")
+                                                    chosen == SHORTCUT_UNDO -> act.editKey("undo")
+                                                    chosen == SHORTCUT_REDO -> act.editKey("redo")
+                                                    chosen == LANG_NEXT_TOKEN -> act.commitKey(KeyModel("globe", KeyType.GLOBE), "globe")
+                                                    chosen.startsWith(LANG_PICK_PREFIX) -> act.commitKey(
+                                                        KeyModel("globe", KeyType.GLOBE),
+                                                        chosen.removePrefix(LANG_PICK_PREFIX)
+                                                    )
+                                                    chosen.startsWith(CUSTOM_SNIPPET_PREFIX) -> {
+                                                        val snippet = chosen.removePrefix(CUSTOM_SNIPPET_PREFIX)
+                                                        if (instant) {
+                                                            act.replaceLast(tapOut, snippet)
+                                                        } else {
+                                                            act.commitKey(if (k.type == KeyType.CHARACTER || k.type == KeyType.GLOBE) k else VARIANT_KEY, snippet)
+                                                        }
+                                                    }
+                                                    else -> if (instant) {
+                                                        if (chosen != tapOut) act.replaceLast(tapOut, chosen)
+                                                    } else {
+                                                        act.commitKey(if (k.type == KeyType.CHARACTER || k.type == KeyType.GLOBE) k else VARIANT_KEY, chosen)
+                                                    }
                                                 }
                                                 break
                                             }
@@ -973,10 +1158,10 @@ internal fun KeyView(
                                                 // у самого края экрана палец не дотягивается до крайней ячейки
                                                 // (рамка экрана, жесты навигации): край — значит крайний вариант
                                                 if (!moved) sel
-                                                else if (x >= w - row.second * 0.6f) vars.lastIndex
+                                                else if (x >= w - row.second * 0.6f) popupVars.lastIndex
                                                 else if (x <= row.second * 0.6f) 0
-                                                else ((x - row.first) / row.second).toInt().coerceIn(0, vars.lastIndex)
-                                            } else (def + ((ch.position.x - down.position.x) / step).roundToInt()).coerceIn(0, vars.lastIndex)
+                                                else ((x - row.first) / row.second).toInt().coerceIn(0, popupVars.lastIndex)
+                                            } else (def + ((ch.position.x - down.position.x) / step).roundToInt()).coerceIn(0, popupVars.lastIndex)
                                             if (idx != sel) {
                                                 sel = idx
                                                 popup.select(holder, idx)
@@ -1446,7 +1631,14 @@ internal fun BoxScope.PopupBubbles(
         )
     }
     val items = if (s.expanded) s.variants else listOf(s.primary)
-    val layouts = remember(items, style) { items.map { measurer.measure(AnnotatedString(it), style = style) } }
+    val shortcutStyle = remember(style) { style.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold) }
+    val layouts = remember(items, style, shortcutStyle) {
+        items.map { token ->
+            val text = popupDisplayLabel(token)
+            val st = if (isShortcutToken(token)) shortcutStyle else style
+            measurer.measure(AnnotatedString(text), style = st)
+        }
+    }
     val selPos by animateFloatAsState(
         if (s.expanded) s.selected.toFloat() else 0f,
         spring(dampingRatio = 0.7f, stiffness = 700f),
@@ -1669,7 +1861,9 @@ internal fun BoxScope.PopupBubbles(
                     val e = emph(i)
                     val cx = left + slot * (i + 0.5f)
                     val lay = layouts[i]
-                    scale(scale = (fit * 0.85f).coerceAtMost(1f), pivot = Offset(cx, baseCy)) {
+                    val maxW = (slot - 6.dp.toPx()).coerceAtLeast(1f)
+                    val scText = min((fit * 0.85f).coerceAtMost(1f), maxW / lay.size.width.coerceAtLeast(1).toFloat())
+                    scale(scale = scText, pivot = Offset(cx, baseCy)) {
                         drawText(lay, color = lerp(baseText, selText, e), topLeft = Offset(cx - lay.size.width / 2f, baseCy - lay.size.height / 2f))
                     }
                 }
@@ -1771,7 +1965,9 @@ internal fun BoxScope.PopupBubbles(
                     drawGlassRim(popupCache, pillRect, 0.30f, darkPopup, path)
                 }
                 val lay = layouts[i]
-                scale(scale = r / selR, pivot = Offset(cx, cy)) {
+                val maxW = (r * 1.45f).coerceAtLeast(1f)
+                val scText = min(r / selR, maxW / lay.size.width.coerceAtLeast(1).toFloat())
+                scale(scale = scText, pivot = Offset(cx, cy)) {
                     drawText(
                         lay,
                         color = if ((neumorphPanel || solidPanel) && n == 1) baseText else lerp(baseText, selText, e),
@@ -1785,3 +1981,4 @@ internal fun BoxScope.PopupBubbles(
 
 /** Режим пробела «свайп — язык, удержание — курсор»: сколько палец должен простоять, чтобы двигать курсор. */
 private const val BOTH_HOLD_MS = 250L
+private const val TRACKPAD_HOLD_MS = 250L

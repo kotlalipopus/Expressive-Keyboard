@@ -609,25 +609,15 @@ fun KeyboardRoot(
         }
         val openMode = if (embedded) "NONE" else resolveOpenAnimMode(settings.animOpen)
         val openAnimOn = openMode != "NONE"
-        val openSpatial = remember { Animatable(if (!openAnimOn || !state.windowVisible) 1f else 0f) }
-        val openAlpha = remember { Animatable(if (!openAnimOn || !state.windowVisible) 1f else 0f) }
-        val openReveal = remember { Animatable(if (!openAnimOn || !state.windowVisible) 1f else 0f) }
-        var openAnimActive by remember(openAnimOn) { mutableStateOf(openAnimOn) }
+        val openSpatial = remember { Animatable(1f) }
+        val openAlpha = remember { Animatable(1f) }
+        val openReveal = remember { Animatable(1f) }
+        var openAnimActive by remember(openAnimOn) { mutableStateOf(false) }
         var lastPlayedOpenGen by remember { mutableIntStateOf(-1) }
         LaunchedEffect(state.windowVisible, state.openGeneration, openMode, settings.panelAnimSpeed) {
-            if (!openAnimOn) {
-                openAnimActive = false
-                openSpatial.snapTo(1f)
-                openAlpha.snapTo(1f)
-                openReveal.snapTo(1f)
-            } else if (!state.windowVisible) {
-                openAnimActive = true
-                openSpatial.snapTo(0f)
-                openAlpha.snapTo(0f)
-                openReveal.snapTo(0f)
-            } else if (state.openGeneration == lastPlayedOpenGen) {
-                // Повторный показ без инкремента openGeneration (перескок OTP-ячейки / повторный тап по полю):
-                // НЕ перезапускаем анимацию появления — оставляем клавиатуру полностью видимой!
+            if (!openAnimOn || !state.windowVisible || state.openGeneration == lastPlayedOpenGen) {
+                // Пока окно скрыто или при повторном показе без смены поколения не паркуем альфу в 0f:
+                // если система покажет окно чуть раньше/без onWindowShown, клавиатура не станет невидимой.
                 openAnimActive = false
                 openSpatial.snapTo(1f)
                 openAlpha.snapTo(1f)
@@ -635,48 +625,50 @@ fun KeyboardRoot(
             } else {
                 lastPlayedOpenGen = state.openGeneration
                 openAnimActive = true
-                val spd = settings.panelAnimSpeed.coerceIn(0.5f, 2f)
-                openSpatial.snapTo(0f)
-                openAlpha.snapTo(0f)
-                openReveal.snapTo(0f)
-                // Ждём первый кадр композиции и момент появления окна IME на экране,
-                // иначе системный выезд окна полностью «съедает» анимацию
-                androidx.compose.runtime.withFrameNanos {}
-                delay((90f / spd).roundToInt().coerceIn(40, 140).toLong())
-                val alphaMs = when (openMode) {
-                    "ORIGAMI", "SPRING" -> (160f / spd).roundToInt().coerceAtLeast(70)
-                    else -> (130f / spd).roundToInt().coerceAtLeast(60)
-                }
-                kotlinx.coroutines.coroutineScope {
-                    launch {
-                        openAlpha.animateTo(1f, tween(alphaMs, easing = LinearOutSlowInEasing))
+                try {
+                    val spd = settings.panelAnimSpeed.coerceIn(0.5f, 2f)
+                    openSpatial.snapTo(0f)
+                    openAlpha.snapTo(0f)
+                    openReveal.snapTo(0f)
+                    androidx.compose.runtime.withFrameNanos {}
+                    delay((32f / spd).roundToInt().coerceIn(16, 48).toLong())
+                    val alphaMs = when (openMode) {
+                        "ORIGAMI", "SPRING" -> (160f / spd).roundToInt().coerceAtLeast(70)
+                        else -> (130f / spd).roundToInt().coerceAtLeast(60)
                     }
-                    if (openAnimUsesPerKey(openMode)) {
-                        val revealMs = when (openMode) {
-                            "SPRING" -> (520f / spd).roundToInt().coerceIn(220, 950)
-                            "DOMINO", "RIPPLE" -> (580f / spd).roundToInt().coerceIn(240, 1050)
-                            "CASCADE", "CURTAIN", "MATRIX" -> (540f / spd).roundToInt().coerceIn(220, 1000)
-                            else -> (520f / spd).roundToInt().coerceIn(220, 950)
-                        }
+                    kotlinx.coroutines.coroutineScope {
                         launch {
-                            openReveal.animateTo(1f, tween(revealMs, easing = LinearEasing))
+                            openAlpha.animateTo(1f, tween(alphaMs, easing = LinearOutSlowInEasing))
                         }
-                        val spatialSpec: AnimationSpec<Float> = if (openMode == "SPRING") {
-                            spring(dampingRatio = 0.48f, stiffness = 260f * spd * spd)
+                        if (openAnimUsesPerKey(openMode)) {
+                            val revealMs = when (openMode) {
+                                "SPRING" -> (520f / spd).roundToInt().coerceIn(220, 950)
+                                "DOMINO", "RIPPLE" -> (580f / spd).roundToInt().coerceIn(240, 1050)
+                                "CASCADE", "CURTAIN", "MATRIX" -> (540f / spd).roundToInt().coerceIn(220, 1000)
+                                else -> (520f / spd).roundToInt().coerceIn(220, 950)
+                            }
+                            launch {
+                                openReveal.animateTo(1f, tween(revealMs, easing = LinearEasing))
+                            }
+                            val spatialSpec: AnimationSpec<Float> = if (openMode == "SPRING") {
+                                spring(dampingRatio = 0.48f, stiffness = 260f * spd * spd)
+                            } else {
+                                spring(dampingRatio = 0.80f, stiffness = 340f * spd * spd)
+                            }
+                            openSpatial.animateTo(1f, spatialSpec)
                         } else {
-                            spring(dampingRatio = 0.80f, stiffness = 340f * spd * spd)
+                            openReveal.snapTo(1f)
+                            val spatialSpec: AnimationSpec<Float> = when (openMode) {
+                                "ORIGAMI" -> spring(dampingRatio = 0.56f, stiffness = 230f * spd * spd)
+                                else -> spring(dampingRatio = 0.52f, stiffness = 260f * spd * spd)
+                            }
+                            openSpatial.animateTo(1f, spatialSpec)
                         }
-                        openSpatial.animateTo(1f, spatialSpec)
-                    } else {
-                        openReveal.snapTo(1f)
-                        val spatialSpec: AnimationSpec<Float> = when (openMode) {
-                            "ORIGAMI" -> spring(dampingRatio = 0.56f, stiffness = 230f * spd * spd)
-                            else -> spring(dampingRatio = 0.52f, stiffness = 260f * spd * spd)
-                        }
-                        openSpatial.animateTo(1f, spatialSpec)
                     }
+                } finally {
+                    // При отмене анимации не оставляем openTransform активным на alpha = 0f.
+                    openAnimActive = false
                 }
-                openAnimActive = false
             }
         }
         val openTransform: Modifier = if (!openAnimOn || !openAnimActive) Modifier else Modifier.graphicsLayer {
@@ -1115,16 +1107,36 @@ internal fun KeyboardScreen(
                 .padding(start = settings.sidePaddingDp.dp, end = settings.sidePaddingDp.dp, top = topPad, bottom = effectiveBottomGap),
             verticalArrangement = Arrangement.spacedBy(gap)
         ) {
-            if (settings.editBar && !settings.landscape) EditBar(state, actions, palette)
-            // закреплённая панель функций — одна: если строку инструментов открыли в заголовке или все кнопки скрыты, она не нужна
-            if (settings.pinnedTools && hasToolbarItems && panel == ActivePanel.KEYBOARD && !state.toolbarOpen) {
-                Box(Modifier.fillMaxWidth().height((if (settings.landscape) settings.headerHeightDp - 8f else settings.headerHeightDp).dp), contentAlignment = Alignment.Center) {
-                    ToolbarPill(state, actions, settings, palette)
+            val hideTopBar = !isolated && (state.spaceTrackpadActive || state.spaceCursorMoving)
+            val topBarAlpha by animateFloatAsState(if (hideTopBar) 0f else 1f, tween(150), label = "TopBarCursorHide")
+            if (hasTopBar) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer { alpha = topBarAlpha }
+                        .then(
+                            if (!hideTopBar) Modifier else Modifier.pointerInput(Unit) {
+                                awaitPointerEventScope {
+                                    while (true) {
+                                        awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+                                    }
+                                }
+                            }
+                        ),
+                    verticalArrangement = Arrangement.spacedBy(gap)
+                ) {
+                    if (settings.editBar && !settings.landscape) EditBar(state, actions, palette)
+                    // закреплённая панель функций — одна: если строку инструментов открыли в заголовке или все кнопки скрыты, она не нужна
+                    if (settings.pinnedTools && hasToolbarItems && panel == ActivePanel.KEYBOARD && !state.toolbarOpen) {
+                        Box(Modifier.fillMaxWidth().height((if (settings.landscape) settings.headerHeightDp - 8f else settings.headerHeightDp).dp), contentAlignment = Alignment.Center) {
+                            ToolbarPill(state, actions, settings, palette)
+                        }
+                    }
+                    // верхнюю панель можно убрать совсем; если скрыты все кнопки панели инструментов и нет подсказок, строка сворачивается
+                    if (showHeaderBar) {
+                        HeaderBar(state, actions, settings, palette, font, spec, voice)
+                    }
                 }
-            }
-            // верхнюю панель можно убрать совсем; если скрыты все кнопки панели инструментов и нет подсказок, строка сворачивается
-            if (showHeaderBar) {
-                HeaderBar(state, actions, settings, palette, font, spec, voice)
             }
             // Вспомогательные панели (Переводчик, ИИ, поиск эмодзи/GIF) никогда не анимируют высоту окна
             // через expandVertically — иначе WRAP_CONTENT IME-окно и приложение под ним переразмечаются каждый кадр и дёргаются.
@@ -1135,13 +1147,13 @@ internal fun KeyboardScreen(
                 ActivePanel.TRANSLATE,
                 ActivePanel.EMOJI_SEARCH,
                 ActivePanel.GIF_SEARCH,
-                ActivePanel.AI_WRITE,
                 ActivePanel.AI_PROMPT,
                 ActivePanel.SCRIPT_INPUT -> panel
+                ActivePanel.AI_GENERATE -> if (state.aiGenerateEditing) panel else null
                 else -> null
             }
             if (activeAuxBar != null) {
-                val auxKey = if (activeAuxBar == ActivePanel.AI_PROMPT) ActivePanel.AI_WRITE else activeAuxBar
+                val auxKey = activeAuxBar
                 val auxProgress = remember(auxKey) { Animatable(if (barAnim) 0f else 1f) }
                 LaunchedEffect(auxKey, barAnim, barSpeed) {
                     if (!barAnim) {
@@ -1170,16 +1182,25 @@ internal fun KeyboardScreen(
                         ActivePanel.TRANSLATE -> TranslatorBar(state, actions, settings, palette, font)
                         ActivePanel.EMOJI_SEARCH -> EmojiSearchBar(state, actions, settings, palette, font)
                         ActivePanel.GIF_SEARCH -> GifSearchBar(state, actions, palette, font)
-                        ActivePanel.AI_WRITE, ActivePanel.AI_PROMPT -> AiWriteBar(state, actions, palette, font)
+                        ActivePanel.AI_PROMPT -> AiWriteBar(state, actions, palette, font)
+                        ActivePanel.AI_GENERATE -> AiGenerateBar(state, actions, palette, font)
                         ActivePanel.SCRIPT_INPUT -> ScriptInputBar(actions, palette, font)
                         else -> Unit
                     }
                 }
             }
             CompositionLocalProvider(LocalGlassMerge provides merge) {
-                Box(Modifier.fillMaxWidth().height(bodyHeight)) {
-                    val bodyPanel = when (panel) {
-                        ActivePanel.EMOJI, ActivePanel.GIF, ActivePanel.CLIPBOARD, ActivePanel.VOICE, ActivePanel.PLUGINS -> panel
+                val fullBodyPanel = panel == ActivePanel.AI_WRITE || (panel == ActivePanel.AI_GENERATE && !state.aiGenerateEditing)
+                val panelBodyHeight = if (fullBodyPanel && !showHeaderBar) {
+                    val headerH = if (settings.landscape) (settings.headerHeightDp - 8f).coerceAtLeast(32f) else settings.headerHeightDp
+                    val base = bodyHeight + headerH.dp + gap
+                    if (!isolated && !settings.floating && !settings.landscape) max(base.value, 336f).dp else base
+                } else bodyHeight
+                Box(Modifier.fillMaxWidth().height(panelBodyHeight)) {
+                    val bodyPanel = when {
+                        panel == ActivePanel.AI_GENERATE && !state.aiGenerateEditing -> ActivePanel.AI_GENERATE
+                        panel == ActivePanel.EMOJI || panel == ActivePanel.GIF || panel == ActivePanel.CLIPBOARD ||
+                            panel == ActivePanel.VOICE || panel == ActivePanel.PLUGINS || panel == ActivePanel.SNIPPETS || panel == ActivePanel.AI_WRITE -> panel
                         else -> ActivePanel.KEYBOARD
                     }
                     val targetBody = if (bodyPanel == ActivePanel.KEYBOARD) {
@@ -1366,7 +1387,10 @@ private fun PanelBody(
         target.panel == ActivePanel.GIF ||
         target.panel == ActivePanel.CLIPBOARD ||
         target.panel == ActivePanel.VOICE ||
-        target.panel == ActivePanel.PLUGINS
+        target.panel == ActivePanel.PLUGINS ||
+        target.panel == ActivePanel.SNIPPETS ||
+        target.panel == ActivePanel.AI_WRITE ||
+        target.panel == ActivePanel.AI_GENERATE
     if (isPanel) {
         if (studioBounds != null && active) {
             DisposableEffect(studioBounds, target.panel) {
@@ -1385,6 +1409,9 @@ private fun PanelBody(
                 ActivePanel.CLIPBOARD -> ClipboardPanel(state, actions, settings, palette, font)
                 ActivePanel.VOICE -> VoicePanel(state, actions, voice, palette, font, spec)
                 ActivePanel.PLUGINS -> PluginsPanel(state, actions, palette, font)
+                ActivePanel.SNIPPETS -> SnippetsPanel(actions, settings, palette, font)
+                ActivePanel.AI_WRITE -> AiWritingPanel(state, actions, palette, font)
+                ActivePanel.AI_GENERATE -> AiGeneratePanel(state, actions, palette, font)
                 else -> Unit
             }
         }
@@ -1503,11 +1530,116 @@ private fun KeyGrid(
     val hSpace = (if (dense) min(settings.keySpacingDp, 4f) else settings.keySpacingDp).dp
     val wave = if (keyMotion?.byKey == true && animationScope != null) keyMotion.progress(animationScope) else null
     val openReveal = LocalOpenReveal.current
+    val isolated = LocalKeyboardIsolated.current
+    val trackpad = if (isolated) null else remember(state) { SpaceTrackpadController(state) }
+    if (trackpad != null) {
+        DisposableEffect(trackpad) {
+            onDispose { trackpad.set(false, false) }
+        }
+    }
+    val trackpadActive = !isolated && state.spaceTrackpadActive
+    val keyBlur by animateDpAsState(if (trackpadActive) 12.dp else 0.dp, tween(120), label = "TrackpadBlur")
+    val keyDim by animateFloatAsState(if (trackpadActive) 0.26f else 1f, tween(120), label = "TrackpadDim")
+    val keyScale by animateFloatAsState(if (trackpadActive) 0.96f else 1f, tween(120), label = "TrackpadScale")
+    val cSettings by rememberUpdatedState(settings)
+    val cActions by rememberUpdatedState(actions)
+    val trackpadMod = if (trackpad == null) Modifier else Modifier.pointerInput(trackpad) {
+        val slop = 12.dp.toPx()
+        awaitPointerEventScope {
+            var secondId: PointerId? = null
+            var secondDownAt = 0L
+            var secondDownPos = Offset.Zero
+            var secondLastPos = Offset.Zero
+            var secondMoved = false
+            while (true) {
+                val ev = awaitPointerEvent(PointerEventPass.Initial)
+                if (!trackpad.state.spaceTrackpadActive) {
+                    secondId = null
+                    secondMoved = false
+                    trackpad.secondPointerDown = false
+                    continue
+                }
+                val primary = trackpad.primaryPointerId
+                var anyPressed = false
+                for (ch in ev.changes) {
+                    if (ch.pressed) anyPressed = true
+                    if (ch.id == primary) continue
+                    ch.consume()
+                    if (ch.changedToDownIgnoreConsumed()) {
+                        if (secondId == null) {
+                            secondId = ch.id
+                            secondDownAt = ch.uptimeMillis
+                            secondDownPos = ch.position
+                            secondLastPos = ch.position
+                            secondMoved = false
+                            trackpad.secondPointerDown = true
+                            trackpad.hadSelectionBeforeSecond = trackpad.state.spaceTrackpadSelecting
+                            if (!trackpad.state.spaceTrackpadSelecting) {
+                                trackpad.set(true, true)
+                                cActions.keyTick()
+                            }
+                        }
+                    } else if (ch.id == secondId) {
+                        if (!ch.pressed) {
+                            val dt = ch.uptimeMillis - secondDownAt
+                            if (!secondMoved && dt < 300L && trackpad.hadSelectionBeforeSecond) {
+                                trackpad.set(true, false)
+                                cActions.keyTick()
+                            }
+                            secondId = null
+                            secondMoved = false
+                            trackpad.secondPointerDown = false
+                        } else {
+                            if (!secondMoved && (ch.position - secondDownPos).getDistance() > slop) {
+                                secondMoved = true
+                                secondLastPos = ch.position
+                            }
+                            if (secondMoved) {
+                                val s = cSettings
+                                val cursorStep = 18.dp.toPx() / s.spaceCursorSpeed.coerceIn(0.25f, 4f)
+                                val stepsX = ((ch.position.x - secondLastPos.x) / cursorStep).toInt()
+                                if (stepsX != 0) {
+                                    secondLastPos = Offset(secondLastPos.x + stepsX * cursorStep, secondLastPos.y)
+                                    cActions.spaceCursor(stepsX, select = true)
+                                }
+                                if (s.spaceCursorAllDirections || s.spaceSwipeVertical == "CURSOR") {
+                                    val verticalStep = 32.dp.toPx() / s.spaceVerticalSpeed.coerceIn(0.25f, 4f)
+                                    val stepsY = ((ch.position.y - secondLastPos.y) / verticalStep).toInt()
+                                    if (stepsY != 0) {
+                                        secondLastPos = Offset(secondLastPos.x, secondLastPos.y + stepsY * verticalStep)
+                                        cActions.spaceCursorVertical(stepsY, select = true)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if (!anyPressed && trackpad.primaryPointerId == null) {
+                    val wasActive = trackpad.state.spaceTrackpadActive
+                    trackpad.set(false, false)
+                    secondId = null
+                    secondMoved = false
+                    if (wasActive) cActions.spaceCursorEnd()
+                }
+            }
+        }
+    }
 
-    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(settings.rowSpacingDp.dp)) {
+    CompositionLocalProvider(LocalSpaceTrackpad provides trackpad) {
+    Column(Modifier.fillMaxSize().then(trackpadMod), verticalArrangement = Arrangement.spacedBy(settings.rowSpacingDp.dp)) {
         rows.forEachIndexed { index, row ->
             val isNumberRow = row.heightWeight == KeyboardLayouts.NUMBER_ROW_WEIGHT
-            val rowModifier = Modifier.fillMaxWidth().weight(if (isNumberRow) settings.numberRowScale else row.heightWeight)
+            val hasSpaceKey = row.keys.any { it.type == KeyType.SPACE }
+            val rowBlurMod = if (!hasSpaceKey && (keyBlur > 0.1.dp || keyDim < 0.99f)) {
+                Modifier
+                    .blur(keyBlur, BlurredEdgeTreatment.Unbounded)
+                    .graphicsLayer {
+                        alpha = keyDim
+                        scaleX = keyScale
+                        scaleY = keyScale
+                    }
+            } else Modifier
+            val rowModifier = Modifier.fillMaxWidth().weight(if (isNumberRow) settings.numberRowScale else row.heightWeight).then(rowBlurMod)
             val animatedRow = if (keyMotion?.byRow == true && animationScope != null) with(keyMotion) {
                 animationScope.row(rowModifier, index)
             } else rowModifier
@@ -1532,12 +1664,26 @@ private fun KeyGrid(
                         )
                     }
                     val isChar = key.type == KeyType.CHARACTER
+                    val trackpadKeyMod = when {
+                        key.type == KeyType.SPACE -> Modifier.zIndex(2f)
+                        hasSpaceKey && (keyBlur > 0.1.dp || keyDim < 0.99f) -> Modifier
+                            .blur(keyBlur, BlurredEdgeTreatment.Unbounded)
+                            .graphicsLayer {
+                                alpha = keyDim
+                                scaleX = keyScale
+                                scaleY = keyScale
+                            }
+                        else -> Modifier
+                    }
                     val keyMod = Modifier.weight(if (key.type == KeyType.ENTER && !state.numberPad) key.weight * settings.enterWidth else key.weight)
                         .fillMaxHeight()
                         .then(openKeyMod)
                         .then(wave?.modifier(rowNorm, colNorm) ?: Modifier)
+                        .then(trackpadKeyMod)
                     val baseLabel = when {
-                        key.type == KeyType.SPACE && settings.incognito -> "🕶 ${key.label}"
+                        key.type == KeyType.SPACE && (trackpadActive || state.spaceCursorMoving) ->
+                            if (state.spaceTrackpadSelecting) tr("Выделение") else tr("Курсор")
+                        key.type == KeyType.SPACE && (settings.incognito || state.autoIncognito) -> "🕶 ${key.label}"
                         key.type == KeyType.GLOBE -> lang.label
                         else -> key.label
                     }
@@ -1595,6 +1741,7 @@ private fun KeyGrid(
                 }
             }
         }
+    }
     }
 }
 

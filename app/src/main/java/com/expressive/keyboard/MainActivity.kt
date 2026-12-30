@@ -193,6 +193,8 @@ enum class SettingsPage(val title: String, val subtitle: String, val icon: Image
     TOOLBAR("Панель инструментов", "Порядок и видимость кнопок", Icons.Rounded.DragIndicator, ExpressiveShapePreset.FLOWER_6),
     LANGUAGES("Языки", "Раскладки, китайский и японский ввод, словари подсказок", Icons.Rounded.Language, ExpressiveShapePreset.COOKIE_12),
     MY_WORDS("Мой словарь", "Добавьте свои слова: с диакритикой, имена, термины", Icons.Rounded.MenuBook, ExpressiveShapePreset.SUNNY_8),
+    SNIPPETS("Сниппеты", "Сохранённые фразы и шаблоны для быстрой вставки с панели инструментов", Icons.Rounded.Bookmarks, ExpressiveShapePreset.FLOWER_6),
+    TEXT_SUMMARY("Сводка набора", "Скорость печати, лучший день и количество набранных слов без сохранения текста", Icons.Rounded.Speed, ExpressiveShapePreset.SUNNY_8),
     TYPING("Подсказки и исправления", "Автоисправление, тире, заглавные буквы, ИИ-исправление, инкогнито", Icons.Rounded.Spellcheck, ExpressiveShapePreset.SUNNY_8),
     GESTURES("Жесты и скорость", "Свайп-набор, свайпы по пробелу и ⌫, удержание, парные скобки", Icons.Rounded.Gesture, ExpressiveShapePreset.CLOVER_4),
     CLIPBOARD("Буфер обмена и GIF", "История, сколько хранить, скриншоты в буфере, GIF", Icons.Rounded.ContentPaste, ExpressiveShapePreset.FLOWER_6),
@@ -565,7 +567,9 @@ private fun SettingsPageScaffold(
                     }
                     SettingsPage.LANGUAGES -> LanguagesPage(settings)
                     SettingsPage.MY_WORDS -> MyWordsPage(settings)
-                    SettingsPage.TYPING -> TypingPage(settings, SettingsPage.TYPING)
+                    SettingsPage.SNIPPETS -> SnippetsPage(settings)
+                    SettingsPage.TEXT_SUMMARY -> TextSummaryPage(settings)
+                    SettingsPage.TYPING -> TypingPage(settings, SettingsPage.TYPING, onNavigate)
                     SettingsPage.GESTURES -> TypingPage(settings, SettingsPage.GESTURES)
                     SettingsPage.CLIPBOARD -> TypingPage(settings, SettingsPage.CLIPBOARD)
                     SettingsPage.FEEDBACK -> FeedbackPage(settings)
@@ -791,6 +795,7 @@ private enum class SettingsTab(val title: String, val icon: ImageVector, val pag
     KEYBOARD("Клавиатура", Icons.Rounded.Keyboard, listOf(
         SettingsPage.KEYS, SettingsPage.SIZE, SettingsPage.LAYOUT, SettingsPage.LONG_PRESS, SettingsPage.TOOLBAR,
         SettingsPage.LANGUAGES, SettingsPage.GESTURES, SettingsPage.TYPING,
+        SettingsPage.SNIPPETS, SettingsPage.TEXT_SUMMARY,
         SettingsPage.CLIPBOARD, SettingsPage.FEEDBACK, SettingsPage.MY_WORDS, SettingsPage.POWER
     )),
     APP("Настройки", Icons.Rounded.Settings, listOf(

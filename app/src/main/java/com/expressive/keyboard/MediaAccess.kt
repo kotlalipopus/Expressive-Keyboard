@@ -1,5 +1,6 @@
 package com.expressive.keyboard
 
+import android.app.Notification
 import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Context
@@ -14,13 +15,99 @@ import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
+import android.service.notification.StatusBarNotification
 import android.util.Base64
 import java.io.ByteArrayOutputStream
 
-/** Android uses this component to authorize media-session access. */
+/** Android uses this component to authorize media-session access and optional event-driven OTP extraction. */
 class MediaListenerService : NotificationListenerService() {
-    override fun onListenerConnected() = ScriptHost.refreshMediaAccess()
-    override fun onListenerDisconnected() = MediaBridge.stop()
+    companion object {
+        @Volatile private var connectedInstance: java.lang.ref.WeakReference<MediaListenerService>? = null
+
+        fun scanRecent(ctx: Context) {
+            val svc = connectedInstance?.get() ?: return
+            KeyboardPrefs.ensureInit(ctx)
+            if (!KeyboardPrefs.current(ctx).oneTapOtp) return
+            runCatching { svc.scanActiveNotifications(ctx) }
+        }
+    }
+
+    override fun onListenerConnected() {
+        connectedInstance = java.lang.ref.WeakReference(this)
+        if (Build.VERSION.SDK_INT >= 31) {
+            runCatching {
+                migrateNotificationFilter(
+                    FLAG_FILTER_TYPE_CONVERSATIONS or FLAG_FILTER_TYPE_ALERTING or FLAG_FILTER_TYPE_SILENT,
+                    emptyList()
+                )
+            }
+        }
+        ScriptHost.refreshMediaAccess()
+        KeyboardPrefs.ensureInit(this)
+        if (KeyboardPrefs.current(this).oneTapOtp) {
+            runCatching { scanActiveNotifications(this) }
+        }
+    }
+
+    override fun onListenerDisconnected() {
+        connectedInstance = null
+        MediaBridge.stop()
+    }
+
+    override fun onNotificationPosted(sbn: StatusBarNotification?) {
+        val item = sbn ?: return
+        KeyboardPrefs.ensureInit(this)
+        if (!KeyboardPrefs.current(this).oneTapOtp) return
+        processNotification(item)
+    }
+
+    private fun scanActiveNotifications(ctx: Context) {
+        val active = runCatching { activeNotifications }.getOrNull() ?: return
+        val cutoff = System.currentTimeMillis() - 120_000L
+        active
+            .filter { it.postTime >= cutoff }
+            .sortedByDescending { it.postTime }
+            .firstOrNull { processNotification(it) }
+    }
+
+    private fun processNotification(item: StatusBarNotification): Boolean {
+        val n = item.notification ?: return false
+        if ((n.flags and Notification.FLAG_ONGOING_EVENT) != 0) return false
+        val extras = n.extras ?: return false
+        val orderedCandidates = ArrayList<String>(12)
+        // Newest message / line first (WhatsApp MessagingStyle appends latest messages at the end)
+        @Suppress("DEPRECATION")
+        val msgBundles = extras.getParcelableArray(Notification.EXTRA_MESSAGES)
+        msgBundles?.reversed()?.forEach { p ->
+            val b = p as? android.os.Bundle ?: return@forEach
+            b.getCharSequence("text")?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { orderedCandidates += it }
+        }
+        val textLines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+        textLines?.reversed()?.forEach { line ->
+            line?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { orderedCandidates += it }
+        }
+        if ((n.flags and Notification.FLAG_GROUP_SUMMARY) != 0 && msgBundles.isNullOrEmpty() && textLines.isNullOrEmpty()) {
+            return false
+        }
+        extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { orderedCandidates += it }
+        extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { orderedCandidates += it }
+        extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { orderedCandidates += it }
+        extras.getCharSequence(Notification.EXTRA_SUMMARY_TEXT)?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { orderedCandidates += it }
+        extras.getCharSequence(Notification.EXTRA_INFO_TEXT)?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { orderedCandidates += it }
+        extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { orderedCandidates += it }
+        extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { orderedCandidates += it }
+        n.actions?.forEach { action ->
+            action?.title?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { orderedCandidates += it }
+        }
+        val pkg = item.packageName.orEmpty()
+        val dedup = "${item.key}:${item.postTime}"
+        for (part in orderedCandidates) {
+            if (OtpDetector.checkText(part, pkg, dedupKey = dedup)) return true
+        }
+        val combined = orderedCandidates.distinct().joinToString(" ")
+        if (combined.isBlank()) return false
+        return OtpDetector.checkText(combined, pkg, dedupKey = dedup)
+    }
 }
 
 internal object MediaBridge {

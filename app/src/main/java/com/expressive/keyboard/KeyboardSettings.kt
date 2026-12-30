@@ -254,6 +254,8 @@ data class KeyboardSettings(
     val sinhalaVisual: Boolean = true,
     val showSuggestions: Boolean = true,
     val emojiSuggestions: Boolean = true,
+    val idleAiSuggestion: Boolean = false,
+    val idleAiDelaySec: Float = 5f,
     val inlineCalculator: Boolean = true,
     val showMicButton: Boolean = true,
     /** Что делает правая кнопка верхней панели: VOICE (микрофон), EMOJI, CLIPBOARD, TRANSLATE, GIF, UNDO, HIDE. */
@@ -266,6 +268,7 @@ data class KeyboardSettings(
     val suggestionsFullWidth: Boolean = false,
     val showEmojiKey: Boolean = true,
     val showGlobeKey: Boolean = true,
+    val langKeyMode: String = "KEY",              // KEY | NUM | EMOJI | OFF
     val pressAnimation: Float = 1f,               // 0 = без анимации нажатия
     val panelAnimations: Boolean = true,
     val animOpen: String = "NONE",
@@ -295,6 +298,15 @@ data class KeyboardSettings(
     // --- ввод ---
     val spaceSwipe: String = "CURSOR",            // CURSOR | LANGUAGE | OFF
     val spaceSwipeVertical: String = "OFF",
+    val spaceCursorSelect: Boolean = false,
+    val spaceCursorAllDirections: Boolean = false,
+    val holdCCopy: Boolean = false,
+    val holdVPaste: Boolean = false,
+    val holdXCut: Boolean = false,
+    val holdASelectAll: Boolean = false,
+    val holdZUndo: Boolean = false,
+    val holdYRedo: Boolean = false,
+    val customShortcuts: String = "",
     val spaceCursorSpeed: Float = 1f,
     val spaceVerticalSpeed: Float = 1f,
     /** Удержание кнопки языка: LANGUAGES | SYSTEM | EMOJI | CLIPBOARD | VOICE | SETTINGS | ONE_HANDED | OFF */
@@ -366,6 +378,7 @@ data class KeyboardSettings(
     val instantInput: Boolean = true,             // буква появляется в момент касания, а не при отпускании
     val glideTyping: Boolean = true,              // печать, не отрывая пальца
     val glideTrail: Boolean = true,
+    val glideLanguage: String = "AUTO",           // язык автодополнения и свайпа: AUTO | hinglish | id языка
     val swipeUpHint: Boolean = true,              // свайп вверх по клавише вводит символ-подсказку
     val spaceLongPress: Boolean = true,           // удержание пробела включено
     /** Удержание пробела: PICKER | AI_FIX | VOICE | EMOJI | CLIPBOARD | TOOLBAR | SETTINGS | OFF */
@@ -378,6 +391,11 @@ data class KeyboardSettings(
     val keySounds: String = "",
     val autoPair: Boolean = false,                // ( → () и курсор внутрь
     val incognito: Boolean = false,               // не учить слова и не запоминать буфер
+    val autoIncognitoPrivate: Boolean = true,     // авто-инкогнито в приватных вкладках (Chrome, браузеры)
+    val incognitoApps: String = "com.openai.chatgpt,com.anthropic.claude,ai.perplexity.app.android,org.mozilla.focus,com.duckduckgo.mobile.android,org.torproject.torbrowser",
+    val oneTapOtp: Boolean = true,
+    val userSnippets: String = "",
+    val typingStatsEnabled: Boolean = true,
     // --- оформление из плагина ---
     val skinPlugin: String = "",
     /** Настройки тем: JSON { "id темы": { "id настройки": значение } }. */
@@ -423,6 +441,7 @@ data class KeyboardSettings(
     val emojiFontVersion: Long = 0L,
     /** SYSTEM, CUSTOM (свой шрифт) или встроенный набор: twemoji, noto, blob, openmoji. */
     val emojiStyle: String = "SYSTEM",
+    val emojiHorizontal: Boolean = false,
     val emojiSizeDp: Float = 32f,
     /** Отступ между эмодзи в сетке (dp): меньше — больше эмодзи на экране. */
     val emojiSpacingDp: Float = 2f,
@@ -430,6 +449,8 @@ data class KeyboardSettings(
     val emojiReturnToKeyboard: Boolean = false,
     /** После пробела или апострофа на странице «?123» / «=\<» автоматически возвращаться к буквам. */
     val symbolsReturnToKeyboard: Boolean = false,
+    /** После вставки символа из другого меню (плагины, символы кода) автоматически возвращаться к обычной клавиатуре. */
+    val symbolMenuReturnToKeyboard: Boolean = false,
     // --- интерфейс ---
     val appLanguage: String = "SYSTEM",           // SYSTEM | ru | en
     val designStyle: String = "EXPRESSIVE",
@@ -438,6 +459,9 @@ data class KeyboardSettings(
     /** Не хранится: клавиатура в альбомной ориентации — ниже клавиши и шапка. */
     val landscape: Boolean = false
 ) {
+    val incognitoAppSet: Set<String>
+        get() = incognitoApps.split(',', '\n').map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+
     val toolbarOrderList: List<String> get() = toolbarOrder.split(',').filter { it.isNotBlank() }
     val toolbarHiddenSet: Set<String> get() = toolbarHidden.split(',').filter { it.isNotBlank() }.toSet()
     val userLayoutMap: Map<String, List<String>> by lazy { UserLayouts.parse(userLayouts) }
@@ -721,6 +745,8 @@ object KeyboardPrefs {
             sinhalaVisual = p.getBoolean("sinhala_visual", true),
             showSuggestions = p.getBoolean("show_suggestions", true),
             emojiSuggestions = p.getBoolean("emoji_suggestions", true),
+            idleAiSuggestion = p.getBoolean("idle_ai_suggestion", false),
+            idleAiDelaySec = p.getFloat("idle_ai_delay_sec", 5f).takeIf { it.isFinite() }?.coerceIn(1f, 15f) ?: 5f,
             inlineCalculator = p.getBoolean("inline_calculator", true),
             showMicButton = p.getBoolean("show_mic_button", true),
             micAction = p.getString("mic_action", "VOICE") ?: "VOICE",
@@ -728,7 +754,8 @@ object KeyboardPrefs {
             keyVariants = (p.getString(UserVariants.PREF, "") ?: "").also { UserVariants.update(it) },
             suggestionsFullWidth = p.getBoolean("suggestions_full_width", false),
             showEmojiKey = p.getBoolean("show_emoji_key", true),
-            showGlobeKey = p.getBoolean("show_globe_key", true),
+            showGlobeKey = (p.getString("lang_key_mode", null) ?: if (p.getBoolean("show_globe_key", true)) "KEY" else "OFF") == "KEY",
+            langKeyMode = p.getString("lang_key_mode", null) ?: if (p.getBoolean("show_globe_key", true)) "KEY" else "OFF",
             pressAnimation = p.getFloat("press_animation", 1f).coerceIn(0f, 2f),
             panelAnimations = p.getBoolean("panel_animations", true),
             animOpen = p.getString("anim_open", "NONE") ?: "NONE",
@@ -750,6 +777,15 @@ object KeyboardPrefs {
             customAnims = p.getString("custom_anims", "") ?: "",
             spaceSwipe = p.getString("space_swipe", "CURSOR") ?: "CURSOR",
             spaceSwipeVertical = p.getString("space_swipe_vertical", "OFF") ?: "OFF",
+            spaceCursorSelect = p.getBoolean("space_cursor_select", false),
+            spaceCursorAllDirections = p.getBoolean("space_cursor_all_directions", false),
+            holdCCopy = p.getBoolean("hold_c_copy", false),
+            holdVPaste = p.getBoolean("hold_v_paste", false),
+            holdXCut = p.getBoolean("hold_x_cut", false),
+            holdASelectAll = p.getBoolean("hold_a_select_all", false),
+            holdZUndo = p.getBoolean("hold_z_undo", false),
+            holdYRedo = p.getBoolean("hold_y_redo", false),
+            customShortcuts = p.getString("custom_shortcuts", "") ?: "",
             spaceCursorSpeed = p.getFloat("space_cursor_speed", 1f).coerceIn(0.25f, 4f),
             spaceVerticalSpeed = p.getFloat("space_vertical_speed", 1f).coerceIn(0.25f, 4f),
             globeLongPress = p.getString("globe_long_press", "LANGUAGES") ?: "LANGUAGES",
@@ -801,6 +837,7 @@ object KeyboardPrefs {
             instantInput = p.getBoolean("instant_input", true),
             glideTyping = p.getBoolean("glide_typing", true),
             glideTrail = p.getBoolean("glide_trail", true),
+            glideLanguage = (p.getString("glide_language", "AUTO") ?: "AUTO").trim().ifEmpty { "AUTO" },
             swipeUpHint = p.getBoolean("swipe_up_hint", true),
             spaceLongPress = p.getBoolean("space_long_press", true),
             spaceLongAction = if (!p.getBoolean("space_long_press", true)) "OFF" else p.getString("space_long_action", "PICKER") ?: "PICKER",
@@ -811,6 +848,11 @@ object KeyboardPrefs {
             keySounds = p.getString("key_sounds", "") ?: "",
             autoPair = p.getBoolean("auto_pair", false),
             incognito = p.getBoolean("incognito", false),
+            autoIncognitoPrivate = p.getBoolean("auto_incognito_private", true),
+            incognitoApps = p.getString("incognito_apps", "com.openai.chatgpt,com.anthropic.claude,ai.perplexity.app.android,org.mozilla.focus,com.duckduckgo.mobile.android,org.torproject.torbrowser") ?: "",
+            oneTapOtp = p.getBoolean("one_tap_otp", true),
+            userSnippets = p.getString("user_snippets", "") ?: "",
+            typingStatsEnabled = p.getBoolean("typing_stats_enabled", true),
             skinPlugin = p.getString("skin_plugin", "") ?: "",
             skinOptions = p.getString("skin_options", "") ?: "",
             languages = p.getString("languages", "ru,en")?.ifBlank { "ru,en" } ?: "ru,en",
@@ -838,10 +880,12 @@ object KeyboardPrefs {
             userLayouts = p.getString("user_layouts", "") ?: "",
             emojiFontVersion = p.getLong("emoji_font_version", 0L),
             emojiStyle = p.getString("emoji_style", null) ?: if (p.getLong("emoji_font_version", 0L) != 0L) "CUSTOM" else "SYSTEM",
+            emojiHorizontal = p.getBoolean("emoji_horizontal", false),
             emojiSizeDp = p.getFloat("emoji_size_dp", 32f).takeIf { it.isFinite() }?.coerceIn(24f, 56f) ?: 32f,
             emojiSpacingDp = p.getFloat("emoji_spacing_dp", 2f).takeIf { it.isFinite() }?.coerceIn(0f, 10f) ?: 2f,
             emojiReturnToKeyboard = p.getBoolean("emoji_return_keyboard", false),
             symbolsReturnToKeyboard = p.getBoolean("symbols_return_keyboard", false),
+            symbolMenuReturnToKeyboard = p.getBoolean("symbol_menu_return_keyboard", false),
             appLanguage = p.getString("app_language", null).let { if (it == "ru" || it == "en") it else "SYSTEM" },
             designStyle = p.getString("design_style", "EXPRESSIVE") ?: "EXPRESSIVE",
             shapeAmount = p.getString("shape_amount", ShapeAmount.FULL) ?: ShapeAmount.FULL
@@ -869,24 +913,24 @@ object KeyboardPrefs {
             "key_height_dp", "header_height_dp", "landscape_scale", "corner_radius_dp", "corner_space_dp", "corner_backspace_dp", "corner_shift_dp", "corner_enter_dp", "key_spacing_dp", "row_spacing_dp", "bottom_offset_dp", "emoji_size_dp", "emoji_spacing_dp", "clipboard_scale",
             "wave_amplitude_percent", "vibration_ms", "vibration_amplitude", "long_press_ms", "enter_hold_ms", "key_opacity", "bg_transparency", "bg_dim",
             "photo_zoom", "photo_width", "photo_height", "photo_x", "photo_y", "space_cursor_speed", "space_vertical_speed",
-            "bg_blur_dp", "window_blur_dp", "key_label_scale", "side_padding_dp", "one_handed_w", "float_width", "float_key_height_dp", "float_x", "float_y", "keyboard_width", "flick_sensitivity", "enter_width", "number_row_scale", "press_animation", "sound_volume", "anim_speed", "press_anim_speed", "panel_anim_speed"
+            "bg_blur_dp", "window_blur_dp", "key_label_scale", "side_padding_dp", "one_handed_w", "float_width", "float_key_height_dp", "float_x", "float_y", "keyboard_width", "flick_sensitivity", "enter_width", "number_row_scale", "press_animation", "sound_volume", "anim_speed", "press_anim_speed", "panel_anim_speed", "idle_ai_delay_sec"
         ).forEach { put(it, 'f') }
         listOf(
             "wave_count", "seed_color", "color_background", "color_key", "color_key_text", "color_func",
             "color_func_text", "color_accent", "color_accent_text", "font_weight", "clipboard_size"
         ).forEach { put(it, 'i') }
         listOf(
-            "show_number_row", "show_key_borders", "key_preview", "key_background", "emoji_return_keyboard", "symbols_return_keyboard", "auto_capitalize", "auto_correct_enabled",
+            "show_number_row", "show_key_borders", "key_preview", "key_background", "emoji_return_keyboard", "emoji_horizontal", "symbols_return_keyboard", "symbol_menu_return_keyboard", "auto_capitalize", "auto_correct_enabled",
             "double_space_period", "haptics_enabled", "vibrate_on_release", "strong_special_keys", "sound_enabled",
-            "show_hints", "show_header", "round_top_without_header", "number_pad", "floating_keyboard", "liquid_glass", "glass_merge", "myanmar_visual", "sinhala_visual", "show_suggestions", "emoji_suggestions", "inline_calculator", "enter_hold_send", "show_mic_button", "suggestions_full_width", "show_emoji_key", "show_globe_key", "panel_animations", "open_animation",
+            "show_hints", "show_header", "round_top_without_header", "number_pad", "floating_keyboard", "liquid_glass", "glass_merge", "myanmar_visual", "sinhala_visual", "show_suggestions", "emoji_suggestions", "idle_ai_suggestion", "inline_calculator", "enter_hold_send", "show_mic_button", "suggestions_full_width", "show_emoji_key", "show_globe_key", "panel_animations", "open_animation",
             "backspace_swipe", "fast_backspace_repeat", "swipe_down_hide", "clipboard_history", "clipboard_space_after_paste", "clipboard_pinned_top", "clipboard_hide_on_type", "clipboard_quick_paste", "classic_settings_ui", "show_keyboard_preview", "instant_input", "glide_typing", "glide_trail", "swipe_up_hint",
-            "space_long_press", "auto_pair", "incognito", "dict_auto_download", "punctuation_keys", "smart_punctuation", "static_photo_blur", "dynamic_shadows",
+            "space_long_press", "space_cursor_select", "space_cursor_all_directions", "hold_c_copy", "hold_v_paste", "hold_x_cut", "hold_a_select_all", "hold_z_undo", "hold_y_redo", "auto_pair", "incognito", "auto_incognito_private", "one_tap_otp", "typing_stats_enabled", "dict_auto_download", "punctuation_keys", "smart_punctuation", "static_photo_blur", "dynamic_shadows",
             "system_spellcheck", "edit_bar", "auto_space_punct", "eco_mode", "eco_press", "eco_panels", "eco_blur", "eco_trail", "eco_preview", "eco_haptics", "eco_sound", "eco_suggestions", "dash_merge", "clip_screenshots", "clip_screenshots_banner_dismissed", "correct_everywhere", "dynamic_zones", "ai_voice_cleanup", "whisper_voice", "kumo_visible", "tools_button", "pinned_tools", "landscape_split", "font_style_user", "apply_font_to_app", "corner_radius_user"
         ).forEach { put(it, 'b') }
         listOf(
             "theme_mode", "accent_shape_preset", "haptic_mode", "font_style", "color_source", "one_handed", "space_swipe", "space_swipe_vertical", "clipboard_offer_position", "clipboard_compact_offer", "photo_fit",
-            "eco_when", "globe_long_press", "tools_long_press", "window_blur", "hold_mode", "ai_provider", "voice_language", "kumo_style", "pro_ai_model", "cloud_worker_url", "space_long_action", "languages", "auto_correct_strength", "translate_target", "gemini_model", "anthropic_model", "openai_model", "groq_model", "openrouter_model", "toolbar_order", "toolbar_hidden", "user_layouts",
-            "space_left_key", "space_right_key", "mic_action", "popup_style", "key_variants", "sound_style", "key_sounds", "emoji_style", "clipboard_keep", "app_language", "design_style", "shape_amount", "skin_plugin", "skin_options", "anim_press", "anim_popup", "anim_panel", "anim_open", "custom_anims", "lang_layouts"
+            "eco_when", "globe_long_press", "tools_long_press", "window_blur", "hold_mode", "ai_provider", "voice_language", "glide_language", "kumo_style", "pro_ai_model", "cloud_worker_url", "space_long_action", "languages", "auto_correct_strength", "translate_target", "gemini_model", "anthropic_model", "openai_model", "groq_model", "openrouter_model", "toolbar_order", "toolbar_hidden", "user_layouts",
+            "space_left_key", "space_right_key", "mic_action", "popup_style", "key_variants", "sound_style", "key_sounds", "emoji_style", "lang_key_mode", "clipboard_keep", "app_language", "design_style", "shape_amount", "skin_plugin", "skin_options", "anim_press", "anim_popup", "anim_panel", "anim_open", "custom_anims", "lang_layouts", "custom_shortcuts", "incognito_apps", "user_snippets"
         ).forEach { put(it, 's') }
     }
 
@@ -1063,5 +1107,349 @@ object KeyboardPrefs {
         File(context.filesDir, BG_IMAGE_FILENAME).delete()
         File(context.filesDir, BG_VIDEO_FILENAME).delete()
         edit(context) { clear() }
+    }
+}
+
+data class CustomShortcut(val key: String, val value: String, val holdKey: String = "")
+
+object CustomShortcuts {
+    @Volatile private var cachedRaw: String? = null
+    @Volatile private var cachedList: List<CustomShortcut> = emptyList()
+    @Volatile private var cachedMap: Map<String, String> = emptyMap()
+    @Volatile private var cachedHoldMap: Map<String, List<CustomShortcut>> = emptyMap()
+
+    private fun ensure(raw: String) {
+        if (raw == cachedRaw) return
+        val list = parse(raw)
+        val map = buildMap {
+            for (item in list) {
+                val k = item.key.trim().lowercase()
+                if (k.isNotEmpty() && item.value.isNotEmpty()) put(k, item.value)
+            }
+        }
+        val holdMap = LinkedHashMap<String, MutableList<CustomShortcut>>()
+        for (item in list) {
+            val h = item.holdKey.trim().lowercase()
+            if (h.isNotEmpty() && item.value.isNotEmpty()) {
+                holdMap.getOrPut(h) { mutableListOf() }.add(item)
+            }
+        }
+        cachedList = list
+        cachedMap = map
+        cachedHoldMap = holdMap
+        cachedRaw = raw
+    }
+
+    fun parse(raw: String): List<CustomShortcut> {
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            val arr = org.json.JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val k = o.optString("k", "").trim()
+                    val v = o.optString("v", "")
+                    val h = o.optString("h", "").trim()
+                    if ((k.isNotEmpty() || h.isNotEmpty()) && v.isNotEmpty()) {
+                        add(CustomShortcut(k, v, h))
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun serialize(items: List<CustomShortcut>): String {
+        val arr = org.json.JSONArray()
+        items.forEach { item ->
+            val k = item.key.trim()
+            val h = item.holdKey.trim()
+            if ((k.isNotEmpty() || h.isNotEmpty()) && item.value.isNotEmpty()) {
+                val obj = org.json.JSONObject().put("k", k).put("v", item.value)
+                if (h.isNotEmpty()) obj.put("h", h)
+                arr.put(obj)
+            }
+        }
+        return arr.toString()
+    }
+
+    fun lookup(raw: String, wordLower: String): String? {
+        if (raw.isBlank() || wordLower.isBlank()) return null
+        ensure(raw)
+        return cachedMap[wordLower]
+    }
+
+    fun forHoldKey(raw: String, keyLower: String): List<CustomShortcut> {
+        if (raw.isBlank() || keyLower.isBlank()) return emptyList()
+        ensure(raw)
+        return cachedHoldMap[keyLower].orEmpty()
+    }
+
+    fun save(context: Context, items: List<CustomShortcut>) {
+        KeyboardPrefs.edit(context) { putString("custom_shortcuts", serialize(items)) }
+    }
+}
+
+data class UserSnippet(val title: String, val content: String)
+
+object UserSnippets {
+    fun parse(raw: String): List<UserSnippet> {
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            val arr = org.json.JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val t = o.optString("t", "").trim()
+                    val c = o.optString("c", "")
+                    if (c.isNotEmpty()) add(UserSnippet(t.ifEmpty { c.replace('\n', ' ').take(24) }, c))
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun serialize(items: List<UserSnippet>): String {
+        val arr = org.json.JSONArray()
+        items.forEach { item ->
+            if (item.content.isNotEmpty()) {
+                arr.put(org.json.JSONObject().put("t", item.title.trim()).put("c", item.content))
+            }
+        }
+        return arr.toString()
+    }
+
+    fun save(context: Context, items: List<UserSnippet>) {
+        KeyboardPrefs.edit(context) { putString("user_snippets", serialize(items)) }
+    }
+}
+
+data class OtpOffer(val code: String, val source: String, val expiresAtMs: Long)
+
+/**
+ * In-memory only OTP extractor for notifications (Messages, WhatsApp, Email) and clipboard.
+ * Never persists OTP text or codes to disk.
+ */
+object OtpDetector {
+    private const val TTL_MS = 120_000L
+    private val contextKeywords = Regex(
+        "(?i)(?:^|[^\\p{L}\\p{N}])(otp|codes?|passcodes?|pins?|[mt]pin|epin|verif\\p{L}*|confirm\\p{L}*|security|log ?in|sign[- ]?in|signin|2fa|mfa|totp|auth\\p{L}*|one[- ]?time|onetime|secret|single[- ]?use|valid for|don'?t share|do not share|never share|код\\p{L}*|парол\\p{L}*|подтвержд\\p{L}*|вход\\p{L}*|пин\\p{L}*)(?=[^\\p{L}\\p{N}]|$)"
+    )
+    private val otpNumberRegex = Regex("(?<![+\\d/]|\\d[:.,])(\\d{3}[-\\s]?\\d{3}|\\d{4,8})(?![\\d/]|[:.,]\\d)")
+    private val bareOtpRegex = Regex("^(?:[A-Za-z]-)?(\\d{3}[-\\s]?\\d{3}|\\d{4,8})$")
+    @Volatile private var dismissedKey: String? = null
+    @Volatile private var dismissedAtMs: Long = 0L
+
+    var current by androidx.compose.runtime.mutableStateOf<OtpOffer?>(null)
+        private set
+
+    private fun updateOffer(offer: OtpOffer?) {
+        val mainLooper = runCatching { android.os.Looper.getMainLooper() }.getOrNull()
+        if (mainLooper == null || runCatching { android.os.Looper.myLooper() }.getOrNull() == mainLooper) {
+            current = offer
+        } else {
+            android.os.Handler(mainLooper).post { current = offer }
+        }
+    }
+
+    fun active(): OtpOffer? {
+        val o = current ?: return null
+        if (System.currentTimeMillis() > o.expiresAtMs) {
+            updateOffer(null)
+            return null
+        }
+        return o
+    }
+
+    fun clear(remember: Boolean = true) {
+        val cur = current
+        if (remember && cur != null) {
+            dismissedKey = cur.code
+            dismissedAtMs = System.currentTimeMillis()
+        }
+        updateOffer(null)
+    }
+
+    fun extract(text: String, allowBareCode: Boolean = false): String? {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty() || trimmed.length > 8000) return null
+        if (allowBareCode) {
+            bareOtpRegex.matchEntire(trimmed)?.let { m ->
+                val raw = m.groupValues[1].replace("-", "").replace(" ", "")
+                if (raw.length in 4..8 && raw.all(Char::isDigit)) return raw
+            }
+        }
+        val kwMatch = contextKeywords.find(trimmed) ?: return null
+        val matches = otpNumberRegex.findAll(trimmed).toList()
+        if (matches.isEmpty()) return null
+        val best = matches.minByOrNull { m ->
+            val dist = kotlin.math.abs(m.range.first - kwMatch.range.first)
+            // Slightly prefer matches that appear right after the keyword
+            if (m.range.first >= kwMatch.range.first) dist else dist + 12
+        }
+        val raw = best?.groupValues?.getOrNull(1).orEmpty().replace("-", "").replace(" ", "")
+        return raw.takeIf { it.length in 4..8 && it.all(Char::isDigit) }
+    }
+
+    fun checkText(text: String, source: String, allowBareCode: Boolean = false, dedupKey: String? = null): Boolean {
+        val code = extract(text, allowBareCode = allowBareCode) ?: return false
+        val now = System.currentTimeMillis()
+        val key = dedupKey ?: code
+        if ((dismissedKey == code || dismissedKey == key) && now - dismissedAtMs < TTL_MS) return false
+        dismissedKey = null
+        updateOffer(OtpOffer(code, source, now + TTL_MS))
+        return true
+    }
+}
+
+data class DailyTypingStat(val date: String, val words: Long, val chars: Long, val activeMs: Long, val peakWpm: Int) {
+    val avgWpm: Int
+        get() = if (activeMs >= 2000L && chars >= 5L) {
+            ((chars / 5.0) / (activeMs / 60_000.0)).toInt().coerceIn(0, 240)
+        } else 0
+}
+
+data class TypingStatsSummary(
+    val totalWords: Long,
+    val totalChars: Long,
+    val totalActiveMs: Long,
+    val avgWpm: Int,
+    val peakWpm: Int,
+    val peakDay: String,
+    val lastWpm: Int,
+    val todayWords: Long,
+    val recentDays: List<DailyTypingStat>
+)
+
+/**
+ * Privacy-safe, zero-battery typing statistics tracker.
+ * Accumulates purely numeric counters in RAM during typing and flushes once when keyboard closes.
+ * Never records what was typed.
+ */
+object TypingSummaryStore {
+    private const val PREFS = "typing_stats"
+    private const val MAX_DAYS = 30
+    private val dayFmt = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+
+    private var sessionChars = 0L
+    private var sessionWords = 0L
+    private var sessionActiveMs = 0L
+    private var sessionPeakWpm = 0
+    private var lastKeyMs = 0L
+    private var burstChars = 0L
+    private var burstMs = 0L
+
+    fun onTextTyped(chars: Int, wordCompleted: Boolean) {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (lastKeyMs > 0L) {
+            val delta = now - lastKeyMs
+            if (delta in 1L..3000L) {
+                sessionActiveMs += delta
+                burstMs += delta
+            } else if (delta > 3000L) {
+                burstChars = 0L
+                burstMs = 0L
+            }
+        }
+        lastKeyMs = now
+        if (chars > 0) {
+            sessionChars += chars
+            burstChars += chars
+        }
+        if (wordCompleted) sessionWords++
+        if (burstChars >= 15L && burstMs >= 2000L) {
+            val wpm = ((burstChars / 5.0) / (burstMs / 60_000.0)).toInt().coerceIn(5, 220)
+            if (wpm > sessionPeakWpm) sessionPeakWpm = wpm
+            if (burstMs >= 8000L) {
+                burstChars = 0L
+                burstMs = 0L
+            }
+        }
+    }
+
+    fun flush(context: Context) {
+        val sc = sessionChars
+        val sw = sessionWords
+        val sm = sessionActiveMs
+        val spPeak = sessionPeakWpm
+        sessionChars = 0L
+        sessionWords = 0L
+        sessionActiveMs = 0L
+        sessionPeakWpm = 0
+        lastKeyMs = 0L
+        burstChars = 0L
+        burstMs = 0L
+        if (sc == 0L && sw == 0L) return
+
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val totalWords = prefs.getLong("total_words", 0L) + sw
+        val totalChars = prefs.getLong("total_chars", 0L) + sc
+        val totalActiveMs = prefs.getLong("total_active_ms", 0L) + sm
+        val sessionAvg = if (sm >= 2000L && sc >= 10L) {
+            ((sc / 5.0) / (sm / 60_000.0)).toInt().coerceIn(1, 220)
+        } else prefs.getInt("last_wpm", 0)
+        val sessionBest = maxOf(spPeak, sessionAvg)
+        val today = synchronized(dayFmt) { dayFmt.format(java.util.Date()) }
+        var peakWpm = prefs.getInt("peak_wpm", 0)
+        var peakDay = prefs.getString("peak_day", "") ?: ""
+        if (sessionBest > peakWpm) {
+            peakWpm = sessionBest
+            peakDay = today
+        }
+
+        val dailyObj = runCatching { org.json.JSONObject(prefs.getString("daily_json", "{}") ?: "{}") }
+            .getOrDefault(org.json.JSONObject())
+        val cur = dailyObj.optJSONObject(today) ?: org.json.JSONObject()
+        val dw = cur.optLong("w", 0L) + sw
+        val dc = cur.optLong("c", 0L) + sc
+        val dm = cur.optLong("ms", 0L) + sm
+        val dp = maxOf(cur.optInt("p", 0), sessionBest)
+        dailyObj.put(today, org.json.JSONObject().put("w", dw).put("c", dc).put("ms", dm).put("p", dp))
+
+        val keys = dailyObj.keys().asSequence().toList().sortedDescending()
+        if (keys.size > MAX_DAYS) {
+            keys.drop(MAX_DAYS).forEach { dailyObj.remove(it) }
+        }
+
+        prefs.edit()
+            .putLong("total_words", totalWords)
+            .putLong("total_chars", totalChars)
+            .putLong("total_active_ms", totalActiveMs)
+            .putInt("peak_wpm", peakWpm)
+            .putString("peak_day", peakDay)
+            .putInt("last_wpm", sessionAvg)
+            .putString("daily_json", dailyObj.toString())
+            .apply()
+    }
+
+    fun read(context: Context): TypingStatsSummary {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val totalWords = prefs.getLong("total_words", 0L)
+        val totalChars = prefs.getLong("total_chars", 0L)
+        val totalActiveMs = prefs.getLong("total_active_ms", 0L)
+        val avgWpm = if (totalActiveMs >= 2000L && totalChars >= 5L) {
+            ((totalChars / 5.0) / (totalActiveMs / 60_000.0)).toInt().coerceIn(0, 240)
+        } else 0
+        val peakWpm = prefs.getInt("peak_wpm", 0)
+        val peakDay = prefs.getString("peak_day", "") ?: ""
+        val lastWpm = prefs.getInt("last_wpm", 0)
+        val dailyObj = runCatching { org.json.JSONObject(prefs.getString("daily_json", "{}") ?: "{}") }
+            .getOrDefault(org.json.JSONObject())
+        val today = synchronized(dayFmt) { dayFmt.format(java.util.Date()) }
+        val days = dailyObj.keys().asSequence().toList().sortedDescending().mapNotNull { d ->
+            val o = dailyObj.optJSONObject(d) ?: return@mapNotNull null
+            DailyTypingStat(d, o.optLong("w", 0L), o.optLong("c", 0L), o.optLong("ms", 0L), o.optInt("p", 0))
+        }
+        val todayWords = days.firstOrNull { it.date == today }?.words ?: 0L
+        return TypingStatsSummary(totalWords, totalChars, totalActiveMs, avgWpm, peakWpm, peakDay, lastWpm, todayWords, days.take(7))
+    }
+
+    fun reset(context: Context) {
+        sessionChars = 0L
+        sessionWords = 0L
+        sessionActiveMs = 0L
+        sessionPeakWpm = 0
+        lastKeyMs = 0L
+        burstChars = 0L
+        burstMs = 0L
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().apply()
     }
 }

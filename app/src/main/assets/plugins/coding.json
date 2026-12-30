@@ -1,0 +1,56 @@
+{
+  "id": "builtin.coding",
+  "name": "Coding",
+  "version": "1.0",
+  "author": "Expressive Keyboard",
+  "description": "Coding operators, brackets, arrows, cursor keys, and developer transforms",
+  "icon": "</>",
+  "actions": [
+    { "title": "Tab", "icon": "⇥", "type": "key", "key": "tab" },
+    { "title": "←", "icon": "←", "type": "key", "key": "left" },
+    { "title": "↑", "icon": "↑", "type": "key", "key": "up" },
+    { "title": "↓", "icon": "↓", "type": "key", "key": "down" },
+    { "title": "→", "icon": "→", "type": "key", "key": "right" },
+    { "title": "Home", "icon": "⇤", "type": "key", "key": "home" },
+    { "title": "End", "icon": "⇥", "type": "key", "key": "end" },
+    { "title": "{ Wrap }", "icon": "{}", "type": "transform", "transform": "wrap", "prefix": "{", "suffix": "}" },
+    { "title": "( Wrap )", "icon": "()", "type": "transform", "transform": "wrap", "prefix": "(", "suffix": ")" },
+    { "title": "[ Wrap ]", "icon": "[]", "type": "transform", "transform": "wrap", "prefix": "[", "suffix": "]" },
+    { "title": "< Wrap >", "icon": "<>", "type": "transform", "transform": "wrap", "prefix": "<", "suffix": ">" },
+    { "title": "\"Wrap\"", "icon": "\"\"", "type": "transform", "transform": "wrap", "prefix": "\"", "suffix": "\"" },
+    { "title": "`Code`", "icon": "``", "type": "transform", "transform": "wrap", "prefix": "`", "suffix": "`" },
+    { "title": "camelCase", "icon": "🐫", "type": "transform", "transform": "camel" },
+    { "title": "snake_case", "icon": "🐍", "type": "transform", "transform": "snake" },
+    { "title": "kebab-case", "icon": "🍢", "type": "transform", "transform": "kebab" },
+    { "title": "Undo", "icon": "↶", "type": "key", "key": "undo" },
+    { "title": "Redo", "icon": "↷", "type": "key", "key": "redo" }
+  ],
+  "symbols": [
+    {
+      "title": "Coding",
+      "icon": "</>",
+      "items": [
+        "{", "}", "(", ")", "[", "]", "<", ">",
+        "/", "\\", "|", "&", "^", "~", "%", "$",
+        "@", "#", "_", "=", "+", "-", "*", "!",
+        "?", ":", ";", ".", ",", "'", "\"", "`",
+        "=>", "->", "<-", "<->", "<=>", "===", "!==", "==",
+        "!=", "<=", ">=", "&&", "||", "??", "?.", "::",
+        "...", "+=", "-=", "*=", "/=", "++", "--", "<<",
+        ">>", "</>", "//", "/*", "*/", "$()", "${}",
+        "←", "↑", "→", "↓", "↔", "↕", "⇐", "⇒", "⇔", "↩", "↪"
+      ]
+    },
+    {
+      "title": "Coding Arrows",
+      "icon": "→",
+      "items": [
+        "←", "↑", "→", "↓", "↔", "↕", "↖", "↗",
+        "↘", "↙", "⇐", "⇑", "⇒", "⇓", "⇔", "⇕",
+        "->", "<-", "=>", "<->", "<=>", "↩", "↪", "➔",
+        "➜", "➤", "↦", "↤", "⇄", "⇅", "↺", "↻",
+        "⟶", "⟵", "⟷", "⟹", "⟸", "⟺"
+      ]
+    }
+  ]
+}
