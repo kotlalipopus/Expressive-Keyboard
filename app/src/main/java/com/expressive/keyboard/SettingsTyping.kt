@@ -139,7 +139,7 @@ import kotlin.math.sqrt
 // ============================================================================
 
 @Composable
-internal fun TypingPage(settings: KeyboardSettings, part: SettingsPage) {
+internal fun TypingPage(settings: KeyboardSettings, part: SettingsPage, onNavigate: ((SettingsPage) -> Unit)? = null) {
     val context = LocalContext.current
     var giphyDialog by remember { mutableStateOf(false) }
     var klipyDialog by remember { mutableStateOf(false) }
@@ -165,6 +165,29 @@ internal fun TypingPage(settings: KeyboardSettings, part: SettingsPage) {
             ToggleItem(Icons.Rounded.Timeline, "След за пальцем", null, settings.glideTrail) {
                 KeyboardPrefs.edit(context) { putBoolean("glide_trail", it) }
             }
+        }
+        val glideOptions = remember(settings.languages) {
+            buildList {
+                add("AUTO" to tr("Как на текущей раскладке"))
+                add("hinglish" to "Hinglish (Hindi + English)")
+                val seen = hashSetOf("AUTO", "hinglish")
+                for (l in Languages.enabled(settings)) {
+                    val latin = ('a'..'z').count { it in l.keyPositions.keys } >= 20
+                    if (latin && seen.add(l.id)) add(l.id to l.displayTitle())
+                }
+                if (seen.add("en")) add("en" to Languages.EN.displayTitle())
+            }
+        }
+        val currentGlideTitle = glideOptions.firstOrNull { it.first == settings.glideLanguage }?.second
+            ?: Languages.original(settings.glideLanguage)?.displayTitle()
+            ?: tr("Как на текущей раскладке")
+        ChoiceItem(
+            Icons.Rounded.Translate, "Язык автодополнения и свайпа",
+            currentGlideTitle,
+            glideOptions, settings.glideLanguage
+        ) { chosen ->
+            KeyboardPrefs.edit(context) { putString("glide_language", chosen) }
+            Languages.original(chosen)?.let { WordPredictorEngine.prepare(context, it) }
         }
     }
     if (part == SettingsPage.GESTURES) SettingsSection("Жесты на клавишах") {
@@ -201,15 +224,33 @@ internal fun TypingPage(settings: KeyboardSettings, part: SettingsPage) {
             },
             listOf("CURSOR" to "Курсор", "LANGUAGE" to "Язык", "BOTH" to "Оба", "OFF" to "Выкл"), settings.spaceSwipe
         ) { v -> KeyboardPrefs.edit(context) { putString("space_swipe", v) } }
-        ChoiceItem(
-            Icons.Rounded.Swipe, "Свайп вверх / вниз по пробелу",
-            when (settings.spaceSwipeVertical) {
-                "CURSOR" -> "Курсор перемещается между строками"
-                "LANGUAGE" -> "Свайп меняет язык"
-                else -> "Жест выключен"
-            },
-            listOf("OFF" to "Выкл", "CURSOR" to "Курсор", "LANGUAGE" to "Язык"), settings.spaceSwipeVertical
-        ) { v -> KeyboardPrefs.edit(context) { putString("space_swipe_vertical", v) } }
+        if (settings.spaceSwipe == "CURSOR") {
+            ToggleItem(
+                Icons.Rounded.SelectAll, "Выделение текста вторым пальцем с пробела",
+                "Удержание пробела размывает и отключает остальные клавиши — коснитесь или проведите другим пальцем для выделения",
+                settings.spaceCursorSelect
+            ) {
+                KeyboardPrefs.edit(context) { putBoolean("space_cursor_select", it) }
+            }
+            ToggleItem(
+                Icons.Rounded.OpenWith, "Перемещение курсора во всех направлениях",
+                "Свайп по пробелу двигает курсор вверх, вниз, влево и вправо одновременно",
+                settings.spaceCursorAllDirections
+            ) {
+                KeyboardPrefs.edit(context) { putBoolean("space_cursor_all_directions", it) }
+            }
+        }
+        if (!(settings.spaceSwipe == "CURSOR" && settings.spaceCursorAllDirections)) {
+            ChoiceItem(
+                Icons.Rounded.Swipe, "Свайп вверх / вниз по пробелу",
+                when (settings.spaceSwipeVertical) {
+                    "CURSOR" -> "Курсор перемещается между строками"
+                    "LANGUAGE" -> "Свайп меняет язык"
+                    else -> "Жест выключен"
+                },
+                listOf("OFF" to "Выкл", "CURSOR" to "Курсор", "LANGUAGE" to "Язык"), settings.spaceSwipeVertical
+            ) { v -> KeyboardPrefs.edit(context) { putString("space_swipe_vertical", v) } }
+        }
         SliderItem(
             icon = Icons.Rounded.Swipe, title = "Скорость курсора по горизонтали",
             value = settings.spaceCursorSpeed, range = 0.25f..4f,
@@ -260,6 +301,9 @@ internal fun TypingPage(settings: KeyboardSettings, part: SettingsPage) {
         ToggleItem(Icons.Rounded.SwipeDown, "Свайп вниз закрывает", "Проведите вниз по строке подсказок — клавиатура скроется", settings.swipeDownHide) {
             KeyboardPrefs.edit(context) { putBoolean("swipe_down_hide", it) }
         }
+    }
+    if (part == SettingsPage.GESTURES) {
+        ShortcutKeysSections(settings)
     }
     if (part == SettingsPage.TYPING) SettingsSection("Исправление текста ИИ") {
         InfoCard(
@@ -426,6 +470,54 @@ internal fun TypingPage(settings: KeyboardSettings, part: SettingsPage) {
             KeyboardPrefs.edit(context) { putBoolean("emoji_suggestions", it) }
         }
         ToggleItem(
+            Icons.Rounded.AutoFixHigh, "Кнопка ИИ при паузе",
+            "Если не печатать заданное время, справа в подсказках плавно появится кнопка ИИ-исправления",
+            settings.idleAiSuggestion
+        ) {
+            KeyboardPrefs.edit(context) { putBoolean("idle_ai_suggestion", it) }
+        }
+        AnimatedVisibility(settings.idleAiSuggestion) {
+            SliderItem(
+                icon = Icons.Rounded.Timer,
+                title = "Задержка кнопки ИИ при паузе",
+                value = settings.idleAiDelaySec,
+                range = 1f..15f,
+                steps = 13,
+                format = { "${it.roundToInt()} " + tr("сек") },
+                onCommit = { v -> KeyboardPrefs.edit(context) { putFloat("idle_ai_delay_sec", v.roundToInt().toFloat()) } }
+            )
+        }
+        var notifGranted by remember(settings.oneTapOtp) { mutableStateOf(MediaBridge.hasAccess(context)) }
+        val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+        DisposableEffect(lifecycleOwner, settings.oneTapOtp) {
+            val obs = androidx.lifecycle.LifecycleEventObserver { _, ev ->
+                if (ev == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                    notifGranted = MediaBridge.hasAccess(context)
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(obs)
+            onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+        }
+        ToggleItem(
+            Icons.Rounded.Password, "Вставка OTP-кодов в 1 касание",
+            "Находит одноразовые коды из сообщений, WhatsApp, почты и буфера обмена (только в памяти, не сохраняется)",
+            settings.oneTapOtp
+        ) { KeyboardPrefs.edit(context) { putBoolean("one_tap_otp", it) } }
+        if (settings.oneTapOtp && !notifGranted) {
+            ActionItem(
+                Icons.Rounded.NotificationsActive,
+                "Разрешить доступ к уведомлениям для OTP",
+                "Чтобы коды из SMS, WhatsApp и почты появлялись автоматически. Если переключатель серый: О приложении → ⋮ → Разрешить ограниченные настройки",
+                onClick = {
+                    runCatching {
+                        context.startActivity(
+                            Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }
+                }
+            )
+        }
+        ToggleItem(
             Icons.Rounded.TouchApp, "Динамические зоны клавиш",
             "Как на iPhone: касание у края клавиши засчитывается за букву, которая лучше подходит к слову. Середина клавиши — всегда она сама",
             settings.dynamicZones
@@ -479,9 +571,36 @@ internal fun TypingPage(settings: KeyboardSettings, part: SettingsPage) {
         }
     }
     if (part == SettingsPage.TYPING) SettingsSection("Приватность") {
+        var incognitoAppsDialog by remember { mutableStateOf(false) }
         ToggleItem(Icons.Rounded.VisibilityOff, "Инкогнито", "Не учить новые слова и не запоминать буфер. Кнопка есть и на панели инструментов", settings.incognito) {
             KeyboardPrefs.edit(context) { putBoolean("incognito", it) }
         }
+        ToggleItem(
+            Icons.Rounded.PrivacyTip, "Авто-инкогнито в приватных вкладках",
+            "Автоматически включает инкогнито в приватном режиме Chrome, Firefox и других браузеров",
+            settings.autoIncognitoPrivate
+        ) { KeyboardPrefs.edit(context) { putBoolean("auto_incognito_private", it) } }
+        val appCount = settings.incognitoAppSet.size
+        ActionItem(
+            Icons.Rounded.Apps, "Приложения с авто-инкогнито",
+            if (appCount == 0) "Не выбраны" else tr("Выбрано: {0} (ChatGPT, приватные браузеры и др.)", appCount),
+            onClick = { incognitoAppsDialog = true }
+        )
+        if (incognitoAppsDialog) {
+            IncognitoAppsDialog(settings) { incognitoAppsDialog = false }
+        }
+    }
+    if (part == SettingsPage.TYPING && onNavigate != null) SettingsSection("Инструменты и статистика") {
+        ActionItem(
+            Icons.Rounded.Bookmarks, "Сниппеты",
+            "Сохранённые фразы и шаблоны, доступные с панели инструментов",
+            onClick = { onNavigate(SettingsPage.SNIPPETS) }
+        )
+        ActionItem(
+            Icons.Rounded.Speed, "Сводка набора",
+            "Средняя и пиковая скорость, лучший день и число слов (без сохранения текста)",
+            onClick = { onNavigate(SettingsPage.TEXT_SUMMARY) }
+        )
     }
     if (part == SettingsPage.CLIPBOARD) SettingsSection("Буфер обмена") {
         ToggleItem(
@@ -973,6 +1092,520 @@ private fun PerKeySoundsSettingsSection(settings: KeyboardSettings) {
                 TextButton(onClick = { showAddDialog = false }) { Text(tr("Отмена")) }
             }
         )
+    }
+}
+
+@Composable
+private fun ShortcutKeysSections(settings: KeyboardSettings) {
+    val context = LocalContext.current
+    val cs = MaterialTheme.colorScheme
+    val items = remember(settings.customShortcuts) { CustomShortcuts.parse(settings.customShortcuts) }
+    var editingIndex by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<Int?>(null) }
+    var confirmClear by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+
+    SettingsSection("Быстрые действия при удержании") {
+        ToggleItem(
+            Icons.Rounded.ContentCopy, "Удерживать C для копирования",
+            "Показывает «Копировать» первым в меню при удержании C", settings.holdCCopy
+        ) { KeyboardPrefs.edit(context) { putBoolean("hold_c_copy", it) } }
+        ToggleItem(
+            Icons.Rounded.ContentPaste, "Удерживать V для вставки",
+            "Показывает «Вставить» первым в меню при удержании V", settings.holdVPaste
+        ) { KeyboardPrefs.edit(context) { putBoolean("hold_v_paste", it) } }
+        ToggleItem(
+            Icons.Rounded.ContentCut, "Удерживать X для вырезания",
+            "Показывает «Вырезать» первым в меню при удержании X", settings.holdXCut
+        ) { KeyboardPrefs.edit(context) { putBoolean("hold_x_cut", it) } }
+        ToggleItem(
+            Icons.Rounded.SelectAll, "Удерживать A для выделения всего",
+            "Показывает «Выделить всё» первым в меню при удержании A", settings.holdASelectAll
+        ) { KeyboardPrefs.edit(context) { putBoolean("hold_a_select_all", it) } }
+        ToggleItem(
+            Icons.AutoMirrored.Rounded.Undo, "Удерживать Z для отмены",
+            "Показывает «Отменить» первым в меню при удержании Z", settings.holdZUndo
+        ) { KeyboardPrefs.edit(context) { putBoolean("hold_z_undo", it) } }
+        ToggleItem(
+            Icons.AutoMirrored.Rounded.Redo, "Удерживать Y для повтора",
+            "Показывает «Повтор» первым в меню при удержании Y", settings.holdYRedo
+        ) { KeyboardPrefs.edit(context) { putBoolean("hold_y_redo", it) } }
+    }
+
+    SettingsSection("Свои клавиши") {
+        GroupItem {
+            Row(
+                Modifier.fillMaxWidth().padding(16.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(tr("Свои клавиши"), style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        tr("Наберите ключ для подсказки и/или привяжите к клавише для ряда символов при удержании"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant
+                    )
+                }
+                FilledTonalButton(onClick = { editingIndex = -1 }) {
+                    Icon(Icons.Rounded.Add, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(tr("Добавить"))
+                }
+            }
+        }
+        if (items.isEmpty()) {
+            GroupItem {
+                Text(
+                    tr("Пока нет своих клавиш — нажмите «Добавить», чтобы создать первую"),
+                    Modifier.padding(16.dp),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = cs.onSurfaceVariant
+                )
+            }
+        }
+        items.forEachIndexed { index, entry ->
+            GroupItem(onClick = { editingIndex = index }) {
+                Row(
+                    Modifier.fillMaxWidth().padding(14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (entry.key.isNotEmpty()) {
+                            Surface(shape = RoundedCornerShape(14.dp), color = cs.primaryContainer) {
+                                Text(
+                                    entry.key,
+                                    Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = cs.onPrimaryContainer,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        if (entry.holdKey.isNotEmpty()) {
+                            Surface(shape = RoundedCornerShape(10.dp), color = cs.secondaryContainer) {
+                                Text(
+                                    tr("Удерж.: {0}", entry.holdKey),
+                                    Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = cs.onSecondaryContainer,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        entry.value,
+                        Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = cs.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Icon(Icons.Rounded.Edit, tr("Изменить"), tint = cs.onSurfaceVariant)
+                }
+            }
+        }
+        if (items.isNotEmpty()) {
+            ActionItem(Icons.Rounded.DeleteSweep, "Удалить все свои клавиши", null, onClick = { confirmClear = true })
+        }
+    }
+
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            title = { Text(tr("Удалить все свои клавиши")) },
+            text = { Text(tr("Все сохранённые пары ключ–значение будут удалены")) },
+            confirmButton = {
+                TextButton(onClick = {
+                    CustomShortcuts.save(context, emptyList())
+                    confirmClear = false
+                }) { Text(tr("Удалить"), color = cs.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text(tr("Отмена")) } }
+        )
+    }
+
+    editingIndex?.let { idx ->
+        val existing = items.getOrNull(idx)
+        var keyText by androidx.compose.runtime.saveable.rememberSaveable(idx) { mutableStateOf(existing?.key.orEmpty()) }
+        var holdKeyText by androidx.compose.runtime.saveable.rememberSaveable(idx) { mutableStateOf(existing?.holdKey.orEmpty()) }
+        var valueText by androidx.compose.runtime.saveable.rememberSaveable(idx) { mutableStateOf(existing?.value.orEmpty()) }
+        val cleanKey = keyText.trim()
+        val cleanHoldKey = holdKeyText.trim()
+        AlertDialog(
+            onDismissRequest = { editingIndex = null },
+            shape = RoundedCornerShape(28.dp),
+            containerColor = cs.surfaceContainerHigh,
+            title = { Text(tr(if (existing == null) "Добавить свою клавишу" else "Изменить свою клавишу"), fontWeight = FontWeight.Bold) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedTextField(
+                        value = keyText,
+                        onValueChange = { keyText = it.take(40) },
+                        label = { Text(tr("Ключ (для подсказок)")) },
+                        placeholder = { Text("email") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = holdKeyText,
+                        onValueChange = { holdKeyText = it.take(4) },
+                        label = { Text(tr("Привязать к клавише (при удержании)")) },
+                        placeholder = { Text("e") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = valueText,
+                        onValueChange = { valueText = it.take(2000) },
+                        label = { Text(tr("Значение")) },
+                        placeholder = { Text("name@example.com") },
+                        minLines = 2,
+                        maxLines = 5,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (existing != null) {
+                        TextButton(onClick = {
+                            CustomShortcuts.save(context, items.filterIndexed { i, _ -> i != idx })
+                            editingIndex = null
+                        }) { Text(tr("Удалить"), color = cs.error) }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val updated = CustomShortcut(cleanKey, valueText, cleanHoldKey)
+                        val next = if (existing != null) {
+                            items.mapIndexed { i, old -> if (i == idx) updated else old }
+                        } else {
+                            items.filterNot { cleanKey.isNotEmpty() && it.key.equals(cleanKey, ignoreCase = true) } + updated
+                        }
+                        CustomShortcuts.save(context, next)
+                        editingIndex = null
+                    },
+                    enabled = (cleanKey.isNotEmpty() || cleanHoldKey.isNotEmpty()) && valueText.isNotEmpty()
+                ) { Text(tr("Сохранить")) }
+            },
+            dismissButton = { TextButton(onClick = { editingIndex = null }) { Text(tr("Отмена")) } }
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun IncognitoAppsDialog(settings: KeyboardSettings, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val cs = MaterialTheme.colorScheme
+    val presets = remember {
+        listOf(
+            "com.openai.chatgpt" to "ChatGPT",
+            "com.anthropic.claude" to "Claude",
+            "ai.perplexity.app.android" to "Perplexity",
+            "com.android.chrome" to "Chrome",
+            "com.brave.browser" to "Brave",
+            "org.mozilla.focus" to "Firefox Focus",
+            "com.duckduckgo.mobile.android" to "DuckDuckGo",
+            "org.torproject.torbrowser" to "Tor Browser",
+            "org.telegram.messenger" to "Telegram",
+            "com.whatsapp" to "WhatsApp"
+        )
+    }
+    var raw by remember { mutableStateOf(settings.incognitoApps) }
+    var customPkg by remember { mutableStateOf("") }
+    val activeSet = remember(raw) {
+        raw.split(',', '\n').map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toMutableSet()
+    }
+    fun updateSet(next: Set<String>) {
+        raw = next.joinToString(",")
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(28.dp),
+        containerColor = cs.surfaceContainerHigh,
+        title = { Text(tr("Приложения с авто-инкогнито"), fontWeight = FontWeight.Bold) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    tr("В выбранных приложениях клавиатура автоматически включает инкогнито (без сохранения слов и буфера)"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    presets.forEach { (pkg, name) ->
+                        val sel = pkg in activeSet
+                        FilterChip(
+                            selected = sel,
+                            onClick = {
+                                val next = activeSet.toMutableSet()
+                                if (sel) next.remove(pkg) else next.add(pkg)
+                                updateSet(next)
+                            },
+                            label = { Text(name) }
+                        )
+                    }
+                    activeSet.filter { p -> presets.none { it.first == p } }.forEach { custom ->
+                        FilterChip(
+                            selected = true,
+                            onClick = { updateSet(activeSet - custom) },
+                            label = { Text("$custom ✕") }
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = customPkg,
+                        onValueChange = { customPkg = it.take(80) },
+                        label = { Text(tr("Свой пакет или имя")) },
+                        placeholder = { Text("com.example.app") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1f)
+                    )
+                    FilledTonalButton(
+                        onClick = {
+                            val clean = customPkg.trim().lowercase()
+                            if (clean.isNotEmpty()) {
+                                updateSet(activeSet + clean)
+                                customPkg = ""
+                            }
+                        },
+                        enabled = customPkg.trim().isNotEmpty()
+                    ) { Text(tr("Добавить")) }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = {
+                KeyboardPrefs.edit(context) { putString("incognito_apps", raw) }
+                onDismiss()
+            }) { Text(tr("Сохранить")) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(tr("Отмена")) } }
+    )
+}
+
+@Composable
+internal fun SnippetsPage(settings: KeyboardSettings) {
+    val context = LocalContext.current
+    val cs = MaterialTheme.colorScheme
+    val items = remember(settings.userSnippets) { UserSnippets.parse(settings.userSnippets) }
+    var editingIndex by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<Int?>(null) }
+    var confirmClear by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+
+    SettingsSection("Сниппеты") {
+        GroupItem {
+            Row(
+                Modifier.fillMaxWidth().padding(16.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(tr("Сниппеты"), style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        tr("Отображаются в окне «Сниппеты» на панели инструментов клавиатуры"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant
+                    )
+                }
+                FilledTonalButton(onClick = { editingIndex = -1 }) {
+                    Icon(Icons.Rounded.Add, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(tr("Добавить"))
+                }
+            }
+        }
+        if (items.isEmpty()) {
+            GroupItem {
+                Text(
+                    tr("Пока нет сниппетов — нажмите «Добавить», чтобы создать первый"),
+                    Modifier.padding(16.dp),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = cs.onSurfaceVariant
+                )
+            }
+        }
+        items.forEachIndexed { idx, item ->
+            GroupItem(onClick = { editingIndex = idx }) {
+                Row(
+                    Modifier.fillMaxWidth().padding(14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(item.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = cs.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(item.content, style = MaterialTheme.typography.bodyMedium, color = cs.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                    Icon(Icons.Rounded.Edit, tr("Изменить"), tint = cs.onSurfaceVariant)
+                }
+            }
+        }
+    }
+    if (items.isNotEmpty()) {
+        SettingsSection(null) {
+            ActionItem(Icons.Rounded.DeleteSweep, "Удалить все сниппеты", null, onClick = { confirmClear = true })
+        }
+    }
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            title = { Text(tr("Удалить все сниппеты")) },
+            confirmButton = {
+                TextButton(onClick = {
+                    UserSnippets.save(context, emptyList())
+                    confirmClear = false
+                }) { Text(tr("Удалить"), color = cs.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text(tr("Отмена")) } }
+        )
+    }
+    editingIndex?.let { idx ->
+        val existing = items.getOrNull(idx)
+        var titleText by androidx.compose.runtime.saveable.rememberSaveable(idx) { mutableStateOf(existing?.title.orEmpty()) }
+        var contentText by androidx.compose.runtime.saveable.rememberSaveable(idx) { mutableStateOf(existing?.content.orEmpty()) }
+        AlertDialog(
+            onDismissRequest = { editingIndex = null },
+            shape = RoundedCornerShape(28.dp),
+            containerColor = cs.surfaceContainerHigh,
+            title = { Text(tr(if (existing == null) "Новый сниппет" else "Изменить сниппет"), fontWeight = FontWeight.Bold) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedTextField(
+                        value = titleText,
+                        onValueChange = { titleText = it.take(50) },
+                        label = { Text(tr("Название")) },
+                        placeholder = { Text(tr("Например: Адрес")) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = contentText,
+                        onValueChange = { contentText = it.take(4000) },
+                        label = { Text(tr("Текст сниппета")) },
+                        minLines = 3,
+                        maxLines = 6,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (existing != null) {
+                        TextButton(onClick = {
+                            UserSnippets.save(context, items.filterIndexed { i, _ -> i != idx })
+                            editingIndex = null
+                        }) { Text(tr("Удалить"), color = cs.error) }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val t = titleText.trim().ifEmpty { contentText.trim().replace('\n', ' ').take(24) }
+                        val updated = UserSnippet(t, contentText)
+                        val next = if (existing != null) items.mapIndexed { i, old -> if (i == idx) updated else old } else items + updated
+                        UserSnippets.save(context, next)
+                        editingIndex = null
+                    },
+                    enabled = contentText.isNotEmpty()
+                ) { Text(tr("Сохранить")) }
+            },
+            dismissButton = { TextButton(onClick = { editingIndex = null }) { Text(tr("Отмена")) } }
+        )
+    }
+}
+
+@Composable
+internal fun TextSummaryPage(settings: KeyboardSettings) {
+    val context = LocalContext.current
+    val cs = MaterialTheme.colorScheme
+    var refreshTick by remember { mutableIntStateOf(0) }
+    val summary = remember(refreshTick) { TypingSummaryStore.read(context) }
+    var confirmReset by remember { mutableStateOf(false) }
+
+    SettingsSection("Сводка набора") {
+        InfoCard(
+            Icons.Rounded.PrivacyTip,
+            "Подсчитываются только числа (слова и скорость). Набранный текст никогда не сохраняется; в режиме инкогнито и полях паролей счётчик отключён."
+        )
+        ToggleItem(
+            Icons.Rounded.Speed, "Считать скорость и количество слов",
+            "Считает только при нажатиях без фоновой работы",
+            settings.typingStatsEnabled
+        ) { KeyboardPrefs.edit(context) { putBoolean("typing_stats_enabled", it) } }
+    }
+
+    SettingsSection("Показатели") {
+        GroupItem {
+            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    StatTile(Modifier.weight(1f), tr("Средняя скорость"), "${summary.avgWpm} ${tr("сл/мин")}", cs.primaryContainer, cs.onPrimaryContainer)
+                    StatTile(Modifier.weight(1f), tr("Рекорд скорости"), "${summary.peakWpm} ${tr("сл/мин")}", cs.secondaryContainer, cs.onSecondaryContainer)
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    StatTile(Modifier.weight(1f), tr("Всего слов"), summary.totalWords.toString(), cs.surfaceContainerHighest, cs.onSurface)
+                    StatTile(Modifier.weight(1f), tr("Сегодня слов"), summary.todayWords.toString(), cs.surfaceContainerHighest, cs.onSurface)
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    StatTile(Modifier.weight(1f), tr("Последний сеанс"), "${summary.lastWpm} ${tr("сл/мин")}", cs.surfaceContainerHighest, cs.onSurface)
+                    StatTile(Modifier.weight(1f), tr("Лучший день"), summary.peakDay.ifBlank { "—" }, cs.surfaceContainerHighest, cs.onSurface)
+                }
+            }
+        }
+    }
+
+    if (summary.recentDays.isNotEmpty()) {
+        SettingsSection("Последние дни") {
+            summary.recentDays.forEach { d ->
+                GroupItem {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(d.date, style = MaterialTheme.typography.titleSmall, color = cs.onSurface)
+                        Text(
+                            tr("{0} слов · ср. {1} · пик {2} сл/мин", d.words, d.avgWpm, d.peakWpm),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = cs.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    SettingsSection(null) {
+        ActionItem(Icons.Rounded.RestartAlt, "Сбросить статистику", null, onClick = { confirmReset = true })
+    }
+
+    if (confirmReset) {
+        AlertDialog(
+            onDismissRequest = { confirmReset = false },
+            title = { Text(tr("Сбросить статистику")) },
+            text = { Text(tr("Все счётчики скорости и количества слов будут обнулены")) },
+            confirmButton = {
+                TextButton(onClick = {
+                    TypingSummaryStore.reset(context)
+                    refreshTick++
+                    confirmReset = false
+                }) { Text(tr("Сбросить"), color = cs.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirmReset = false }) { Text(tr("Отмена")) } }
+        )
+    }
+}
+
+@Composable
+private fun StatTile(modifier: Modifier, label: String, value: String, bg: Color, fg: Color) {
+    Surface(modifier = modifier, shape = RoundedCornerShape(18.dp), color = bg) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(label, style = MaterialTheme.typography.labelMedium, color = fg.copy(alpha = 0.78f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 

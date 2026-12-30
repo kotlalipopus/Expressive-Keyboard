@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.BitmapFactory
 import android.graphics.Paint as AndroidPaint
 import android.util.LruCache
+import java.io.File
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
@@ -339,9 +340,11 @@ object EmojiCatalog {
 /** Встроенные стили эмодзи — картинки в листах 16×16, чтобы не скачивать шрифты. */
 object EmojiStyles {
     const val SYSTEM = "SYSTEM"
+    const val IOS = "ios"
     const val CUSTOM = "CUSTOM"
     private const val CELL = 64
     private const val GRID = 16
+    private const val IOS_CDN = "https://cdn.jsdelivr.net/npm/emoji-datasource-apple/img/apple/64/"
 
     /** id → (название, лицензия). */
     val builtIn: List<Triple<String, String, String>> = listOf(
@@ -355,6 +358,9 @@ object EmojiStyles {
 
     private val have = ConcurrentHashMap<String, BitSet>()
     private val sheets = LruCache<String, ImageBitmap>(4)
+    private val iosCache = LruCache<String, ImageBitmap>(256)
+    private val iosMissing = ConcurrentHashMap<String, Boolean>()
+    private val iosDispatcher = Dispatchers.IO.limitedParallelism(4)
 
     private fun index(context: Context, style: String): BitSet = have.getOrPut(style) {
         val bits = BitSet()
@@ -379,6 +385,64 @@ object EmojiStyles {
         }
     }
 
+    private fun emojiCodepoints(emoji: String): String {
+        val codes = ArrayList<String>(4)
+        var i = 0
+        while (i < emoji.length) {
+            val cp = emoji.codePointAt(i)
+            codes.add(Integer.toHexString(cp))
+            i += Character.charCount(cp)
+        }
+        return codes.joinToString("-")
+    }
+
+    fun cachedIos(emoji: String): ImageBitmap? = iosCache.get(emoji)
+
+    suspend fun iosBitmap(context: Context, emoji: String): ImageBitmap? {
+        iosCache.get(emoji)?.let { return it }
+        if (iosMissing.containsKey(emoji)) return null
+        return withContext(iosDispatcher) {
+            iosCache.get(emoji)?.let { return@withContext it }
+            val full = emojiCodepoints(emoji)
+            val dir = File(context.filesDir, "emoji-ios").apply { mkdirs() }
+            val file = File(dir, "$full.png")
+            if (file.isFile && file.length() > 0L) {
+                val bmp = runCatching { BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap() }.getOrNull()
+                if (bmp != null) {
+                    iosCache.put(emoji, bmp)
+                    return@withContext bmp
+                }
+            }
+            val candidates = buildList {
+                add(full)
+                val stripped = full.split('-').filter { it != "fe0f" }.joinToString("-")
+                if (stripped.isNotEmpty() && stripped != full) add(stripped)
+            }
+            for (code in candidates) {
+                val bytes = runCatching {
+                    val conn = (java.net.URL("$IOS_CDN$code.png").openConnection() as java.net.HttpURLConnection).apply {
+                        connectTimeout = 5_000
+                        readTimeout = 8_000
+                        setRequestProperty("User-Agent", "ExpressiveKeyboard")
+                    }
+                    try {
+                        if (conn.responseCode == 200) conn.inputStream.use { it.readBytes() } else null
+                    } finally {
+                        conn.disconnect()
+                    }
+                }.getOrNull() ?: continue
+                val bmp = runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
+                if (bmp != null) {
+                    runCatching { file.writeBytes(bytes) }
+                    iosCache.put(emoji, bmp)
+                    return@withContext bmp
+                }
+            }
+            iosMissing[emoji] = true
+            null
+        }
+    }
+
     fun srcOffset(index: Int): IntOffset {
         val i = index % (GRID * GRID)
         return IntOffset((i % GRID) * CELL, (i / GRID) * CELL)
@@ -387,10 +451,26 @@ object EmojiStyles {
     val srcSize = IntSize(CELL, CELL)
 }
 
-/** Стиль эмодзи из настроек: встроенный набор картинок, свой шрифт или системный шрифт. */
+/** Стиль эмодзи из настроек: встроенный набор картинок, iOS, свой шрифт или системный шрифт. */
 @Composable
 fun EmojiGlyph(emoji: String, size: Dp, style: String, font: FontFamily?, modifier: Modifier = Modifier) {
     val context = LocalContext.current
+    if (style == EmojiStyles.IOS) {
+        val iosBmp by produceState(EmojiStyles.cachedIos(emoji), emoji, style) {
+            if (value == null) value = EmojiStyles.iosBitmap(context, emoji)
+        }
+        val bmp = iosBmp
+        if (bmp != null) {
+            Canvas(modifier.size(size)) {
+                drawImage(
+                    bmp,
+                    dstSize = IntSize(this.size.width.toInt().coerceAtLeast(1), this.size.height.toInt().coerceAtLeast(1)),
+                    filterQuality = FilterQuality.Medium
+                )
+            }
+            return
+        }
+    }
     val index = remember(emoji, EmojiCatalog.categories) { EmojiCatalog.indexOf(emoji) }
     val image = EmojiStyles.isImageStyle(style) && EmojiStyles.has(context, style, index)
     if (image) {

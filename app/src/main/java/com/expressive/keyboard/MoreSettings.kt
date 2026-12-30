@@ -402,6 +402,11 @@ internal fun EmojiSettings(settings: KeyboardSettings) {
         EmojiSizeItem(settings)
         GroupItem { EmojiStylePicker(settings) { emojiFontLauncher.launch("*/*") } }
         ToggleItem(
+            Icons.Rounded.ViewCarousel, "Показывать эмодзи горизонтально",
+            "Горизонтальная лента эмодзи вместо вертикальной сетки",
+            settings.emojiHorizontal
+        ) { on -> KeyboardPrefs.edit(context) { putBoolean("emoji_horizontal", on) } }
+        ToggleItem(
             Icons.Rounded.Keyboard, "Возврат к буквам после эмодзи",
             "Как в Gboard: выбрали эмодзи — панель закрылась, и можно сразу печатать дальше",
             settings.emojiReturnToKeyboard
@@ -614,7 +619,8 @@ internal fun EmojiStylePicker(settings: KeyboardSettings, onCustom: () -> Unit) 
     val context = LocalContext.current
     val cs = MaterialTheme.colorScheme
     val font = remember(settings.emojiFontVersion) { FontRepository.emoji(context, settings.emojiFontVersion) }
-    val options = listOf(EmojiStyles.SYSTEM to tr("Как в системе")) + EmojiStyles.builtIn.map { it.first to it.second } +
+    val options = listOf(EmojiStyles.SYSTEM to tr("Как в системе"), EmojiStyles.IOS to "iOS (Apple)") +
+        EmojiStyles.builtIn.map { it.first to it.second } +
         (EmojiStyles.CUSTOM to tr("Свой шрифт…"))
     Row(
         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(12.dp),

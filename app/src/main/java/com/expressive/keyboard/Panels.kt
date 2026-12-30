@@ -64,8 +64,11 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.grid.LazyHorizontalGrid
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -431,7 +434,8 @@ internal fun EmojiPanel(recents: List<String>, actions: KeyboardActions, setting
     val categorized = remember(cats, style, context) {
         cats.mapNotNull { category ->
             val emojis = category.items.filter {
-                it.system || (imageStyle && EmojiStyles.has(context, style, it.index)) || style == EmojiStyles.CUSTOM
+                it.system || (imageStyle && EmojiStyles.has(context, style, it.index)) ||
+                    style == EmojiStyles.CUSTOM || style == EmojiStyles.IOS
             }.map { it.emoji }
             if (emojis.isEmpty()) null else EmojiSection(category.id, category.title, category.icon, emojis)
         }
@@ -488,8 +492,8 @@ internal fun EmojiPanel(recents: List<String>, actions: KeyboardActions, setting
                 }
             }
         }
-        // свайп влево-вправо по эмодзи — соседняя категория; вертикальную прокрутку сетки он не трогает
-        Box(Modifier.weight(1f).fillMaxWidth().pointerInput(starts) {
+        // свайп влево-вправо по эмодзи — соседняя категория (в вертикальном режиме); при горизонтальной ленте скроллим сами эмодзи
+        val dragMod = if (settings.emojiHorizontal) Modifier else Modifier.pointerInput(starts) {
             var dx = 0f
             detectHorizontalDragGestures(
                 onDragStart = { dx = 0f },
@@ -499,51 +503,107 @@ internal fun EmojiPanel(recents: List<String>, actions: KeyboardActions, setting
                     else if (dx >= step) openSection(tab - 1)
                 }
             ) { change, d -> change.consume(); dx += d }
-        }) {
-            LazyVerticalGrid(
-                columns = GridCells.Adaptive((settings.emojiSizeDp + 4f + settings.emojiSpacingDp * 2f).dp),
-                state = grid,
-                modifier = Modifier.fillMaxSize().padding(horizontal = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(emojiGap),
-                verticalArrangement = Arrangement.spacedBy(emojiGap),
-                contentPadding = PaddingValues(top = 4.dp, bottom = 6.dp)
-            ) {
-                sections.forEach { section ->
-                    item(key = section.id, span = { GridItemSpan(maxLineSpan) }, contentType = "heading") {
-                        Text(section.title, Modifier.padding(start = 8.dp, top = 8.dp, bottom = 4.dp),
-                            color = palette.onLetter, fontFamily = font, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                    }
-                    if (section.emojis.isEmpty()) {
-                        item(key = "${section.id}:empty", span = { GridItemSpan(maxLineSpan) }) {
-                            Text(tr("Пока пусто"),
-                                Modifier.padding(horizontal = 8.dp, vertical = 6.dp), color = palette.muted,
-                                fontFamily = font, fontSize = 12.sp)
+        }
+        Box(Modifier.weight(1f).fillMaxWidth().then(dragMod)) {
+            if (settings.emojiHorizontal) {
+                LazyHorizontalGrid(
+                    rows = GridCells.Adaptive(cellHeight),
+                    state = grid,
+                    modifier = Modifier.fillMaxSize().padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(emojiGap),
+                    verticalArrangement = Arrangement.spacedBy(emojiGap),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                ) {
+                    sections.forEach { section ->
+                        item(key = section.id, span = { GridItemSpan(maxLineSpan) }, contentType = "heading") {
+                            Box(
+                                Modifier.fillMaxHeight().padding(horizontal = 6.dp, vertical = 4.dp)
+                                    .clip(RoundedCornerShape(12.dp)).background(palette.func.copy(alpha = 0.65f))
+                                    .padding(horizontal = 6.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(section.icon, fontSize = 15.sp)
+                            }
                         }
-                    }
-                    gridItems(section.emojis, key = { "${section.id}:$it" }, contentType = { "emoji" }) { e ->
-                        val item = remember(e) { EmojiCatalog.item(e) }
-                        Box(
-                            Modifier.height(cellHeight).clip(RoundedCornerShape(14.dp)).combinedClickable(
-                                onLongClick = item?.takeIf { it.variants.isNotEmpty() }?.let { withVariants ->
-                                    { variantsOf = withVariants }
+                        if (section.emojis.isEmpty()) {
+                            item(key = "${section.id}:empty", span = { GridItemSpan(maxLineSpan) }) {
+                                Box(Modifier.fillMaxHeight().padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
+                                    Text(tr("Пока пусто"), color = palette.muted, fontFamily = font, fontSize = 12.sp)
                                 }
-                            ) { actions.commitEmoji(e) },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            EmojiGlyph(e, glyphSize, style, emojiFont)
-                            if (item != null && item.variants.isNotEmpty() && item.emoji == e) {
-                                // точка в углу: у эмодзи есть тона кожи
-                                Box(
-                                    Modifier.align(Alignment.BottomEnd).padding(end = 4.dp, bottom = 4.dp).size(4.dp)
-                                        .clip(CircleShape).background(palette.muted)
-                                )
+                            }
+                        }
+                        gridItems(section.emojis, key = { "${section.id}:$it" }, contentType = { "emoji" }) { e ->
+                            val item = remember(e) { EmojiCatalog.item(e) }
+                            Box(
+                                Modifier.width(cellHeight).clip(RoundedCornerShape(14.dp)).combinedClickable(
+                                    onLongClick = item?.takeIf { it.variants.isNotEmpty() }?.let { withVariants ->
+                                        { variantsOf = withVariants }
+                                    }
+                                ) { actions.commitEmoji(e) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                EmojiGlyph(e, glyphSize, style, emojiFont)
+                                if (item != null && item.variants.isNotEmpty() && item.emoji == e) {
+                                    Box(
+                                        Modifier.align(Alignment.BottomEnd).padding(end = 4.dp, bottom = 4.dp).size(4.dp)
+                                            .clip(CircleShape).background(palette.muted)
+                                    )
+                                }
                             }
                         }
                     }
+                    if (cats.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
+                        Box(Modifier.fillMaxHeight().padding(8.dp), contentAlignment = Alignment.Center) {
+                            LoadingIndicator(Modifier.size(32.dp), color = palette.accent)
+                        }
+                    }
                 }
-                if (cats.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
-                    Box(Modifier.fillMaxWidth().padding(8.dp), contentAlignment = Alignment.Center) {
-                        LoadingIndicator(Modifier.size(32.dp), color = palette.accent)
+            } else {
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(cellHeight),
+                    state = grid,
+                    modifier = Modifier.fillMaxSize().padding(horizontal = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(emojiGap),
+                    verticalArrangement = Arrangement.spacedBy(emojiGap),
+                    contentPadding = PaddingValues(top = 4.dp, bottom = 6.dp)
+                ) {
+                    sections.forEach { section ->
+                        item(key = section.id, span = { GridItemSpan(maxLineSpan) }, contentType = "heading") {
+                            Text(section.title, Modifier.padding(start = 8.dp, top = 8.dp, bottom = 4.dp),
+                                color = palette.onLetter, fontFamily = font, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        }
+                        if (section.emojis.isEmpty()) {
+                            item(key = "${section.id}:empty", span = { GridItemSpan(maxLineSpan) }) {
+                                Text(tr("Пока пусто"),
+                                    Modifier.padding(horizontal = 8.dp, vertical = 6.dp), color = palette.muted,
+                                    fontFamily = font, fontSize = 12.sp)
+                            }
+                        }
+                        gridItems(section.emojis, key = { "${section.id}:$it" }, contentType = { "emoji" }) { e ->
+                            val item = remember(e) { EmojiCatalog.item(e) }
+                            Box(
+                                Modifier.height(cellHeight).clip(RoundedCornerShape(14.dp)).combinedClickable(
+                                    onLongClick = item?.takeIf { it.variants.isNotEmpty() }?.let { withVariants ->
+                                        { variantsOf = withVariants }
+                                    }
+                                ) { actions.commitEmoji(e) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                EmojiGlyph(e, glyphSize, style, emojiFont)
+                                if (item != null && item.variants.isNotEmpty() && item.emoji == e) {
+                                    // точка в углу: у эмодзи есть тона кожи
+                                    Box(
+                                        Modifier.align(Alignment.BottomEnd).padding(end = 4.dp, bottom = 4.dp).size(4.dp)
+                                            .clip(CircleShape).background(palette.muted)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (cats.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
+                        Box(Modifier.fillMaxWidth().padding(8.dp), contentAlignment = Alignment.Center) {
+                            LoadingIndicator(Modifier.size(32.dp), color = palette.accent)
+                        }
                     }
                 }
             }
@@ -1184,9 +1244,11 @@ internal fun PluginsPanel(state: KeyboardState, actions: KeyboardActions, palett
             if (scriptPanel != null) {
                 ScriptPanelView(scriptPanel, palette, font, Modifier.weight(1f).fillMaxWidth())
             } else if (pack != null) {
-                val wide = remember(pack) { pack.items.any { it.length > 3 } }
+                val maxLen = remember(pack) { pack.items.maxOfOrNull { it.length } ?: 1 }
+                val medium = maxLen in 2..3
+                val wide = maxLen > 3
                 LazyVerticalGrid(
-                    columns = GridCells.Adaptive(if (wide) 96.dp else 46.dp),
+                    columns = GridCells.Adaptive(when { wide -> 96.dp; medium -> 60.dp; else -> 46.dp }),
                     modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -1194,12 +1256,14 @@ internal fun PluginsPanel(state: KeyboardState, actions: KeyboardActions, palett
                     gridItems(pack.items) { s ->
                         Box(
                             Modifier.height(46.dp).clip(RoundedCornerShape(14.dp))
-                                .background(if (wide) palette.letter else Color.Transparent)
+                                .background(if (wide || medium) palette.letter else Color.Transparent)
                                 .clickable { actions.commitSymbol(s) }.padding(horizontal = 4.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                tr(s), color = palette.onLetter, fontFamily = font, fontSize = if (wide) 14.sp else 24.sp,
+                                tr(s), color = palette.onLetter, fontFamily = font,
+                                fontSize = when { wide -> 14.sp; medium -> 17.sp; else -> 24.sp },
+                                fontWeight = if (medium) FontWeight.SemiBold else FontWeight.Normal,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis
                             )
                         }
@@ -1245,7 +1309,38 @@ internal fun PluginsPanel(state: KeyboardState, actions: KeyboardActions, palett
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            val ctx = LocalContext.current
+            val settings = KeyboardPrefs.observe().value
             PillButton("ABC", palette.func, palette.onFunc, font) { actions.togglePanel(ActivePanel.KEYBOARD) }
+            val autoRet = settings.symbolMenuReturnToKeyboard
+            Surface(
+                onClick = {
+                    actions.keyTick()
+                    KeyboardPrefs.edit(ctx) { putBoolean("symbol_menu_return_keyboard", !autoRet) }
+                },
+                shape = CircleShape,
+                color = if (autoRet) palette.accent else palette.func
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Rounded.KeyboardReturn,
+                        tr("Возврат к буквам после символа"),
+                        tint = if (autoRet) palette.onAccent else palette.onFunc,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        tr("Авто"),
+                        color = if (autoRet) palette.onAccent else palette.onFunc,
+                        fontFamily = font,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp
+                    )
+                }
+            }
             Text(
                 tr(state.pluginStatus), Modifier.weight(1f), color = palette.muted, fontFamily = font, fontSize = 12.sp,
                 maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center
@@ -1527,6 +1622,828 @@ internal fun ScriptInputBar(actions: KeyboardActions, palette: KeyPalette, font:
 private enum class AiBarStage { TOOLS, REPLIES, PROMPT }
 
 @Composable
+internal fun SnippetsPanel(actions: KeyboardActions, settings: KeyboardSettings, palette: KeyPalette, font: FontFamily) {
+    val snippets = remember(settings.userSnippets) { UserSnippets.parse(settings.userSnippets) }
+    Column(Modifier.fillMaxSize().panelSurface(palette)) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                tr("Сниппеты"),
+                color = palette.onLetter,
+                fontFamily = font,
+                fontWeight = FontWeight.Bold,
+                fontSize = 15.sp
+            )
+            Box(
+                Modifier.size(32.dp).clip(CircleShape).background(palette.func).clickable { actions.openSettings() },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Rounded.Settings, tr("Настройки"), tint = palette.onFunc, modifier = Modifier.size(17.dp))
+            }
+        }
+        if (snippets.isEmpty()) {
+            Box(Modifier.weight(1f).fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        tr("Пока нет сниппетов"),
+                        color = palette.onLetter,
+                        fontFamily = font,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 15.sp
+                    )
+                    Text(
+                        tr("Добавьте шаблоны в Настройки → Сниппеты, чтобы вставлять их в одно нажатие"),
+                        color = palette.muted,
+                        fontFamily = font,
+                        fontSize = 13.sp,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+        } else {
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(150.dp),
+                modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(bottom = 8.dp)
+            ) {
+                gridItems(snippets) { item ->
+                    Surface(
+                        onClick = {
+                            actions.keyTick()
+                            actions.commitText(item.content)
+                        },
+                        shape = RoundedCornerShape(16.dp),
+                        color = palette.letter
+                    ) {
+                        Column(
+                            Modifier.fillMaxWidth().padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                item.title,
+                                color = palette.accent,
+                                fontFamily = font,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                item.content,
+                                color = palette.onLetter,
+                                fontFamily = font,
+                                fontSize = 13.sp,
+                                lineHeight = 17.sp,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, bottom = 6.dp, top = 2.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            PillButton("ABC", palette.func, palette.onFunc, font) { actions.togglePanel(ActivePanel.KEYBOARD) }
+            RepeatingBackspace(
+                palette,
+                onDown = { actions.keyDown(KeyModel("", KeyType.BACKSPACE)) },
+                onTick = { actions.keyTick() },
+                canDelete = { actions.canDeleteBackward() }
+            ) { actions.deleteBackward() }
+        }
+    }
+}
+
+@Composable
+private fun AiSkeleton(palette: KeyPalette, label: String = "", font: FontFamily = FontFamily.Default) {
+    val trAnim = rememberInfiniteTransition(label = "aiSkeleton")
+    val shift by trAnim.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(1250, easing = LinearEasing), RepeatMode.Restart),
+        label = "aiSkeletonShift"
+    )
+    val lineWidths = remember { listOf(0.96f, 0.88f, 0.92f, 0.78f, 0.85f, 0.54f) }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (label.isNotEmpty()) {
+            Text(label, color = palette.muted, fontFamily = font, fontSize = 12.sp)
+        }
+        lineWidths.forEachIndexed { idx, w ->
+            val phase = ((shift - idx * 0.13f) % 1f + 1f) % 1f
+            Box(
+                Modifier
+                    .fillMaxWidth(w)
+                    .height(14.dp)
+                    .clip(RoundedCornerShape(7.dp))
+                    .drawBehind {
+                        val width = size.width
+                        val x = -width * 0.8f + phase * width * 2.6f
+                        drawRect(
+                            Brush.linearGradient(
+                                colors = listOf(
+                                    palette.func.copy(alpha = 0.45f),
+                                    palette.accent.copy(alpha = 0.36f),
+                                    palette.func.copy(alpha = 0.45f)
+                                ),
+                                start = Offset(x, 0f),
+                                end = Offset(x + width * 0.65f, size.height)
+                            )
+                        )
+                    }
+            )
+        }
+    }
+}
+
+@Composable
+private fun ScrollableTextWithBar(
+    modifier: Modifier,
+    scrollState: ScrollState,
+    barColor: Color,
+    content: @Composable BoxScope.() -> Unit
+) {
+    Box(modifier) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .padding(end = 10.dp)
+                .verticalScroll(scrollState),
+            content = content
+        )
+        if (scrollState.maxValue > 0) {
+            Box(
+                Modifier
+                    .align(Alignment.CenterEnd)
+                    .fillMaxHeight()
+                    .width(4.dp)
+                    .drawBehind {
+                        val total = size.height + scrollState.maxValue
+                        if (total <= 0f) return@drawBehind
+                        val thumbH = (size.height * (size.height / total)).coerceIn(22.dp.toPx(), size.height)
+                        val trackFree = (size.height - thumbH).coerceAtLeast(0f)
+                        val frac = (scrollState.value.toFloat() / scrollState.maxValue.toFloat()).coerceIn(0f, 1f)
+                        val top = frac * trackFree
+                        drawRoundRect(
+                            color = barColor.copy(alpha = 0.14f),
+                            cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
+                        )
+                        drawRoundRect(
+                            color = barColor.copy(alpha = 0.62f),
+                            topLeft = Offset(0f, top),
+                            size = Size(size.width, thumbH),
+                            cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
+                        )
+                    }
+            )
+        }
+    }
+}
+
+@Composable
+private fun PromptCursorText(
+    value: String,
+    placeholder: String,
+    textColor: Color,
+    placeholderColor: Color,
+    cursorColor: Color,
+    font: FontFamily,
+    modifier: Modifier = Modifier
+) {
+    val blink = rememberInfiniteTransition(label = "promptCursor")
+    val cursorAlpha by blink.animateFloat(
+        initialValue = 1f,
+        targetValue = 0f,
+        animationSpec = infiniteRepeatable(
+            animation = keyframes {
+                durationMillis = 1060
+                1f at 0
+                1f at 480
+                0f at 530
+                0f at 1010
+            },
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "promptCursorAlpha"
+    )
+    val scroll = rememberScrollState()
+    LaunchedEffect(value) {
+        scroll.scrollTo(scroll.maxValue)
+    }
+    val annotated = buildAnnotatedString {
+        if (value.isEmpty()) {
+            withStyle(SpanStyle(color = cursorColor.copy(alpha = cursorAlpha), fontWeight = FontWeight.Bold)) {
+                append("|")
+            }
+            withStyle(SpanStyle(color = placeholderColor)) {
+                append(placeholder)
+            }
+        } else {
+            withStyle(SpanStyle(color = textColor)) {
+                append(value)
+            }
+            withStyle(SpanStyle(color = cursorColor.copy(alpha = cursorAlpha), fontWeight = FontWeight.Bold)) {
+                append("|")
+            }
+        }
+    }
+    Box(
+        modifier
+            .heightIn(min = 24.dp, max = 88.dp)
+            .verticalScroll(scroll)
+    ) {
+        Text(
+            text = annotated,
+            fontFamily = font,
+            fontSize = 14.sp,
+            lineHeight = 20.sp
+        )
+    }
+}
+
+private val diffTokenRegex = Regex("\\S+|\\s+")
+
+private fun buildDiffAnnotatedText(original: String, updated: String, highlightBg: Color): AnnotatedString {
+    if (original.isBlank() || original == updated) return AnnotatedString(updated)
+    val a = diffTokenRegex.findAll(original).map { it.value }.toList()
+    val b = diffTokenRegex.findAll(updated).map { it.value }.toList()
+    if (a.size * b.size > 40_000) return AnnotatedString(updated)
+    val m = a.size
+    val n = b.size
+    val dp = Array(m + 1) { IntArray(n + 1) }
+    for (i in m - 1 downTo 0) {
+        for (j in n - 1 downTo 0) {
+            dp[i][j] = if (a[i] == b[j]) 1 + dp[i + 1][j + 1] else maxOf(dp[i + 1][j], dp[i][j + 1])
+        }
+    }
+    val matchedB = BooleanArray(n)
+    var i = 0
+    var j = 0
+    while (i < m && j < n) {
+        when {
+            a[i] == b[j] -> {
+                matchedB[j] = true
+                i++
+                j++
+            }
+            dp[i + 1][j] >= dp[i][j + 1] -> i++
+            else -> j++
+        }
+    }
+    return buildAnnotatedString {
+        for (k in 0 until n) {
+            val tok = b[k]
+            if (!matchedB[k] && tok.any { !it.isWhitespace() }) {
+                withStyle(SpanStyle(background = highlightBg, fontWeight = FontWeight.SemiBold)) {
+                    append(tok)
+                }
+            } else {
+                append(tok)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun AiWritingPanel(state: KeyboardState, actions: KeyboardActions, palette: KeyPalette, font: FontFamily) {
+    val variants = state.aiSuggestions
+    val hasOriginal = state.aiSourcePreview.isNotBlank()
+    val showDiff = hasOriginal && state.aiActiveTool !in setOf(AiTask.CONTINUE.id, AiTask.SMART_REPLY.id, AiTask.TRANSLATE.id)
+    // Страницы: [Исходный (если есть), Вариант 1..N, «+ Новый» (при наличии хотя бы 1 варианта)]
+    val pageCount = when {
+        state.aiBusy && variants.isEmpty() -> 1
+        variants.isNotEmpty() -> (if (hasOriginal) 1 else 0) + variants.size + 1
+        else -> 1
+    }
+    val firstVariantPage = if (hasOriginal && variants.isNotEmpty()) 1 else 0
+    val pagerState = rememberPagerState(initialPage = firstVariantPage) { pageCount }
+    var moreTriggeredForCount by remember { mutableIntStateOf(-1) }
+    LaunchedEffect(variants.size, state.aiSelectedSuggestion, state.aiBusy) {
+        if (!state.aiBusy && variants.isNotEmpty()) {
+            moreTriggeredForCount = -1
+            val targetPage = (if (hasOriginal) 1 else 0) + state.aiSelectedSuggestion.coerceIn(0, variants.lastIndex)
+            if (pagerState.currentPage != targetPage) {
+                pagerState.animateScrollToPage(targetPage)
+            }
+        }
+    }
+    LaunchedEffect(pagerState.currentPage, variants.size, state.aiBusy, state.aiError) {
+        if (variants.isEmpty() || state.aiBusy) return@LaunchedEffect
+        val variantOffset = if (hasOriginal) 1 else 0
+        val newPage = variantOffset + variants.size
+        when {
+            pagerState.currentPage == newPage -> {
+                if (state.aiError.isEmpty() && moreTriggeredForCount != variants.size) {
+                    moreTriggeredForCount = variants.size
+                    actions.aiTool("more")
+                }
+            }
+            pagerState.currentPage >= variantOffset -> {
+                moreTriggeredForCount = -1
+                val sel = (pagerState.currentPage - variantOffset).coerceIn(0, variants.lastIndex)
+                if (sel != state.aiSelectedSuggestion) actions.aiTool("select_variant:$sel")
+            }
+            else -> moreTriggeredForCount = -1
+        }
+    }
+
+    Column(
+        Modifier.fillMaxSize().padding(horizontal = 4.dp, vertical = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        // Верхняя строка: слева ←, заголовок «Инструменты текста», справа Настройки (запрос) и Карандаш (экран генерации)
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                Modifier.size(38.dp).clip(CircleShape).background(palette.func).clickable { actions.aiTool("close") },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, tr("Назад"), tint = palette.onFunc, modifier = Modifier.size(20.dp))
+            }
+            Text(
+                tr("Инструменты текста"),
+                color = palette.onLetter,
+                fontFamily = font,
+                fontWeight = FontWeight.Bold,
+                fontSize = 18.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            if (state.aiCanUndo) {
+                Box(
+                    Modifier.size(36.dp).clip(CircleShape).background(palette.func).clickable { actions.aiTool("undo") },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.Undo, tr("Отменить"), tint = palette.onFunc, modifier = Modifier.size(18.dp))
+                }
+            }
+            Box(
+                Modifier.size(36.dp).clip(CircleShape).background(palette.func).clickable { actions.aiTool("prompt") },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Rounded.Settings, tr("Своё указание"), tint = palette.onFunc, modifier = Modifier.size(18.dp))
+            }
+            Box(
+                Modifier.size(36.dp).clip(CircleShape).background(palette.func).clickable { actions.aiTool("edit_screen") },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Rounded.Edit, tr("Генерация текста"), tint = palette.onFunc, modifier = Modifier.size(18.dp))
+            }
+        }
+
+        // Карточка сравнения / вариантов: слайд для просмотра исходного, предложенных и генерации нового варианта
+        Surface(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            shape = RoundedCornerShape(22.dp),
+            color = palette.letter
+        ) {
+            if (state.aiBusy && variants.isEmpty()) {
+                Box(Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.CenterStart) {
+                    AiSkeleton(palette, state.aiStatusLabel.ifBlank { tr("ИИ думает…") }, font)
+                }
+            } else if (variants.isEmpty()) {
+                val emptyScroll = rememberScrollState()
+                ScrollableTextWithBar(
+                    modifier = Modifier.fillMaxSize().padding(14.dp),
+                    scrollState = emptyScroll,
+                    barColor = palette.onLetter
+                ) {
+                    when {
+                        state.aiError.isNotEmpty() -> Text(
+                            state.aiError,
+                            color = MaterialTheme.colorScheme.error,
+                            fontFamily = font,
+                            fontSize = 14.sp
+                        )
+                        hasOriginal -> Text(
+                            state.aiSourcePreview,
+                            color = palette.onLetter.copy(alpha = 0.78f),
+                            fontFamily = font,
+                            fontSize = 15.sp,
+                            lineHeight = 22.sp
+                        )
+                        else -> Text(
+                            tr("Напишите текст, выберите стиль внизу или нажмите ✏️"),
+                            color = palette.muted,
+                            fontFamily = font,
+                            fontSize = 14.sp
+                        )
+                    }
+                }
+            } else {
+                val variantOffset = if (hasOriginal) 1 else 0
+                val scope = rememberCoroutineScope()
+                Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // Компактные вкладки сравнения: Исходный | Вариант 1..N | + Новый
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (hasOriginal) {
+                            val onOrig = pagerState.currentPage == 0
+                            Surface(
+                                onClick = { scope.launch { pagerState.animateScrollToPage(0) } },
+                                shape = CircleShape,
+                                color = if (onOrig) palette.accentSoft else palette.func
+                            ) {
+                                Text(
+                                    tr("Исходный"),
+                                    Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                    color = if (onOrig) palette.onAccentSoft else palette.onFunc,
+                                    fontFamily = font, fontWeight = FontWeight.SemiBold, fontSize = 11.sp
+                                )
+                            }
+                        }
+                        variants.forEachIndexed { i, _ ->
+                            val pIdx = variantOffset + i
+                            val active = pagerState.currentPage == pIdx
+                            Surface(
+                                onClick = { scope.launch { pagerState.animateScrollToPage(pIdx) } },
+                                shape = CircleShape,
+                                color = if (active) palette.accentSoft else palette.func
+                            ) {
+                                Text(
+                                    if (variants.size == 1) tr("Вариант") else tr("Вариант {0}", i + 1),
+                                    Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                    color = if (active) palette.onAccentSoft else palette.onFunc,
+                                    fontFamily = font, fontWeight = FontWeight.SemiBold, fontSize = 11.sp
+                                )
+                            }
+                        }
+                        val newIdx = variantOffset + variants.size
+                        Surface(
+                            onClick = { scope.launch { pagerState.animateScrollToPage(newIdx) } },
+                            shape = CircleShape,
+                            color = if (pagerState.currentPage == newIdx) palette.accentSoft else palette.func
+                        ) {
+                            Text(
+                                "+ " + tr("Ещё"),
+                                Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                color = if (pagerState.currentPage == newIdx) palette.onAccentSoft else palette.onFunc,
+                                fontFamily = font, fontWeight = FontWeight.SemiBold, fontSize = 11.sp
+                            )
+                        }
+                    }
+
+                    HorizontalPager(
+                        state = pagerState,
+                        modifier = Modifier.weight(1f).fillMaxWidth()
+                    ) { page ->
+                        val newPage = variantOffset + variants.size
+                        if (page == newPage) {
+                            Box(Modifier.fillMaxSize().padding(4.dp), contentAlignment = Alignment.CenterStart) {
+                                if (!state.aiBusy && state.aiError.isNotEmpty()) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Text(state.aiError, color = MaterialTheme.colorScheme.error, fontFamily = font, fontSize = 14.sp)
+                                        Surface(
+                                            onClick = { actions.aiTool("more") },
+                                            shape = CircleShape,
+                                            color = palette.accent,
+                                            contentColor = palette.onAccent
+                                        ) {
+                                            Text(tr("Повторить"), Modifier.padding(horizontal = 14.dp, vertical = 7.dp), fontFamily = font, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                        }
+                                    }
+                                } else {
+                                    AiSkeleton(palette, tr("Генерирую новый вариант…"), font)
+                                }
+                            }
+                        } else if (hasOriginal && page == 0) {
+                            val origScroll = rememberScrollState()
+                            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                ScrollableTextWithBar(
+                                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                                    scrollState = origScroll,
+                                    barColor = palette.onLetter
+                                ) {
+                                    Text(
+                                        state.aiSourcePreview,
+                                        color = palette.onLetter,
+                                        fontFamily = font,
+                                        fontSize = 15.sp,
+                                        lineHeight = 22.sp
+                                    )
+                                }
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                    Surface(
+                                        onClick = { actions.aiTool("use_original") },
+                                        shape = CircleShape,
+                                        color = palette.func,
+                                        contentColor = palette.onFunc
+                                    ) {
+                                        Row(
+                                            Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.Check, null, tint = palette.onFunc, modifier = Modifier.size(16.dp))
+                                            Text(tr("Оставить исходный"), color = palette.onFunc, fontFamily = font, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            val vIdx = (page - variantOffset).coerceIn(0, variants.lastIndex)
+                            val txt = variants[vIdx]
+                            val rendered = remember(txt, state.aiSourcePreview, showDiff, palette.accent) {
+                                if (showDiff) buildDiffAnnotatedText(state.aiSourcePreview, txt, palette.accent.copy(alpha = 0.28f))
+                                else AnnotatedString(txt)
+                            }
+                            val variantScroll = remember(vIdx, txt) { ScrollState(0) }
+                            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                ScrollableTextWithBar(
+                                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                                    scrollState = variantScroll,
+                                    barColor = palette.onLetter
+                                ) {
+                                    Text(
+                                        rendered,
+                                        color = palette.onLetter,
+                                        fontFamily = font,
+                                        fontSize = 15.sp,
+                                        lineHeight = 22.sp
+                                    )
+                                }
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        tr("Свайп для сравнения и новых вариантов"),
+                                        color = palette.muted,
+                                        fontFamily = font,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f).padding(end = 8.dp)
+                                    )
+                                    Surface(
+                                        onClick = {
+                                            actions.aiTool("select_variant:$vIdx")
+                                            actions.aiTool("apply")
+                                        },
+                                        shape = CircleShape,
+                                        color = palette.accent,
+                                        contentColor = palette.onAccent
+                                    ) {
+                                        Row(
+                                            Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.Check, null, tint = palette.onAccent, modifier = Modifier.size(16.dp))
+                                            Text(tr("Использовать"), color = palette.onAccent, fontFamily = font, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Нижняя лента типов обработки (Proofread, Rephrase, Professional, …)
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            for (task in AiTask.TOOLS) {
+                val selected = state.aiActiveTool == task.id
+                val busy = state.aiBusy && state.aiTask == task.id
+                AiChip(task.icon, tr(task.title), busy, selected, palette, font) {
+                    actions.aiTool(task.id)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun AiGenerateBar(state: KeyboardState, actions: KeyboardActions, palette: KeyPalette, font: FontFamily) {
+    val genTypes = remember {
+        listOf(
+            AiTask.PROFESSIONAL, AiTask.CASUAL, AiTask.PROOFREAD, AiTask.REPHRASE,
+            AiTask.CONCISE, AiTask.EMOTIVE, AiTask.ELABORATE, AiTask.CUSTOM
+        )
+    }
+    Column(
+        Modifier.fillMaxWidth().panelSurface(palette).padding(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(
+                Modifier.size(36.dp).clip(CircleShape).background(palette.func).clickable { actions.togglePanel(ActivePanel.AI_WRITE) },
+                contentAlignment = Alignment.Center
+            ) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, tr("Назад"), tint = palette.onFunc, modifier = Modifier.size(18.dp)) }
+            Text(
+                tr("Генерация текста"),
+                color = palette.onLetter,
+                fontFamily = font,
+                fontWeight = FontWeight.Bold,
+                fontSize = 15.sp,
+                modifier = Modifier.weight(1f)
+            )
+            val canGen = state.aiGeneratePrompt.isNotBlank() || state.aiSourcePreview.isNotBlank()
+            Surface(
+                onClick = { if (canGen) actions.aiTool("generate") },
+                shape = CircleShape,
+                color = if (canGen) palette.accent else palette.func
+            ) {
+                Text(
+                    tr("Создать"),
+                    Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                    color = if (canGen) palette.onAccent else palette.muted,
+                    fontFamily = font, fontWeight = FontWeight.Bold, fontSize = 13.sp
+                )
+            }
+        }
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = palette.letter,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            PromptCursorText(
+                value = state.aiGeneratePrompt,
+                placeholder = tr("Введите текст или тему для генерации…"),
+                textColor = palette.onLetter,
+                placeholderColor = palette.muted,
+                cursorColor = palette.accent,
+                font = font,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp)
+            )
+        }
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            for (t in genTypes) {
+                val sel = state.aiGenerateType == t.id
+                AiChip(t.icon, tr(t.title), false, sel, palette, font) {
+                    actions.aiTool("generate_type:${t.id}")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun AiGeneratePanel(state: KeyboardState, actions: KeyboardActions, palette: KeyPalette, font: FontFamily) {
+    val genTypes = remember {
+        listOf(
+            AiTask.PROFESSIONAL, AiTask.CASUAL, AiTask.PROOFREAD, AiTask.REPHRASE,
+            AiTask.CONCISE, AiTask.EMOTIVE, AiTask.ELABORATE, AiTask.CUSTOM
+        )
+    }
+    val variants = state.aiSuggestions
+    val idx = state.aiSelectedSuggestion.coerceIn(0, (variants.size - 1).coerceAtLeast(0))
+    val activeText = variants.getOrNull(idx).orEmpty()
+
+    Column(
+        Modifier.fillMaxSize().padding(horizontal = 4.dp, vertical = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                Modifier.size(38.dp).clip(CircleShape).background(palette.func).clickable { actions.togglePanel(ActivePanel.AI_WRITE) },
+                contentAlignment = Alignment.Center
+            ) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, tr("Назад"), tint = palette.onFunc, modifier = Modifier.size(20.dp)) }
+            Text(
+                tr("Генерация текста"),
+                color = palette.onLetter,
+                fontFamily = font,
+                fontWeight = FontWeight.Bold,
+                fontSize = 18.sp,
+                modifier = Modifier.weight(1f)
+            )
+            Surface(
+                onClick = { actions.aiTool("generate") },
+                shape = CircleShape,
+                color = palette.accent
+            ) {
+                Text(
+                    tr("Создать"),
+                    Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    color = palette.onAccent,
+                    fontFamily = font, fontWeight = FontWeight.Bold, fontSize = 13.sp
+                )
+            }
+        }
+
+        // Поле ввода запроса — нажатие возвращает клавиатуру для редактирования
+        Surface(
+            onClick = { actions.aiTool("generate_edit") },
+            shape = RoundedCornerShape(16.dp),
+            color = palette.func,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    if (state.aiGeneratePrompt.isEmpty()) tr("Нажмите, чтобы ввести запрос…") else state.aiGeneratePrompt,
+                    color = if (state.aiGeneratePrompt.isEmpty()) palette.muted else palette.onFunc,
+                    fontFamily = font,
+                    fontSize = 14.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Icon(Icons.Rounded.Edit, tr("Изменить"), tint = palette.onFunc, modifier = Modifier.size(17.dp))
+            }
+        }
+
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            for (t in genTypes) {
+                val sel = state.aiGenerateType == t.id
+                AiChip(t.icon, tr(t.title), false, sel, palette, font) {
+                    actions.aiTool("generate_type:${t.id}")
+                }
+            }
+        }
+
+        Surface(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            shape = RoundedCornerShape(22.dp),
+            color = palette.letter
+        ) {
+            val genScroll = remember(idx, activeText) { ScrollState(0) }
+            Column(Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                ScrollableTextWithBar(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    scrollState = genScroll,
+                    barColor = palette.onLetter
+                ) {
+                    when {
+                        state.aiBusy -> AiSkeleton(palette, state.aiStatusLabel.ifBlank { tr("ИИ думает…") }, font)
+                        activeText.isNotEmpty() -> Text(activeText, color = palette.onLetter, fontFamily = font, fontSize = 15.sp, lineHeight = 22.sp)
+                        state.aiError.isNotEmpty() -> Text(state.aiError, color = MaterialTheme.colorScheme.error, fontFamily = font, fontSize = 14.sp)
+                        else -> Text(tr("Выберите стиль и нажмите «Создать»"), color = palette.muted, fontFamily = font, fontSize = 14.sp)
+                    }
+                }
+                if (activeText.isNotEmpty() && !state.aiBusy) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (variants.size > 1) {
+                                Surface(shape = CircleShape, color = palette.func) {
+                                    Row(Modifier.padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Box(Modifier.size(26.dp).clip(CircleShape).clickable { actions.aiTool("prev_variant") }, contentAlignment = Alignment.Center) {
+                                            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, null, tint = palette.onFunc, modifier = Modifier.size(18.dp))
+                                        }
+                                        Text("${idx + 1}/${variants.size}", color = palette.onFunc, fontFamily = font, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                        Box(Modifier.size(26.dp).clip(CircleShape).clickable { actions.aiTool("next_variant") }, contentAlignment = Alignment.Center) {
+                                            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = palette.onFunc, modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                }
+                            }
+                            Box(Modifier.size(34.dp).clip(CircleShape).background(palette.func).clickable { actions.aiTool("more") }, contentAlignment = Alignment.Center) {
+                                Icon(Icons.Rounded.Refresh, tr("Ещё вариант"), tint = palette.onFunc, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                        Surface(
+                            onClick = { actions.aiTool("apply") },
+                            shape = CircleShape,
+                            color = palette.accent,
+                            contentColor = palette.onAccent
+                        ) {
+                            Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Icon(Icons.Rounded.Check, null, tint = palette.onAccent, modifier = Modifier.size(16.dp))
+                                Text(tr("Использовать"), color = palette.onAccent, fontFamily = font, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 internal fun AiWriteBar(state: KeyboardState, actions: KeyboardActions, palette: KeyPalette, font: FontFamily) {
     val stage = when {
         state.panel == ActivePanel.AI_PROMPT -> AiBarStage.PROMPT
@@ -1555,10 +2472,13 @@ internal fun AiWriteBar(state: KeyboardState, actions: KeyboardActions, palette:
                         Modifier.size(40.dp).clip(CircleShape).background(palette.func).clickable { actions.togglePanel(ActivePanel.AI_WRITE) },
                         contentAlignment = Alignment.Center
                     ) { Text("←", color = palette.onFunc, fontFamily = font, fontWeight = FontWeight.ExtraBold, fontSize = 18.sp) }
-                    Text(
-                        if (prompt.isEmpty()) tr("Что сделать? Например: «ответь вежливо», «переведи на английский»") else prompt,
-                        color = if (prompt.isEmpty()) palette.muted else palette.onLetter,
-                        fontFamily = font, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    PromptCursorText(
+                        value = prompt,
+                        placeholder = tr("Что сделать? Например: «ответь вежливо», «переведи на английский»"),
+                        textColor = palette.onLetter,
+                        placeholderColor = palette.muted,
+                        cursorColor = palette.accent,
+                        font = font,
                         modifier = Modifier.weight(1f)
                     )
                     val ready = prompt.isNotBlank()

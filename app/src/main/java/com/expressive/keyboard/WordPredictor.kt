@@ -328,6 +328,9 @@ object WordPredictorEngine {
     private const val EN_SEED =
         "hello hi hey thanks thank please sorry yes yeah okay ok sure maybe today tomorrow tonight"
 
+    private const val HINGLISH_SEED =
+        "hai nahi kya haan mein main tum aap yeh woh kar karo kaise aaho bhai yaar theek achha accha mera meri mere tera hum hain ho hun hoon"
+
     /**
      * Частые английские сокращения с апострофом. В частотном словаре (субтитры) их нет: токенизатор оставил
      * только куски («don», «isn», «wasn»), поэтому не подсказывались «don't», «it's», и свайп не мог их выбрать.
@@ -365,6 +368,7 @@ object WordPredictorEngine {
         "ru" to listOf("я", "привет", "да"),
         "uk" to listOf("я", "привіт", "так"),
         "en" to listOf("i", "hi", "the"),
+        "hinglish" to listOf("haan", "kya", "nahi", "bhai", "hi", "i"),
         "de" to listOf("ich", "hallo", "ja"),
         "es" to listOf("hola", "yo", "sí"),
         "fr" to listOf("je", "salut", "oui"),
@@ -544,6 +548,37 @@ object WordPredictorEngine {
         "little" to listOf("late", "bit"),
         "late" to listOf("reply", "for", "tonight"),
         "no" to listOf("problem", "worries", "way")
+    )
+
+    private val hinglishBigrams: Map<String, List<String>> = mapOf(
+        "kya" to listOf("hai", "hua", "hal", "kar", "baat", "bro", "yaar"),
+        "kaise" to listOf("ho", "hain", "hai", "karna", "karu"),
+        "theek" to listOf("hai", "hun", "hoon", "ho", "tha"),
+        "thik" to listOf("hai", "hun", "hoon", "ho"),
+        "nahi" to listOf("hai", "yaar", "bhai", "pata", "tha", "karna", "hoga"),
+        "nahin" to listOf("hai", "yaar", "bhai", "pata"),
+        "haan" to listOf("bhai", "yaar", "bilkul", "theek", "ji", "zaroor"),
+        "aaho" to listOf("ji", "bhai", "yaar", "bilkul"),
+        "aao" to listOf("na", "ghar", "bhai", "yaar"),
+        "chalo" to listOf("milte", "theek", "phir", "bhai", "yaar"),
+        "bhai" to listOf("kaise", "kya", "kahan", "kab", "sun", "bata"),
+        "yaar" to listOf("kya", "kaise", "nahi", "kahan", "abhi"),
+        "mera" to listOf("naam", "ghar", "phone", "kaam", "bhai"),
+        "meri" to listOf("baat", "jaanu", "dost", "family"),
+        "mere" to listOf("paas", "saath", "bhai", "dost"),
+        "abhi" to listOf("nahi", "busy", "ghar", "raaste", "aata"),
+        "kal" to listOf("milte", "subah", "shaam", "dekhte", "raat"),
+        "aaj" to listOf("kal", "raat", "shaam", "subah", "chutti"),
+        "ghar" to listOf("pe", "par", "mein", "aao", "jao"),
+        "kar" to listOf("raha", "rahi", "rahe", "liya", "diya", "lo"),
+        "ho" to listOf("gaya", "gayi", "gaye", "sakta", "jayega"),
+        "raha" to listOf("hai", "hun", "hoon", "tha"),
+        "rahi" to listOf("hai", "hun", "hoon", "thi"),
+        "milte" to listOf("hain", "kal", "phir", "shaam"),
+        "pata" to listOf("nahi", "hai", "chala"),
+        "sab" to listOf("theek", "badhiya", "sahi", "kuch"),
+        "bahut" to listOf("achha", "badhiya", "zyada", "der", "pyaar"),
+        "bohot" to listOf("achha", "badhiya", "zyada", "hard")
     )
 
     private val enTrigrams: Map<String, List<String>> = mapOf(
@@ -959,15 +994,33 @@ object WordPredictorEngine {
             var restart = false
             try {
                 var words = LinkedHashSet<String>()
+                val isHinglish = code == "hinglish"
                 val pack = TypingPacks.read(app, code)
-                (pack?.words ?: Dictionaries.read(app, code))?.let { list ->
-                    list.forEach { if (it.isNotBlank()) words += Dictionaries.normalizeWord(code, it.trim()) }
-                }
-                when (code) {
-                    "ru" -> RU_SEED.split(' ').forEach { if (it.isNotBlank()) words += it }
-                    "en" -> {
-                        EN_SEED.split(' ').forEach { if (it.isNotBlank()) words += it }
-                        words = addEnglishContractions(words)
+                val primaryList = pack?.words ?: Dictionaries.read(app, code)
+                if (isHinglish) {
+                    val enPack = TypingPacks.read(app, "en")
+                    val enRaw = (enPack?.words ?: Dictionaries.read(app, "en")).orEmpty()
+                    val enTop = LinkedHashSet<String>()
+                    EN_SEED.split(' ').forEach { if (it.isNotBlank()) enTop += it }
+                    for (w in enRaw) {
+                        if (enTop.size >= 250) break
+                        if (w.isNotBlank()) enTop += w.trim()
+                    }
+                    words.addAll(enTop)
+                    HINGLISH_SEED.split(' ').forEach { if (it.isNotBlank()) words += it }
+                    primaryList?.forEach { if (it.isNotBlank()) words += it.trim() }
+                    enRaw.forEach { if (it.isNotBlank()) words += it.trim() }
+                    words = addEnglishContractions(words)
+                } else {
+                    primaryList?.let { list ->
+                        list.forEach { if (it.isNotBlank()) words += Dictionaries.normalizeWord(code, it.trim()) }
+                    }
+                    when (code) {
+                        "ru" -> RU_SEED.split(' ').forEach { if (it.isNotBlank()) words += it }
+                        "en" -> {
+                            EN_SEED.split(' ').forEach { if (it.isNotBlank()) words += it }
+                            words = addEnglishContractions(words)
+                        }
                     }
                 }
                 pluginWords[lang.id]?.let { words += it.map { w -> w.lowercase() } }
@@ -1012,12 +1065,13 @@ object WordPredictorEngine {
                 glideSnapshotCache.clear()
                 glideStructureVersion.incrementAndGet()
                 withContext(Dispatchers.Main) { onDictionaryLoaded?.invoke() }
-                if (previous == null || previous.typos.isEmpty()) dict.typos = Dictionaries.readTypos(app, code)
-                dict.rare = Dictionaries.loadRare(app, code, main.size)
-                if (code == "ru" || code == "en") dict.rare?.prepareEdges(main)
-                if (dict.bigrams == null) dict.bigrams = pack?.bigrams ?: Dictionaries.readBigrams(app, code)
-                if (dict.trigrams == null) dict.trigrams = pack?.trigrams ?: Dictionaries.readTrigrams(app, code)
-                if (dict.names.isEmpty()) dict.names = Dictionaries.readNames(app, code)
+                val fallbackCode = if (isHinglish) "en" else code
+                if (previous == null || previous.typos.isEmpty()) dict.typos = Dictionaries.readTypos(app, fallbackCode)
+                dict.rare = Dictionaries.loadRare(app, fallbackCode, main.size)
+                if (code == "ru" || code == "en" || isHinglish) dict.rare?.prepareEdges(main)
+                if (dict.bigrams == null) dict.bigrams = pack?.bigrams ?: Dictionaries.readBigrams(app, fallbackCode)
+                if (dict.trigrams == null) dict.trigrams = pack?.trigrams ?: Dictionaries.readTrigrams(app, fallbackCode)
+                if (dict.names.isEmpty()) dict.names = Dictionaries.readNames(app, fallbackCode)
             } finally {
                 loading.remove(code)
                 if (restart || staleWhileLoading.contains(code)) prepare(app, lang, force = true)
@@ -1626,6 +1680,7 @@ object WordPredictorEngine {
         val seed = when (code) {
             "ru" -> RU_SEED
             "en" -> EN_SEED
+            "hinglish" -> HINGLISH_SEED
             else -> ""
         }
         val out = LinkedHashMap<String, Float>()
@@ -1906,11 +1961,12 @@ object WordPredictorEngine {
         val triPrefix = pair?.let { "${lang.id}:$it|" }
         val curatedTri = if (pair != null) when (lang.baseId) {
             "ru" -> ruTrigrams[pair]
-            "en" -> enTrigrams[pair]
+            "en", "hinglish" -> enTrigrams[pair]
             else -> null
         } else null
         val curatedBi = when (lang.baseId) {
             "ru" -> ruBigrams[prev]
+            "hinglish" -> hinglishBigrams[prev] ?: enBigrams[prev]
             "en" -> enBigrams[prev]
             else -> null
         }

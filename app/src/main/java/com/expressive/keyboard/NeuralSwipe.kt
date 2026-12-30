@@ -674,7 +674,7 @@ object HybridSwipeDecoder {
         private val safeCtx: ((String) -> Float)? = context?.let { fn ->
             { w -> fn(w).coerceIn(-1.5f, MAX_BONUS) }
         }
-        private val english = langKey == "en" || langKey.startsWith("en_") || langKey.startsWith("en-")
+        private val english = langKey == "en" || langKey.startsWith("en_") || langKey.startsWith("en-") || langKey == "hinglish"
         private val russian = langKey == "ru" || langKey.startsWith("ru_") || langKey.startsWith("ru-")
         private val useRanker = (english || russian) && path.size >= 8
         private val priorWeight = if (useRanker) 0.98f else GlideDecoder.P.lm

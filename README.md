@@ -1,78 +1,46 @@
 # Expressive Keyboard
 
-An Android keyboard built with Kotlin, Jetpack Compose and the Material 3 Expressive components
-(`androidx.compose.material3` 1.5): `MaterialExpressiveTheme` with the expressive motion scheme,
-`MaterialShapes`, `LoadingIndicator`, wavy progress indicators and connected toggle button groups.
-Highly customizable and extensible with plugins and JavaScript mods.
+An Android keyboard built with Kotlin, Jetpack Compose, and Material 3 Expressive components (`androidx.compose.material3`). Highly customizable with themes, neural glide typing, AI writing tools, and built-in/custom plugins.
 
-<!-- Add 2–3 screenshots here, for example:
-<p>
-  <img src="screenshots/keyboard.png" width="250">
-  <img src="screenshots/settings.png" width="250">
-</p>
--->
+> **Original Project & Credits:** Originally created by **[@kotlalipopus](https://github.com/kotlalipopus)** ([kotlalipopus/Expressive-Keyboard](https://github.com/kotlalipopus/Expressive-Keyboard)) with contributions from **[@PythonEather](https://github.com/PythonEather)**.  
+> **Modified by Bhavneet** ([bhavneetv/Expressive-keyboard](https://github.com/bhavneetv/Expressive-keyboard)) under the [MIT License](LICENSE).
 
-## Download
+## Modifications in This Fork (by Bhavneet)
 
-Get the latest APK from [Releases](https://github.com/kotlalipopus/Expressive-Keyboard/releases/latest).
+- **16 KB Page Size Compatibility:** Upgraded ONNX Runtime (`1.22.0`) for Android 15/16+ 16 KB ELF alignment support.
+- **Spacebar Trackpad & 2nd-Finger Text Selection:** Hold spacebar to blur/disable surrounding keys and select text iOS-style with a second finger, plus all-direction cursor movement and improved background blur.
+- **Quick Hold Actions & Custom Key Snippets:** Hold `C` / `V` / `X` / `A` / `Z` / `Y` for copy, paste, cut, select all, undo, redo; create custom key-value snippets linked to hold keys or suggestion chips.
+- **Upgraded AI Writing Tools & Generate Screen:** Full-body comparison UI with word-level diff, side-swipe variant pager, `+ More` generation, staggered line-by-line skeleton shimmer, visible scrollbars, blinking prompt cursor, 5-second idle AI quick icon, and improved Groq API generation prompts.
+- **Hinglish Glide & Auto-Complete:** Built-in Hinglish (Hindi + English) lexicon with a dedicated setting (**Settings → Gestures & speed → Glide & auto-complete language**) to choose the glide & autocomplete dictionary.
+- **Built-in Coding Plugin:** Added `Coding` plugin with brackets, operators, arrows, developer cursor/navigation keys, and text-wrapping/case transforms.
+- **Privacy, OTP & Productivity:** Auto-incognito in private browser tabs and selected apps, in-memory-only One-Tap OTP extraction (clipboard & notifications), Snippets manager panel, and privacy-safe numeric Typing Summary.
+- **Emoji & Layout Improvements:** Bundled iOS emoji style, horizontal emoji grid option, flexible language key placement (`KEY` / `?123` / `Emoji` / `OFF`) + toolbar language switch, and unlinked auto-updater.
 
-Requires Android 8.0 or newer.
+## Original Features
 
-## Features
+- **Typing:** word suggestions, autocorrect, neural glide (swipe) typing
+- **Languages:** 90+ layouts; Chinese (Pinyin), Japanese (Romaji → Kana), Korean (Hangul), Indic scripts, and Hinglish
+- **Emoji:** Unicode 16 emoji, search, skin tones, built-in styles (iOS, Twemoji, Noto, Blob, OpenMoji)
+- **Designs:** Material 3 Expressive, Material 3, Liquid Glass, Classic, Neon, Neumorphism, Samsung-like, Nothing-like
+- **Panels:** emoji, GIFs, clipboard, translator, voice input, snippets, plugins & coding tools
+- **Privacy:** incognito mode, auto-incognito in private tabs/apps, password field protection
 
-- **Typing:** word suggestions, autocorrect, glide (swipe) typing
-- **Languages:** 90+ layouts; Chinese (Pinyin, simplified and traditional) and Japanese (Romaji → Kana) input; Indic scripts (InScript)
-- **Emoji:** all Unicode 16 emoji, search in English and Russian, skin tones, built-in styles (Twemoji, Noto, Blob, OpenMoji)
-- **First-run setup:** new users pick a theme, how many expressive shapes they want and which features to keep
-- **Designs:** Material 3 Expressive, Material 3 (Google guidelines), Liquid Glass, Classic, Neon, Neumorphism, Samsung-like, Nothing-like — one tap
-- **Shapes:** lots of shapes, accents only, or no shapes at all (Settings → Colors & background)
-- **App language:** Russian or English
-- **Panels:** emoji, GIFs, clipboard, translator, voice input
-- **Look:** Material You colors, themes and skins, custom fonts (.ttf/.otf), a photo from your gallery behind the keys
-- **Layout:** key height and corner radius, spacing, keyboard width, one-handed mode
-- **Feedback:** adjustable vibration and sound
-- **Privacy:** incognito mode; suggestions and dictionary learning are turned off in password fields
-- **Plugins and mods:** custom buttons, shortcuts, layouts, themes and JavaScript scripts that can draw and animate over the keyboard, press keys and change layouts on the fly
-
-## Installation
-
-1. Download and install the APK from [Releases](https://github.com/kotlalipopus/Expressive-Keyboard/releases/latest).
-2. Open the app and enable the keyboard in system settings.
-3. Select Expressive Keyboard as your input method.
-
-## Permissions
-
-| Permission | Why |
-|---|---|
-| Internet | GIFs (Giphy), translator, downloading suggestion dictionaries, mods with the `network` permission |
-| Microphone | Voice input |
-| Vibration | Haptic feedback on key press |
-
-Your typed text is not sent anywhere unless you use the translator yourself or install a mod
-that has both network and text-reading permissions.
-
-## Plugins and mods
-
-Plugins are imported in **Settings → Plugins and mods**. The format and JavaScript API are described
-in [PLUGINS.md](PLUGINS.md) (in Russian); examples live in [`app/src/main/assets/plugins`](app/src/main/assets/plugins).
-
-## Building from source
-
-You need Android Studio (or JDK 17 and Android SDK 35). The Expressive APIs come from
-`material3:1.5.0-alpha13`, the newest version that still builds with compileSdk 35 and AGP 8.7.
+## Building from Source
 
 ```bash
-git clone https://github.com/kotlalipopus/Expressive-Keyboard.git
-cd Expressive-Keyboard
+git clone https://github.com/bhavneetv/Expressive-keyboard.git
+cd Expressive-keyboard
 ./gradlew assembleDebug
 ```
 
-Install Android NDK (Side by side) version `28.2.13676358` from the Android Studio SDK Manager to build QuickJS.
-The APK will be in `app/build/outputs/apk/debug/`.
-
-To enable GIF search, put your own Giphy key into `GIPHY_API_KEY` in
-`app/src/main/java/com/expressive/keyboard/Common.kt`. Without a key, a built-in GIF set is used.
+Requirements:
+- JDK 21 (or JDK 17+)
+- Android SDK (`compileSdk 36`)
+- Android NDK `28.2.13676358` (to build QuickJS & native swipe libraries)
 
 ## License
 
-[MIT](LICENSE)
+Licensed under the [MIT License](LICENSE).  
+Copyright (c) 2026 [@kotlalipopus](https://github.com/kotlalipopus)  
+Copyright (c) 2026 [@PythonEather](https://github.com/PythonEather)  
+Modifications by Bhavneet.

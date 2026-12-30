@@ -194,12 +194,28 @@ class KeyboardState {
     var aiCanUndo by mutableStateOf(false)
     /** Готовые варианты ответа от серверного ИИ («3 ответа»). */
     var aiReplyChoices by mutableStateOf<List<String>>(emptyList())
+    /** Варианты сгенерированного текста на панели Writing tools и выбранный индекс. */
+    var aiSuggestions by mutableStateOf<List<String>>(emptyList())
+    var aiSelectedSuggestion by mutableIntStateOf(0)
+    var aiActiveTool by mutableStateOf(AiTask.PROOFREAD.id)
+    var aiSourcePreview by mutableStateOf("")
+    var aiError by mutableStateOf("")
+    var aiGeneratePrompt by mutableStateOf("")
+    var aiGenerateType by mutableStateOf(AiTask.PROFESSIONAL.id)
+    var aiGenerateEditing by mutableStateOf(true)
+    var lastTypingAt by mutableLongStateOf(0L)
+    var idleAiVisible by mutableStateOf(false)
+    var autoIncognito by mutableStateOf(false)
     /** Поле пустое: вместо подсказок — панель функций. */
     var fieldEmpty by mutableStateOf(false)
     /** На пустом поле панель функций убрали кнопкой меню — вместо неё подсказки первого слова. */
     var toolsDismissed by mutableStateOf(false)
     /** Режим выделения на панели редактирования: стрелки расширяют выделение, как с зажатым Shift. */
     var selectMode by mutableStateOf(false)
+    /** Пробел в режиме трекпада: остальные клавиши размыты и отключены, второй палец включает выделение. */
+    var spaceTrackpadActive by mutableStateOf(false)
+    var spaceTrackpadSelecting by mutableStateOf(false)
+    var spaceCursorMoving by mutableStateOf(false)
     /** Запрос поиска GIF: набирается в строке над клавиатурой, по Enter — результаты в панели GIF. */
     var gifQuery by mutableStateOf("")
     var pluginTab by mutableStateOf("")
@@ -277,6 +293,8 @@ interface KeyboardActions {
     fun quickPasteClipboard() {}
     fun pasteClipOffer() {}
     fun dismissClipOffer() {}
+    fun commitOtp(code: String) {}
+    fun dismissOtp() {}
     /** Удержание кнопки языка, если в настройках выбрано не «список языков». */
     fun globeHold() {}
     /** Следующий включённый язык: кнопка «смена языка» справа вверху. */
@@ -292,8 +310,9 @@ interface KeyboardActions {
     /** Свайп влево по ⌫: выделить столько слов перед курсором (0 — снять выделение). */
     fun backspaceSelect(words: Int) {}
     /** Курсор на шаг влево/вправо (удержание пробела в режиме «свайп — язык, удержание — курсор»). */
-    fun spaceCursor(direction: Int) {}
-    fun spaceCursorVertical(direction: Int) {}
+    fun spaceCursor(direction: Int, select: Boolean = false) {}
+    fun spaceCursorVertical(direction: Int, select: Boolean = false) {}
+    fun spaceCursorEnd() {}
     fun swipeSpaceVertical(direction: Int) {}
     /** Свайп по ⌫ закончился: delete — стереть выделенное, иначе оставить текст как был. */
     fun backspaceSelectDone(delete: Boolean) {}
@@ -326,8 +345,9 @@ internal class SafeActions(private val a: KeyboardActions, private val onError: 
     override fun holdEnter() = guard { a.holdEnter() }
     override fun keyTouch(fx: Float, fy: Float) = guard { a.keyTouch(fx, fy) }
     override fun swipeSpace(direction: Int) = guard { a.swipeSpace(direction) }
-    override fun spaceCursor(direction: Int) = guard { a.spaceCursor(direction) }
-    override fun spaceCursorVertical(direction: Int) = guard { a.spaceCursorVertical(direction) }
+    override fun spaceCursor(direction: Int, select: Boolean) = guard { a.spaceCursor(direction, select) }
+    override fun spaceCursorVertical(direction: Int, select: Boolean) = guard { a.spaceCursorVertical(direction, select) }
+    override fun spaceCursorEnd() = guard { a.spaceCursorEnd() }
     override fun swipeSpaceVertical(direction: Int) = guard { a.swipeSpaceVertical(direction) }
     override fun pickSuggestion(chip: SuggestionChipModel) = guard { a.pickSuggestion(chip) }
     override fun commitText(text: String) = guard { a.commitText(text) }
@@ -366,6 +386,8 @@ internal class SafeActions(private val a: KeyboardActions, private val onError: 
     override fun quickPasteClipboard() = guard { a.quickPasteClipboard() }
     override fun pasteClipOffer() = guard { a.pasteClipOffer() }
     override fun dismissClipOffer() = guard { a.dismissClipOffer() }
+    override fun commitOtp(code: String) = guard { a.commitOtp(code) }
+    override fun dismissOtp() = guard { a.dismissOtp() }
     override fun globeHold() = guard { a.globeHold() }
     override fun switchLanguage() = guard { a.switchLanguage() }
     override fun editKey(id: String) = guard { a.editKey(id) }
