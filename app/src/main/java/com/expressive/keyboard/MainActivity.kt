@@ -648,6 +648,7 @@ private fun HomePage(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
+    UpdatePillBanner()
     var query by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
     PillField(query, { query = it }, "Найти настройку: вибрация, шрифт, свайп…", Icons.Rounded.Search, tonal = true)
@@ -1177,6 +1178,25 @@ internal fun AboutContent(
                 CrashLog.clear(context)
                 crash = null
             })
+        }
+    }
+    if (!BuildConfig.IS_PLAY_BUILD) SettingsSection("Обновления") {
+        val scope = rememberCoroutineScope()
+        var auto by remember { mutableStateOf(Updater.autoEnabled(context)) }
+        ActionItem(
+            Icons.Rounded.SystemUpdate, "Проверить обновления",
+            when {
+                Updater.checking -> tr("Проверяю…")
+                Updater.error != null -> Updater.error
+                Updater.available != null -> tr("Доступна версия {0}", Updater.available!!.version)
+                Updater.upToDate -> tr("У вас последняя версия")
+                else -> tr("Новые версии приходят с GitHub")
+            },
+            onClick = { scope.launch { Updater.check(context) } }
+        )
+        ToggleItem(Icons.Rounded.Autorenew, "Проверять при запуске", "Раз за запуск настроек, без фоновой работы", auto) { v ->
+            auto = v
+            Updater.setAuto(context, v)
         }
     }
     SettingsSection("Возможности") {
