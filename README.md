@@ -44,12 +44,13 @@ Requires Android 8.0 or newer.
 
 | Permission | Why |
 |---|---|
-| Internet | GIFs (Giphy), translator, downloading suggestion dictionaries, mods with the `network` permission |
-| Microphone | Voice input |
+| Internet | GIF search (KLIPY / Giphy), translator, optional cloud AI and Whisper, dictionary and interface-language downloads (where supported), supporter services, cloud backup, update checks, and mods with network permission |
+| Microphone | Voice input; system, local or cloud recognition depending on the selected mode |
 | Vibration | Haptic feedback on key press |
 
-Your typed text is not sent anywhere unless you use the translator yourself or install a mod
-that has both network and text-reading permissions.
+Ordinary typing and local suggestions run on your device. Optional online features such as
+translator, cloud Kumo and Whisper may send the material you submit (including live translation
+previews or voice audio) to online services. See the [Privacy Policy](PRIVACY.md) for details.
 
 ## Plugins and mods
 
@@ -58,8 +59,7 @@ in [PLUGINS.md](PLUGINS.md) (in Russian); examples live in [`app/src/main/assets
 
 ## Building from source
 
-You need Android Studio (or JDK 17 and Android SDK 35). The Expressive APIs come from
-`material3:1.5.0-alpha13`, the newest version that still builds with compileSdk 35 and AGP 8.7.
+You need Android Studio (or JDK 17 and Android SDK 36). The project uses compileSdk 36 and targetSdk 36; see the Gradle configuration for the current Compose dependencies.
 
 ```bash
 git clone https://github.com/kotlalipopus/Expressive-Keyboard.git
@@ -70,8 +70,9 @@ cd Expressive-Keyboard
 Install Android NDK (Side by side) version `28.2.13676358` from the Android Studio SDK Manager to build QuickJS.
 The APK will be in `app/build/outputs/apk/debug/`.
 
-To enable GIF search, put your own Giphy key into `GIPHY_API_KEY` in
-`app/src/main/java/com/expressive/keyboard/Common.kt`. Without a key, a built-in GIF set is used.
+For a custom build, optional GIF provider keys can be supplied in the root `local.properties` file
+using `KLIPY_API_KEY=...` and/or `GIPHY_API_KEY=...`. Do not commit keys. Build-time keys may be
+embedded in the generated APK; do not treat them as confidential secrets in a distributed build.
 
 ## License
 
